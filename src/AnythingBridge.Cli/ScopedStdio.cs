@@ -12,7 +12,18 @@ internal static class ScopedStdio
         CancellationToken cancellationToken = default)
     {
         using var dispatchSlot = new SemaphoreSlim(1, 1);
+        var options = new McpServerOptions
+        {
+            ServerInfo = new Implementation { Name = "Anything Bridge", Version = "0.1.0" },
+            ToolCollection = new() { CreateTool(read, dispatchSlot) }
+        };
+        await using var server = McpServer.Create(new StdioServerTransport(options), options);
+        await server.RunAsync(cancellationToken);
+    }
 
+    internal static McpServerTool CreateTool(Func<TextWriter, CancellationToken, Task<int>> read,
+        SemaphoreSlim dispatchSlot)
+    {
         async Task<CallToolResult> Invoke(RequestContext<CallToolRequestParams> context, CancellationToken token)
         {
             if (context.Params?.Arguments is { Count: > 0 })
@@ -40,7 +51,7 @@ internal static class ScopedStdio
             }
         }
 
-        var tool = McpServerTool.Create(Invoke, new McpServerToolCreateOptions
+        return McpServerTool.Create(Invoke, new McpServerToolCreateOptions
         {
             Name = ToolName,
             Description = "Read metadata for the one GitHub.com repository selected by the local operator.",
@@ -49,13 +60,7 @@ internal static class ScopedStdio
             Idempotent = true,
             OpenWorld = true
         });
-        var options = new McpServerOptions
-        {
-            ServerInfo = new Implementation { Name = "Anything Bridge", Version = "0.1.0" },
-            ToolCollection = new() { tool }
-        };
-        await using var server = McpServer.Create(new StdioServerTransport(options), options);
-        await server.RunAsync(cancellationToken);
+
     }
 
     private static CallToolResult Error(string message) =>

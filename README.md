@@ -75,12 +75,34 @@ service. The server allows one backend call at a time and returns a tool error
 when busy. On Windows, a separate client successfully listed the single tool,
 rejected request-time repository changes, and retrieved public metadata from
 `ginmp8/anything-bridge` using the installed GitHub CLI. The automated suite uses
-a fixture and does not need credentials. HTTP MCP remains unimplemented.
+a fixture and does not need credentials.
+
+## Single-client MCP over loopback HTTP
+
+An operator can configure an independent machine-generated token of 32 random
+bytes (64 hex characters) through the server process environment variable
+`ANYTHING_BRIDGE_HTTP_TOKEN`. Keep the value out of command lines, source control
+and logs. Then launch:
+
+    anything serve-http <port> <registered-gh-sha256> <account> <owner> <repository> --confirm
+
+The only route is `http://127.0.0.1:<port>/mcp`. Set the client Authorization
+header to the Bearer token for every request. Use the numeric address, not an
+alias. The server denies other Hosts, browser Origin headers, and absent or
+incorrect credentials. It is stateless, serves one exact repository, and
+contains no remote pairing or durable per-client grants. Share the token with
+only one trusted local client; stop the server and replace the token to revoke
+access. Do not expose or proxy this endpoint outside the machine.
+
+A Windows smoke test negotiated MCP, listed the single tool, verified the denial
+cases, and fetched real public GitHub metadata. The automated suite runs
+credential-free denial checks. Multi-client pairing and live checks on other
+platforms are not covered.
 
 ## Not implemented
 
 There is no parsed command-tree schema, durable grant storage, grant-management
-CLI, or HTTP MCP. Help inspection
+CLI, or multi-client HTTP pairing. Help inspection
 captures raw bounded output for manual review; it does not authorize commands.
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the

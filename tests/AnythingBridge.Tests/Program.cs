@@ -300,6 +300,48 @@ try
             "stdio turns a denied backend response into a redacted tool error");
     }
 
+    var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    listener.Stop();
+    using var httpDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var httpCalls = 0;
+    var server = ScopedHttp.RunAsync(port, ScopedHttp.TokenDigest(secret)!, async (writer, _) =>
+    {
+        Interlocked.Increment(ref httpCalls);
+        await writer.WriteLineAsync("""{"repository":"fixture/approved"}""");
+        return 0;
+    }, httpDeadline.Token);
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+    var url = new Uri($"http://127.0.0.1:{port}/mcp");
+    async Task<int> StatusAsync(string? auth, string? host = null, string? origin = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        if (auth is not null)
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth);
+        request.Headers.Host = host;
+        if (origin is not null)
+            request.Headers.TryAddWithoutValidation("Origin", origin);
+        request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(request, httpDeadline.Token);
+        return (int)response.StatusCode;
+    }
+    try
+    {
+        Check(await StatusAsync(null) == 401, "loopback HTTP rejects missing tokens");
+        Check(await StatusAsync(new string('0', 64)) == 401, "loopback HTTP rejects wrong tokens");
+        Check(await StatusAsync(secret, $"localhost:{port}") == 403, "loopback HTTP requires the bound Host");
+        Check(await StatusAsync(secret, origin: "http://example.invalid") == 403, "loopback HTTP rejects browser Origin");
+        Check(httpCalls == 0, "HTTP denials do not dispatch the backend");
+    }
+    finally
+    {
+        await httpDeadline.CancelAsync();
+        await server;
+    }
+
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }

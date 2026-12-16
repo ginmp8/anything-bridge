@@ -17,6 +17,30 @@ if (args.Length > 0 && args[0] == "serve-stdio")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "serve-http")
+{
+    if (args is not ["serve-http", var portText, var sha, var account, var owner, var repository, "--confirm"] ||
+        !int.TryParse(portText, out var port) || port is < 1024 or > 65535 ||
+        sha.Length != 64 || !sha.All(Uri.IsHexDigit) ||
+        !TrustedGhProfile.TryCreate(account).IsValid ||
+        !GitHubRepositoryScope.TryCreate(owner, repository).IsValid)
+    {
+        Console.Error.WriteLine("Usage: anything serve-http <port> <registered-gh-sha256> <account> <owner> <repository> --confirm");
+        return 2;
+    }
+
+    var digest = ScopedHttp.TokenDigest(Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN"));
+    if (digest is null)
+    {
+        Console.Error.WriteLine("An operator-provisioned 64-hex-character bearer token is required.");
+        return 2;
+    }
+
+    await ScopedHttp.RunAsync(port, digest, (output, token) =>
+        BridgeCommand.RunRepositoryMetadataAsync(sha, account, owner, repository, output, token));
+    return 0;
+}
+
 return await BridgeCommand.RunAsync(args, Console.Out, Console.Error);
 
 namespace AnythingBridge

@@ -1,0 +1,80 @@
+using System.Net;
+using System.Security.Cryptography;
+using Microsoft.Extensions.Hosting;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using ModelContextProtocol.AspNetCore;
+
+namespace AnythingBridge;
+
+internal static class ScopedHttp
+{
+    internal static async Task RunAsync(int port, byte[] tokenDigest,
+        Func<TextWriter, CancellationToken, Task<int>> read, CancellationToken cancellationToken = default)
+    {
+        var builder = WebApplication.CreateSlimBuilder(Array.Empty<string>());
+        builder.Configuration.Sources.Clear();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            options.Listen(IPAddress.Loopback, port);
+            options.Limits.MaxRequestBodySize = 65536;
+            options.Limits.MaxRequestHeadersTotalSize = 16384;
+        });
+
+        using var dispatchSlot = new SemaphoreSlim(1, 1);
+        var tool = ScopedStdio.CreateTool(read, dispatchSlot);
+        builder.Services.AddMcpServer(options =>
+        {
+            options.ServerInfo = new() { Name = "Anything Bridge", Version = "0.1.0" };
+            options.ToolCollection = new() { tool };
+        }).WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
+
+        await using var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            var request = context.Request;
+            if (context.Connection.RemoteIpAddress is not { } peer || !IPAddress.IsLoopback(peer) ||
+                request.Host.Host != "127.0.0.1" || request.Host.Port != port ||
+                request.Headers.ContainsKey("Origin"))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            var supplied = request.Headers.Authorization;
+            if (supplied.Count != 1 || supplied[0] is not { } header ||
+                !header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+                !MatchesToken(header[7..], tokenDigest))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                context.Response.Headers.WWWAuthenticate = "Bearer";
+                return;
+            }
+
+            await next(context);
+        });
+        app.MapMcp("/mcp");
+        await app.StartAsync(cancellationToken);
+        await app.WaitForShutdownAsync(cancellationToken);
+    }
+
+    internal static byte[]? TokenDigest(string? token)
+    {
+        // Require 256 bits generated out of band and represented as 64 hex characters.
+        if (token is not { Length: 64 } || !token.All(Uri.IsHexDigit))
+            return null;
+        var bytes = Convert.FromHexString(token);
+        try { return SHA256.HashData(bytes); }
+        finally { CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    private static bool MatchesToken(string token, byte[] expected)
+    {
+        var actual = TokenDigest(token);
+        return actual is not null && CryptographicOperations.FixedTimeEquals(actual, expected);
+    }
+}

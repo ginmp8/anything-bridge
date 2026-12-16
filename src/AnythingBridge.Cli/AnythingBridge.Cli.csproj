@@ -9,5 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include='ModelContextProtocol.Core' />
+    <PackageReference Include='ModelContextProtocol.AspNetCore' />
+    <FrameworkReference Include='Microsoft.AspNetCore.App' />
   </ItemGroup>
 </Project>
