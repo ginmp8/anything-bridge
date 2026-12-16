@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AnythingBridge.Cli/AnythingBridge.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AnythingBridge.Tests/AnythingBridge.Tests.csproj" />
+  </Folder>
+</Solution>
