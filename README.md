@@ -28,6 +28,14 @@ directory. Registration replaces the previous `gh` entry. Exit codes are 0
 for success, 1 for an operational error, and 2 for unsupported syntax. `--help`
 prints the supported syntax.
 
+Use `manifest export` to print the versioned inventory JSON, and
+`manifest import <file> --confirm` to replace inventory from a validated file.
+`unregister gh --confirm` clears the inventory. `manifest restore --confirm`
+restores the last valid backup, even if the current catalog is corrupt.
+Version 1 catalogs remain readable; exports and writes use version 2.
+Mutations are serialized, the current catalog is replaced atomically, and
+normal writes refuse to overwrite invalid data. The manifest carries no grants.
+
 The fingerprint is untrusted inventory metadata, not publisher trust or an
 authorization grant. The registry is untrusted local data and registration
 **does not authorize execution**. Dispatch rechecks the executable fingerprint

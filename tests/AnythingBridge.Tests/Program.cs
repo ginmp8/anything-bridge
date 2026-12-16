@@ -79,6 +79,55 @@ try
     await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Registry.SaveAsync(registry, found)));
     var entries = await Registry.LoadAsync(registry);
     Check(entries.Count == 1 && entries[0] == found, "concurrent registration and persistence");
+    var legacy = Path.Combine(root, "legacy");
+    Directory.CreateDirectory(legacy);
+    var v1 = System.Text.Json.JsonSerializer.Serialize(new { version = 1, integrations = new[] { found } },
+        new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+    await File.WriteAllTextAsync(Path.Combine(legacy, "registry.json"), v1);
+    Check((await Registry.LoadAsync(legacy)).Single() == found &&
+          (await Registry.ExportAsync(legacy)).Contains("\"version\": 2", StringComparison.Ordinal),
+        "version 1 remains readable and exports as version 2");
+    foreach (var unconfirmed in new[] { new[] { "manifest", "restore" }, new[] { "unregister", "gh" }, new[] { "manifest", "import", "not-read" } })
+        Check(await BridgeCommand.RunAsync(unconfirmed, TextWriter.Null, TextWriter.Null) == 2,
+            "manifest mutation requires explicit operator confirmation");
+
+    var export = Path.Combine(root, "manifest.json");
+    await File.WriteAllTextAsync(export, await Registry.ExportAsync(registry));
+    await Registry.UnregisterAsync(registry);
+    Check((await Registry.LoadAsync(registry)).Count == 0, "unregister clears local inventory");
+    await Registry.RestoreAsync(registry);
+    Check((await Registry.LoadAsync(registry)).Single() == found, "rollback restores previous inventory");
+    var imported = Path.Combine(root, "imported");
+    await Registry.ImportAsync(imported, export);
+    Check((await Registry.LoadAsync(imported)).Single() == found &&
+          (await Registry.ExportAsync(imported)).Contains("\"trust\": \"inventory-only\"", StringComparison.Ordinal),
+        "import round-trips identity without delegating execution authority");
+
+    await File.WriteAllTextAsync(Path.Combine(registry, "registry.json"), "broken");
+    await Registry.RestoreAsync(registry);
+    Check((await Registry.LoadAsync(registry)).Single() == found, "explicit recovery keeps the known-good backup");
+    await File.WriteAllTextAsync(export, new string(' ', 32769));
+    try
+    {
+        await Registry.ImportAsync(imported, export);
+        throw new Exception("oversized import was accepted");
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        Check((await Registry.LoadAsync(imported)).Single() == found, "oversized import leaves live inventory untouched");
+    }
+
+    await File.WriteAllTextAsync(export, """{"version":2,"trust":"authorized","source":"import","integrations":[]}""");
+    try
+    {
+        await Registry.ImportAsync(imported, export);
+        throw new Exception("manifest declared its own trust");
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        Check((await Registry.LoadAsync(imported)).Single() == found, "manifest cannot declare execution trust");
+    }
+
     var catalog = Path.Combine(registry, "registry.json");
     await File.WriteAllTextAsync(catalog, """{"version":99,"integrations":[]}""");
     try

@@ -61,7 +61,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
                 return 0;
             }
 
@@ -92,6 +92,30 @@ namespace AnythingBridge
                     return 0;
                 }
 
+                if (args is ["manifest", "export"])
+                {
+                    await output.WriteLineAsync(await Registry.ExportAsync(Registry.DefaultDirectory));
+                    return 0;
+                }
+
+                if (args is ["manifest", "import", var path, "--confirm"])
+                {
+                    await Registry.ImportAsync(Registry.DefaultDirectory, path);
+                    return 0;
+                }
+
+                if (args is ["unregister", "gh", "--confirm"])
+                {
+                    await Registry.UnregisterAsync(Registry.DefaultDirectory);
+                    return 0;
+                }
+
+                if (args is ["manifest", "restore", "--confirm"])
+                {
+                    await Registry.RestoreAsync(Registry.DefaultDirectory);
+                    return 0;
+                }
+
                 if (args.Length > 0 && args[0] == "repo-view")
                 {
                     if (args.Length != 6 || args[5] != "--confirm")
@@ -115,7 +139,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
