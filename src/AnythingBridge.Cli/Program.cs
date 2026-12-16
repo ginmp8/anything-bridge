@@ -29,15 +29,30 @@ if (args.Length > 0 && args[0] == "serve-http")
         return 2;
     }
 
-    var digest = ScopedHttp.TokenDigest(Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN"));
-    if (digest is null)
-    {
-        Console.Error.WriteLine("An operator-provisioned 64-hex-character bearer token is required.");
-        return 2;
-    }
+    Task<int> ReadAsync(TextWriter output, CancellationToken token) =>
+        BridgeCommand.RunRepositoryMetadataAsync(sha, account, owner, repository, output, token);
 
-    await ScopedHttp.RunAsync(port, digest, (output, token) =>
-        BridgeCommand.RunRepositoryMetadataAsync(sha, account, owner, repository, output, token));
+    if (Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_USE_GRANTS") == "1")
+    {
+        if (Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN") is not null)
+        {
+            Console.Error.WriteLine("Choose either the local grants file or a single token, not both.");
+            return 2;
+        }
+        var grants = new HttpClientGrants(Path.Combine(Registry.DefaultDirectory, "http-clients.json"), TimeProvider.System);
+        await ScopedHttp.RunAsync(port, grants.AllowsAsync, ReadAsync);
+    }
+    else
+    {
+        var digest = ScopedHttp.TokenDigest(Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN"));
+        if (digest is null)
+        {
+            Console.Error.WriteLine("An operator-provisioned 64-hex-character bearer token is required.");
+            return 2;
+        }
+
+        await ScopedHttp.RunAsync(port, digest, ReadAsync);
+    }
     return 0;
 }
 

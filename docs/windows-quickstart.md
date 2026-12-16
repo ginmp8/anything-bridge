@@ -55,8 +55,7 @@ tries to supply another repository must fail.
 
 If the client cannot connect, check for a port conflict and confirm it uses
 the numeric address. If only the backend request fails, check the expected login,
-binary fingerprint and access to the pinned repository. A successful setup
-does not imply support for multiple clients or durable revocation.
+binary fingerprint and access to the pinned repository. This example uses one token. The [operator-managed grants mode](../README.md#separate-local-http-client-grants) accepts independently expiring credentials for the same fixed repository.
 
 ## Stop and remove
 

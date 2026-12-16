@@ -9,7 +9,7 @@ This is a local prototype. Do not use it as a production security boundary.
 | Help | Fixed read-only inspection commands, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
 | Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime | The trusted local GitHub CLI profile is operated by the user; interoperability with every credential store or OS is not proven |
 | Stdio | Explicit scope and trusted local launcher; one tool without caller parameters | No independent client pairing; do not put a proxy in front of the process |
-| HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | One token per running server; no client identity separation, durable grants, or live revocation beyond stopping the server |
+| HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | An operator may use one token or a file of expiring client digests; revocation is checked before dispatch, does not cancel in-flight work, and does not prevent replay of a stolen active bearer token |
 
 Never bind or forward the service outside loopback. Protect the registry,
 credential profile and token using normal OS user permissions. Do not log the

@@ -420,6 +420,77 @@ try
     }
 
 
+    var grantsFile = Path.Combine(root, "http-clients.json");
+    var first = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var second = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var expired = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var firstDigest = Convert.ToHexString(ScopedHttp.TokenDigest(first)!);
+    var secondDigest = Convert.ToHexString(ScopedHttp.TokenDigest(second)!);
+    var expiredDigest = Convert.ToHexString(ScopedHttp.TokenDigest(expired)!);
+    var now = DateTimeOffset.UtcNow;
+    string Entry(string id, string digest, DateTimeOffset end) =>
+        System.Text.Json.JsonSerializer.Serialize(new { id, tokenDigest = digest, expiresUtc = end });
+    async Task GrantsAsync(params string[] entries)
+    {
+        var temporary = grantsFile + ".tmp";
+        await File.WriteAllTextAsync(temporary, $$"""{"version":1,"clients":[{{string.Join(",", entries)}}]}""");
+        File.Move(temporary, grantsFile, true);
+    }
+    var validator = new HttpClientGrants(grantsFile, TimeProvider.System);
+    Check(!await validator.AllowsAsync(ScopedHttp.TokenDigest(first)!, default), "missing HTTP grants deny by default");
+    var a = Entry("client-a", firstDigest, now.AddMinutes(5));
+    var b = Entry("client-b", secondDigest, now.AddMinutes(5));
+    var e = Entry("expired", expiredDigest, now.AddMinutes(-1));
+    await GrantsAsync(a, b, e);
+
+    using var grantedDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var grantedCalls = 0;
+    var grantServer = ScopedHttp.RunAsync(port, validator.AllowsAsync, async (writer, _) =>
+    {
+        Interlocked.Increment(ref grantedCalls);
+        await writer.WriteLineAsync("""{"repository":"fixture/approved"}""");
+        return 0;
+    }, grantedDeadline.Token);
+    async Task<(int Status, string Body)> CallHttpAsync(string bearer)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        request.Headers.Add("MCP-Protocol-Version", "2025-06-18");
+        request.Content = new StringContent("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"github_repository_metadata","arguments":{}}}
+            """, Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(request, grantedDeadline.Token);
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(grantedDeadline.Token));
+    }
+    try
+    {
+        var allowedA = await CallHttpAsync(first);
+        var allowedB = await CallHttpAsync(second);
+        Check(allowedA.Status == 200 && allowedB.Status == 200 && grantedCalls == 2 &&
+            allowedA.Body.Contains("fixture/approved") && allowedB.Body.Contains("fixture/approved"),
+            "two distinct credentials independently reach the pinned HTTP tool");
+        Check((await CallHttpAsync(expired)).Status == 401 && grantedCalls == 2,
+            "expired client cannot dispatch");
+        await GrantsAsync(b);
+        Check((await CallHttpAsync(first)).Status == 401 && grantedCalls == 2,
+            "revoked client is rejected on the running server");
+        Check((await CallHttpAsync(second)).Status == 200 && grantedCalls == 3,
+            "revoking one client does not revoke another");
+        await GrantsAsync(b, b);
+        Check((await CallHttpAsync(second)).Status == 401 && grantedCalls == 3,
+            "duplicate grants fail closed");
+        await File.WriteAllTextAsync(grantsFile, "bad JSON");
+        Check((await CallHttpAsync(second)).Status == 401 && grantedCalls == 3,
+            "malformed grants fail closed");
+    }
+    finally
+    {
+        await grantedDeadline.CancelAsync();
+        await grantServer;
+    }
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }

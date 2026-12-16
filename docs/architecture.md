@@ -19,7 +19,7 @@ gateway is required.
    grant rechecked at dispatch. Output and lifetime are bounded.
 4. **Transport** exposes only that operation, with no caller-supplied tool
    arguments. Stdio trusts the local launcher. HTTP is stateless and accepts a
-   single operator-provisioned bearer token on IPv4 loopback. Each server admits
+   single operator-provisioned bearer token or distinct local client grants on IPv4 loopback. Each server admits
    one backend call at a time. No transport can broaden the configured repository.
 
 Adding a new operation requires a reviewed typed request/response, explicit

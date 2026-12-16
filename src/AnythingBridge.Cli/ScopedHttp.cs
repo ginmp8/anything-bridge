@@ -12,7 +12,12 @@ namespace AnythingBridge;
 
 internal static class ScopedHttp
 {
-    internal static async Task RunAsync(int port, byte[] tokenDigest,
+    internal static Task RunAsync(int port, byte[] tokenDigest,
+        Func<TextWriter, CancellationToken, Task<int>> read, CancellationToken cancellationToken = default) =>
+        RunAsync(port, (candidate, _) => Task.FromResult(CryptographicOperations.FixedTimeEquals(candidate, tokenDigest)),
+            read, cancellationToken);
+
+    internal static async Task RunAsync(int port, Func<byte[], CancellationToken, Task<bool>> authorize,
         Func<TextWriter, CancellationToken, Task<int>> read, CancellationToken cancellationToken = default)
     {
         var builder = WebApplication.CreateSlimBuilder(Array.Empty<string>());
@@ -25,8 +30,16 @@ internal static class ScopedHttp
             options.Limits.MaxRequestHeadersTotalSize = 16384;
         });
 
+        builder.Services.AddHttpContextAccessor();
+        var accessor = new HttpContextAccessor();
+        var requestGrant = new object();
         using var dispatchSlot = new SemaphoreSlim(1, 1);
-        var tool = ScopedStdio.CreateTool(read, dispatchSlot);
+        var tool = ScopedStdio.CreateTool(async (output, token) =>
+        {
+            if (accessor.HttpContext?.Items[requestGrant] is not byte[] digest || !await authorize(digest, token))
+                return 1;
+            return await read(output, token);
+        }, dispatchSlot);
         builder.Services.AddMcpServer(options =>
         {
             options.ServerInfo = new() { Name = "Anything Bridge", Version = "0.1.0" };
@@ -48,13 +61,15 @@ internal static class ScopedHttp
             var supplied = request.Headers.Authorization;
             if (supplied.Count != 1 || supplied[0] is not { } header ||
                 !header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
-                !MatchesToken(header[7..], tokenDigest))
+                TokenDigest(header[7..]) is not byte[] candidate ||
+                !await authorize(candidate, context.RequestAborted))
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 context.Response.Headers.WWWAuthenticate = "Bearer";
                 return;
             }
 
+            context.Items[requestGrant] = candidate;
             await next(context);
         });
         app.MapMcp("/mcp");
@@ -72,9 +87,4 @@ internal static class ScopedHttp
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
-    private static bool MatchesToken(string token, byte[] expected)
-    {
-        var actual = TokenDigest(token);
-        return actual is not null && CryptographicOperations.FixedTimeEquals(actual, expected);
-    }
 }

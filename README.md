@@ -103,13 +103,37 @@ access. Do not expose or proxy this endpoint outside the machine.
 
 A Windows smoke test negotiated MCP, listed the single tool, verified the denial
 cases, and fetched real public GitHub metadata. The automated suite runs
-credential-free denial checks. Multi-client pairing and live checks on other
+credential-free denial checks. Interactive pairing and live checks on other
 platforms are not covered.
+
+## Separate local HTTP client grants
+
+Alternatively, set `ANYTHING_BRIDGE_HTTP_USE_GRANTS=1` and omit
+`ANYTHING_BRIDGE_HTTP_TOKEN`. In the same OS-user-protected directory as the
+registry, create `http-clients.json` as a separate operator-owned configuration.
+It is not imported or restored by inventory commands. Format:
+
+```json
+{"version":1,"clients":[
+  {"id":"local-client-a","tokenDigest":"<64 hex characters>","expiresUtc":"2026-12-31T12:00:00Z"}
+]}
+```
+
+Generate an independent random 32-byte token per client; store only its SHA-256
+digest as hex in the file. Hash the 32 **decoded** bytes, not the text form.
+Provision each client with its own raw token outside of logs or command lines.
+All clients are restricted to the same repository selected at server launch.
+Atomically replace the file to add or remove a client. The server rereads it
+on requests and again before tool execution; removal blocks new dispatch, not a
+backend operation already in flight. An absent, malformed, oversized, or
+ambiguous file denies access. This is operator-managed provisioning, not an
+interactive pairing protocol, and bearer tokens must be kept private.
+
 
 ## Not implemented
 
-There is no recursive discovery of the full command tree, durable grant storage,
-grant-management CLI, or multi-client HTTP pairing.
+There is no recursive discovery of the full command tree, per-resource grants,
+grant-management CLI, or interactive HTTP pairing.
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the
 full initial vertical-slice acceptance criteria. Do not use it as a production
