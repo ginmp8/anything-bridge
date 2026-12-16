@@ -1,0 +1,339 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace AnythingBridge;
+
+/// <summary>A narrowly scoped backend contract for the one supported GitHub operation.</summary>
+internal interface IGitHubRepositoryMetadataBackend
+{
+    Task<RepositoryMetadataBackendResult> FetchAsync(
+        RepositoryMetadataRequest request,
+        GhExecutableIdentity executable,
+        RepositoryMetadataPolicy policy,
+        CancellationToken cancellationToken);
+}
+
+internal sealed record RepositoryMetadataBackendResult(
+    GitHubRepositoryMetadata? Metadata,
+    RepositoryMetadataFailure? Failure,
+    RepositoryMetadataAuthorizationDecision? Authorization)
+{
+    public static RepositoryMetadataBackendResult Success(
+        GitHubRepositoryMetadata metadata,
+        RepositoryMetadataAuthorizationDecision authorization) => new(metadata, null, authorization);
+
+    public static RepositoryMetadataBackendResult Failed(
+        RepositoryMetadataFailureCode code,
+        RepositoryMetadataAuthorizationDecision? authorization = null) =>
+        new(null, new RepositoryMetadataFailure(code), authorization);
+}
+
+/// <summary>Runs only the fixed, read-only `gh repo view OWNER/REPO --json ...` operation.</summary>
+internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBackend
+{
+    private static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(20);
+    private const int MaximumOutputCharacters = 256 * 1024;
+    private const string JsonFields = "name,description,url,visibility,isPrivate,defaultBranchRef";
+
+    public async Task<RepositoryMetadataBackendResult> FetchAsync(
+        RepositoryMetadataRequest request,
+        GhExecutableIdentity executable,
+        RepositoryMetadataPolicy policy,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(executable);
+        ArgumentNullException.ThrowIfNull(policy);
+
+        Integration? current;
+        try
+        {
+            current = await GhDiscovery.InspectAsync(executable.ExecutablePath, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.Cancelled);
+        }
+
+        var currentIdentity = GhExecutableIdentity.TryCreate(current);
+        if (!currentIdentity.IsValid || !executable.Matches(currentIdentity.Value))
+        {
+            return RepositoryMetadataBackendResult.Failed(
+                current is null ? RepositoryMetadataFailureCode.ExecutableUnavailable : RepositoryMetadataFailureCode.ExecutableChanged);
+        }
+
+        using var process = new Process { StartInfo = CreateStartInfo(executable, request.Repository) };
+        RepositoryMetadataAuthorizationDecision? dispatchAuthorization = null;
+        var started = false;
+        try
+        {
+            dispatchAuthorization = policy.AuthorizeAtDispatch(
+                request,
+                executable,
+                () => started = process.Start());
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
+                                          IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.ExecutableUnavailable, dispatchAuthorization);
+        }
+
+        if (!dispatchAuthorization.Allowed)
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.Unauthorized, dispatchAuthorization);
+        if (!started)
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CommandFailed, dispatchAuthorization);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ExecutionTimeout);
+        var standardOutput = ReadBoundedAsync(process.StandardOutput, process, timeout.Token);
+        var standardError = ReadBoundedAsync(process.StandardError, process, timeout.Token);
+        try
+        {
+            await Task.WhenAll(process.WaitForExitAsync(timeout.Token), standardOutput, standardError);
+        }
+        catch (OutputLimitException)
+        {
+            TryKill(process);
+            await WaitForExitAfterStopAsync(process);
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.OutputLimitExceeded, dispatchAuthorization);
+        }
+        catch (OperationCanceledException)
+        {
+            TryKill(process);
+            await WaitForExitAfterStopAsync(process);
+            return RepositoryMetadataBackendResult.Failed(
+                cancellationToken.IsCancellationRequested
+                    ? RepositoryMetadataFailureCode.Cancelled
+                    : RepositoryMetadataFailureCode.TimedOut,
+                dispatchAuthorization);
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            TryKill(process);
+            await WaitForExitAfterStopAsync(process);
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CommandFailed, dispatchAuthorization);
+        }
+
+        if (process.ExitCode != 0)
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CommandFailed, dispatchAuthorization);
+
+        try
+        {
+            var metadata = ParseMetadata(await standardOutput, request.Repository);
+            return metadata is null
+                ? RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.InvalidResponse, dispatchAuthorization)
+                : RepositoryMetadataBackendResult.Success(metadata, dispatchAuthorization);
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+        {
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.InvalidResponse, dispatchAuthorization);
+        }
+    }
+
+    private static ProcessStartInfo CreateStartInfo(GhExecutableIdentity executable, GitHubRepositoryScope repository)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = executable.ExecutablePath,
+            WorkingDirectory = Path.GetTempPath(),
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        startInfo.ArgumentList.Add("repo");
+        startInfo.ArgumentList.Add("view");
+        startInfo.ArgumentList.Add(repository.FullName);
+        startInfo.ArgumentList.Add("--json");
+        startInfo.ArgumentList.Add(JsonFields);
+
+        // Preserve gh's normal credential lookup while suppressing interactive prompts and pagers.
+        startInfo.Environment["GH_PROMPT_DISABLED"] = "1";
+        startInfo.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
+        startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        startInfo.Environment.Remove("GH_PAGER");
+        startInfo.Environment.Remove("GIT_PAGER");
+        startInfo.Environment.Remove("PAGER");
+        startInfo.Environment.Remove("GH_FORCE_TTY");
+        startInfo.Environment.Remove("GH_EDITOR");
+        startInfo.Environment.Remove("GIT_EDITOR");
+        startInfo.Environment.Remove("EDITOR");
+        startInfo.Environment.Remove("VISUAL");
+        startInfo.Environment.Remove("BROWSER");
+        return startInfo;
+    }
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, Process process, CancellationToken cancellationToken)
+    {
+        var output = new StringBuilder();
+        var buffer = new char[4096];
+        while (true)
+        {
+            var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
+            if (read == 0)
+                return output.ToString();
+
+            if (output.Length + read > MaximumOutputCharacters)
+            {
+                TryKill(process);
+                throw new OutputLimitException();
+            }
+
+            output.Append(buffer, 0, read);
+        }
+    }
+
+    private static GitHubRepositoryMetadata? ParseMetadata(string output, GitHubRepositoryScope requestedRepository)
+    {
+        using var document = JsonDocument.Parse(output);
+        var root = document.RootElement;
+        var name = RequiredString(root, "name");
+        var url = RequiredString(root, "url");
+        var visibility = RequiredString(root, "visibility");
+        var isPrivate = root.GetProperty("isPrivate").GetBoolean();
+        var descriptionElement = root.GetProperty("description");
+        var description = descriptionElement.ValueKind == JsonValueKind.Null
+            ? null
+            : descriptionElement.GetString();
+
+        string? defaultBranch = null;
+        var branch = root.GetProperty("defaultBranchRef");
+        if (branch.ValueKind != JsonValueKind.Null)
+            defaultBranch = RequiredString(branch, "name");
+
+        if (!string.Equals(name, requestedRepository.Repository, StringComparison.OrdinalIgnoreCase) ||
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+            return null;
+
+        var pathSegments = uri.AbsolutePath.Split('/');
+        var validVisibility = string.Equals(visibility, "PUBLIC", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(visibility, "PRIVATE", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(visibility, "INTERNAL", StringComparison.OrdinalIgnoreCase);
+        if (uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
+            !validVisibility ||
+            (string.Equals(visibility, "PRIVATE", StringComparison.OrdinalIgnoreCase) != isPrivate) ||
+            pathSegments.Length != 3 || pathSegments[0].Length != 0 ||
+            !string.Equals(Uri.UnescapeDataString(pathSegments[1]), requestedRepository.Owner, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Uri.UnescapeDataString(pathSegments[2]), requestedRepository.Repository, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        return new GitHubRepositoryMetadata(name, uri.AbsoluteUri, visibility, isPrivate, description, defaultBranch);
+    }
+
+    private static string RequiredString(JsonElement element, string propertyName)
+    {
+        var value = element.GetProperty(propertyName).GetString();
+        return !string.IsNullOrWhiteSpace(value) ? value : throw new JsonException("Required metadata field is missing.");
+    }
+
+    private static void TryKill(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
+                                          NotSupportedException or ObjectDisposedException)
+        {
+            // The process may exit while cancellation or output-limit handling is stopping it.
+        }
+    }
+
+    private static async Task WaitForExitAfterStopAsync(Process process)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
+                                          ObjectDisposedException or OperationCanceledException)
+        {
+            // Do not let cleanup block the caller if the child does not exit promptly.
+        }
+    }
+
+    private sealed class OutputLimitException : Exception;
+}
+
+/// <summary>Validates, authorizes, and dispatches the fixed repository metadata request.</summary>
+public sealed class RepositoryMetadataDispatcher
+{
+    public const string OperationName = "github.repository.metadata";
+
+    private readonly RepositoryMetadataPolicy _policy;
+    private readonly GhExecutableIdentity _executable;
+    private readonly IGitHubRepositoryMetadataBackend _backend;
+
+    public RepositoryMetadataDispatcher(RepositoryMetadataPolicy policy, GhExecutableIdentity executable)
+        : this(policy, executable, new GhRepositoryMetadataBackend())
+    {
+    }
+
+    internal RepositoryMetadataDispatcher(
+        RepositoryMetadataPolicy policy,
+        GhExecutableIdentity executable,
+        IGitHubRepositoryMetadataBackend backend)
+    {
+        _policy = policy ?? throw new ArgumentNullException(nameof(policy));
+        _executable = executable ?? throw new ArgumentNullException(nameof(executable));
+        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+    }
+
+    public async Task<RepositoryMetadataResult> DispatchAsync(
+        string? clientId,
+        string? owner,
+        string? repository,
+        CancellationToken cancellationToken = default)
+    {
+        var validation = RepositoryMetadataRequest.TryCreate(clientId, owner, repository);
+        if (!validation.IsValid)
+        {
+            return new RepositoryMetadataResult(
+                null,
+                new RepositoryMetadataFailure(RepositoryMetadataFailureCode.ValidationFailed),
+                new RepositoryMetadataAuthorizationDecision(false, RepositoryMetadataAuthorizationReason.ValidationFailed, null),
+                validation.Issues);
+        }
+
+        return await DispatchAsync(validation.Value!, cancellationToken);
+    }
+
+    public async Task<RepositoryMetadataResult> DispatchAsync(
+        RepositoryMetadataRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var authorization = _policy.Authorize(request, _executable);
+        if (!authorization.Allowed)
+        {
+            return new RepositoryMetadataResult(
+                null,
+                new RepositoryMetadataFailure(RepositoryMetadataFailureCode.Unauthorized),
+                authorization,
+                Array.Empty<ValidationIssue>());
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new RepositoryMetadataResult(
+                null,
+                new RepositoryMetadataFailure(RepositoryMetadataFailureCode.Cancelled),
+                authorization,
+                Array.Empty<ValidationIssue>());
+        }
+
+        var backendResult = await _backend.FetchAsync(request, _executable, _policy, cancellationToken);
+        return new RepositoryMetadataResult(
+            backendResult.Metadata,
+            backendResult.Failure,
+            backendResult.Authorization ?? authorization,
+            Array.Empty<ValidationIssue>());
+    }
+}

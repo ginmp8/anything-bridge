@@ -21,8 +21,7 @@ public static class Registry
         var catalog = await JsonSerializer.DeserializeAsync<Catalog>(stream, Options)
             ?? throw new JsonException("Registry is empty.");
         if (catalog.Version != SchemaVersion || catalog.Integrations is null ||
-            catalog.Integrations.Any(i => i is null || i.Name != "gh" ||
-                string.IsNullOrWhiteSpace(i.ExecutablePath) || string.IsNullOrWhiteSpace(i.Sha256)) ||
+            catalog.Integrations.Any(i => i is null || !GhExecutableIdentity.TryCreate(i).IsValid) ||
             catalog.Integrations.Count > 1)
             throw new JsonException("Invalid or unsupported registry.");
         return catalog.Integrations;
@@ -30,8 +29,7 @@ public static class Registry
 
     public static async Task SaveAsync(string directory, Integration integration)
     {
-        if (integration.Name != "gh" || !Path.IsPathFullyQualified(integration.ExecutablePath) ||
-            integration.Sha256.Length != 64 || !integration.Sha256.All(Uri.IsHexDigit))
+        if (!GhExecutableIdentity.TryCreate(integration).IsValid)
             throw new ArgumentException("Invalid integration.", nameof(integration));
 
         Directory.CreateDirectory(directory);
