@@ -1,6 +1,21 @@
 using System.Security.Cryptography;
 using System.Text;
 using AnythingBridge;
+using ModelContextProtocol.Client;
+
+if (args is ["--stdio-fixture"])
+{
+    var dispatchCount = 0;
+    await ScopedStdio.RunAsync(async (output, _) =>
+    {
+        if (++dispatchCount > 1)
+            return 1;
+        await output.WriteLineAsync("""{"dispatchCount":1,"repository":"fixture/approved"}""");
+        return 0;
+    });
+    return 0;
+}
+
 
 var root = Path.Combine(Path.GetTempPath(), "anything-bridge-tests-" + Guid.NewGuid().ToString("N"));
 var checks = 0;
@@ -250,6 +265,29 @@ try
           output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal) &&
           !output.ToString().Contains("bad-pin", StringComparison.Ordinal),
         "inspection denial is typed, review-only, and does not echo caller input");
+    using var stdioDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var testAssembly = System.Reflection.Assembly.GetExecutingAssembly().Location;
+    await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+    {
+        Command = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable not found."),
+        Arguments = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet" ? [testAssembly, "--stdio-fixture"] : ["--stdio-fixture"],
+        InheritEnvironmentVariables = false
+    }), cancellationToken: stdioDeadline.Token))
+    {
+        var tools = await client.ListToolsAsync(cancellationToken: stdioDeadline.Token);
+        Check(tools.Count == 1 && tools[0].Name == ScopedStdio.ToolName, "stdio lists only the fixed tool");
+        var rejected = await client.CallToolAsync(ScopedStdio.ToolName,
+            new Dictionary<string, object?> { ["repository"] = "other" },
+            cancellationToken: stdioDeadline.Token);
+        Check(rejected.IsError == true, "stdio disallows request-time scope changes");
+        var accepted = await client.CallToolAsync(ScopedStdio.ToolName, cancellationToken: stdioDeadline.Token);
+        Check(accepted.IsError != true && accepted.StructuredContent?.GetProperty("dispatchCount").GetInt32() == 1,
+            "stdio calls fixed scope and denied request never dispatches");
+        var unavailable = await client.CallToolAsync(ScopedStdio.ToolName, cancellationToken: stdioDeadline.Token);
+        Check(unavailable.IsError == true && unavailable.StructuredContent is null,
+            "stdio turns a denied backend response into a redacted tool error");
+    }
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }

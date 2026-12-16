@@ -60,10 +60,24 @@ No MCP transport is provided. The operator CLI workflow is not suitable as a
 remote client interface; any future transport must establish trusted local
 profile context independently of client-supplied arguments.
 
+## Local MCP over stdio
+
+A trusted local MCP host can launch the server with a single explicit scope:
+
+    anything serve-stdio <registered-gh-sha256> <account> <owner> <repository> --confirm
+
+Use the built executable in place of `anything`. The server only offers
+`github_repository_metadata`; there are no tool arguments and the scope cannot
+be changed over MCP. The pinned registry entry, executable, and configured local
+GitHub.com account are checked at dispatch. The local launcher is the authority:
+stdio does not authenticate a remote client and must not be exposed as a network
+service. Independent stdio client tests use a fixture; live GitHub and HTTP MCP
+acceptance are separate.
+
 ## Not implemented
 
 There is no parsed command-tree schema, durable grant storage, grant-management
-CLI, MCP server or client, or end-to-end real-backend evidence. Help inspection
+CLI, HTTP MCP or end-to-end real-backend evidence. Help inspection
 captures raw bounded output for manual review; it does not authorize commands.
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the

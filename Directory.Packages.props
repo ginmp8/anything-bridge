@@ -2,4 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include='ModelContextProtocol.Core' Version='2.4.1' />
+  </ItemGroup>
 </Project>

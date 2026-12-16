@@ -1,6 +1,22 @@
 using System.Text.Json;
 using AnythingBridge;
 
+if (args.Length > 0 && args[0] == "serve-stdio")
+{
+    if (args is not ["serve-stdio", var sha, var account, var owner, var repository, "--confirm"] ||
+        sha.Length != 64 || !sha.All(Uri.IsHexDigit) ||
+        !TrustedGhProfile.TryCreate(account).IsValid ||
+        !GitHubRepositoryScope.TryCreate(owner, repository).IsValid)
+    {
+        Console.Error.WriteLine("Usage: anything serve-stdio <registered-gh-sha256> <account> <owner> <repository> --confirm");
+        return 2;
+    }
+
+    await ScopedStdio.RunAsync((output, token) =>
+        BridgeCommand.RunRepositoryMetadataAsync(sha, account, owner, repository, output, token));
+    return 0;
+}
+
 return await BridgeCommand.RunAsync(args, Console.Out, Console.Error);
 
 namespace AnythingBridge
@@ -85,12 +101,13 @@ namespace AnythingBridge
             }
         }
 
-        private static async Task<int> RunRepositoryMetadataAsync(
+        internal static async Task<int> RunRepositoryMetadataAsync(
             string expectedSha256,
             string account,
             string owner,
             string repository,
-            TextWriter output)
+            TextWriter output,
+            CancellationToken cancellationToken = default)
         {
             var validation = RepositoryMetadataRequest.TryCreate(LocalOperatorClient, owner, repository);
             if (!validation.IsValid)
@@ -167,7 +184,7 @@ namespace AnythingBridge
                 var dispatcher = new RepositoryMetadataDispatcher(policy, currentIdentity.Value!, profile);
                 try
                 {
-                    var result = await dispatcher.DispatchAsync(validation.Value);
+                    var result = await dispatcher.DispatchAsync(validation.Value, cancellationToken);
                     var response = new LocalRepositoryMetadataResponse(
                         RepositoryMetadataDispatcher.OperationName,
                         TrustedGhProfile.GitHubHost,
