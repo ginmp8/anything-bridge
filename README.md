@@ -5,6 +5,8 @@ This repository is an early prototype, **not a production-ready bridge**.
 
 ## What works today
 
+See the [Windows quickstart](docs/windows-quickstart.md) for a real scoped GitHub MCP setup.
+
 With the .NET 10 SDK installed:
 
 ```text
@@ -13,32 +15,129 @@ dotnet build AnythingBridge.slnx --no-restore
 dotnet run --project src/AnythingBridge.Cli --no-build -- discover gh
 dotnet run --project src/AnythingBridge.Cli --no-build -- register gh
 dotnet run --project src/AnythingBridge.Cli --no-build -- list
+dotnet run --project src/AnythingBridge.Cli --no-build -- inspect-gh "<sha256>" --confirm
+dotnet run --project src/AnythingBridge.Cli --no-build -- repo-view "<sha256>" "<account>" "<owner>" "<repository>" --confirm
 dotnet run --project tests/AnythingBridge.Tests
 ```
 
-`discover gh` searches absolute directories on `PATH` for `gh` (`gh.exe` on
-Windows) and returns its path and SHA-256 fingerprint as JSON. It reads but
-does not run the executable. `register gh` saves that metadata; `list` reads
-it back. The registry is `AnythingBridge/registry.json` under the current
-user's .NET LocalApplicationData directory. Registration replaces the previous
-`gh` entry. Exit codes are 0 for success, 1 for an operational error, and 2
-for unsupported syntax. `--help` prints the supported syntax.
+`discover gh` searches a bounded number of absolute directories on `PATH` for
+`gh` (`gh.exe` on Windows) and returns its resolved path and SHA-256 fingerprint
+as JSON. It reads but does not run the executable. Discovery ignores relative
+and inaccessible PATH entries and skips empty, oversized, or non-executable
+files. `register gh` saves that metadata; `list` reads it back. The registry is
+`AnythingBridge/registry.json` under the current user's .NET LocalApplicationData
+directory. Registration replaces the previous `gh` entry. Exit codes are 0
+for success, 1 for an operational error, and 2 for unsupported syntax. `--help`
+prints the supported syntax.
 
-The fingerprint is an inventory snapshot, not an authenticity check. The
-registry is untrusted local data and registration **does not authorize
-execution**. List does not check whether the executable changed. PATH entries
-and executable files must be trusted by the local user; discovery may read
-files and follows filesystem links. Protect the registry directory with normal
-OS user permissions.
+Use `manifest export` to print the versioned inventory JSON, and
+`manifest import <file> --confirm` to replace inventory from a validated file.
+`unregister gh --confirm` clears the inventory. `manifest restore --confirm`
+restores the last valid backup, even if the current catalog is corrupt.
+Version 1 catalogs remain readable; exports and writes use version 2.
+Mutations are serialized, the current catalog is replaced atomically, and
+normal writes refuse to overwrite invalid data. The manifest carries no grants.
+
+The fingerprint is untrusted inventory metadata, not publisher trust or an
+authorization grant. The registry is untrusted local data and registration
+**does not authorize execution**. Dispatch rechecks the executable fingerprint
+before starting it, with a remaining filesystem race between that check and
+process start. Protect the registry directory with normal OS user permissions.
+
+`inspect-gh` requires the local operator to supply the registered SHA-256 and
+`--confirm`. It runs fixed help/version commands for the root, `repo`, and
+`repo view` with a cleared credential environment. The version-2 inventory
+includes executable provenance, commands, usage, positional arguments, and
+flags when their syntax is recognized. Aliases and extensions are not expanded.
+Unrecognized syntax is marked for review; `grantsExecution` is always false.
+
+The source now includes one narrowly scoped API operation,
+`github.repository.metadata`, backed by the fixed read-only `gh repo view`
+command. It validates a client ID and exact owner/repository pair, requires an
+explicit client/repository/executable grant, and rechecks that grant at
+dispatch. Grants are in-memory only and are lost on process restart, which
+returns access to deny-by-default. The local `repo-view` action is a one-shot
+operator workflow that requires `--confirm`, the registered executable hash,
+the expected active GitHub.com account, and the exact validated owner and
+repository. It reads the standard local `gh` profile, verifies its active
+account, then sets `GH_CONFIG_DIR` to that profile after clearing inherited
+environment variables. The request pins `github.com`, and returned URLs must
+be HTTPS GitHub.com URLs for the exact requested repository. Stdout contains
+only structured results; child stderr and process details are discarded, and
+the ephemeral grant is revoked in a `finally` block. No live account was used
+for fixture validation.
+
+## Local MCP over stdio
+
+A trusted local MCP host can launch the server with a single explicit scope:
+
+    anything serve-stdio <registered-gh-sha256> <account> <owner> <repository> --confirm
+
+Use the built executable in place of `anything`. The server only offers
+`github_repository_metadata`; there are no tool arguments and the scope cannot
+be changed over MCP. The pinned registry entry, executable, and configured local
+GitHub.com account are checked at dispatch. The local launcher is the authority:
+stdio does not authenticate a remote client and must not be exposed as a network
+service. The server allows one backend call at a time and returns a tool error
+when busy. On Windows, a separate client successfully listed the single tool,
+rejected request-time repository changes, and retrieved public metadata from
+`ginmp8/anything-bridge` using the installed GitHub CLI. The automated suite uses
+a fixture and does not need credentials.
+
+## Single-client MCP over loopback HTTP
+
+An operator can configure an independent machine-generated token of 32 random
+bytes (64 hex characters) through the server process environment variable
+`ANYTHING_BRIDGE_HTTP_TOKEN`. Keep the value out of command lines, source control
+and logs. Then launch:
+
+    anything serve-http <port> <registered-gh-sha256> <account> <owner> <repository> --confirm
+
+The only route is `http://127.0.0.1:<port>/mcp`. Set the client Authorization
+header to the Bearer token for every request. Use the numeric address, not an
+alias. The server denies other Hosts, browser Origin headers, and absent or
+incorrect credentials. It is stateless, serves one exact repository, and
+contains no remote pairing or durable per-client grants. Share the token with
+only one trusted local client; stop the server and replace the token to revoke
+access. Do not expose or proxy this endpoint outside the machine.
+
+A Windows smoke test negotiated MCP, listed the single tool, verified the denial
+cases, and fetched real public GitHub metadata. The automated suite runs
+credential-free denial checks. Interactive pairing and live checks on other
+platforms are not covered.
+
+## Separate local HTTP client grants
+
+Alternatively, set `ANYTHING_BRIDGE_HTTP_USE_GRANTS=1` and omit
+`ANYTHING_BRIDGE_HTTP_TOKEN`. In the same OS-user-protected directory as the
+registry, create `http-clients.json` as a separate operator-owned configuration.
+It is not imported or restored by inventory commands. Format:
+
+```json
+{"version":1,"clients":[
+  {"id":"local-client-a","tokenDigest":"<64 hex characters>","expiresUtc":"2026-12-31T12:00:00Z"}
+]}
+```
+
+Generate an independent random 32-byte token per client; store only its SHA-256
+digest as hex in the file. Hash the 32 **decoded** bytes, not the text form.
+Provision each client with its own raw token outside of logs or command lines.
+All clients are restricted to the same repository selected at server launch.
+Atomically replace the file to add or remove a client. The server rereads it
+on requests and again before tool execution; removal blocks new dispatch, not a
+backend operation already in flight. An absent, malformed, oversized, or
+ambiguous file denies access. This is operator-managed provisioning, not an
+interactive pairing protocol, and bearer tokens must be kept private.
+
 
 ## Not implemented
 
-There is no command or subcommand discovery, version checking, integration
-validation, execution, permissions system, MCP server or client, generation,
-or real-backend operation. The proposed public commands beyond those above
-are not implemented. In particular, this prototype cannot yet convert GitHub
-CLI into MCP tools or satisfy the initial vertical-slice acceptance criteria.
-Do not use it as a security boundary. See [the threat model](docs/threat-model.md)
-and [roadmap](docs/roadmap.md).
+There is no recursive discovery of the full command tree, per-resource grants,
+grant-management CLI, or interactive HTTP pairing.
+Only the fixed repository metadata operation is implemented; other commands
+and write operations are unavailable. This prototype does not yet satisfy the
+full initial vertical-slice acceptance criteria. Do not use it as a production
+security boundary. See [the threat model](docs/threat-model.md) and
+[roadmap](docs/roadmap.md).
 
 Licensed under the [MIT License](LICENSE).

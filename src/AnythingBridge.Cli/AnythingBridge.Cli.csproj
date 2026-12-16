@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -7,4 +7,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include='ModelContextProtocol.Core' />
+    <PackageReference Include='ModelContextProtocol.AspNetCore' />
+    <FrameworkReference Include='Microsoft.AspNetCore.App' />
+  </ItemGroup>
 </Project>

@@ -1,18 +1,28 @@
 # Architecture
 
-The current application is a .NET 10 console program with no third-party
-runtime dependencies. Passive discovery searches `PATH` and hashes the first
-accessible matching executable; it never invokes it. The JSON catalog contains
-only a schema version and untrusted inventory metadata. A lock serializes
-writers and a same-directory temporary file is renamed into place; unsupported
-or malformed catalog versions are rejected rather than overwritten.
+Anything Bridge uses .NET 10 and the official C# Model Context Protocol SDK
+(2.4.1); the HTTP entry point also uses ASP.NET Core. The package lock files
+are checked in and CI restores in locked mode. No external database or remote
+gateway is required.
 
-Discovery, catalog data, validation, authorization, and execution are distinct
-trust domains. Only the first two exist today. A catalog entry is not a
-permission, and future execution must independently validate identity and
-authorization at the point of use. Hashing alone cannot guarantee executable
-identity in the presence of replacement or filesystem races.
+1. **Discovery** fingerprints an installed `gh` without executing it. The
+   opt-in `inspect-gh` command separately runs fixed help/version commands and
+   produces a review-only inventory; it cannot add tools or grants.
+2. **Inventory** holds local executable metadata, not credentials or permissions.
+   Schema 1 remains readable. Schema 2 records inventory trust and source.
+   Updates share a writer lock and atomically replace the live file; a previous
+   valid state is available for explicit recovery. Import only replaces inventory.
+3. **Authorization and execution** are separate from inventory and help.
+   The only operation, `github.repository.metadata`, validates the exact
+   repository, the local operator's expected GitHub account, and the executable
+   fingerprint. It uses fixed `gh repo view` arguments and an ephemeral in-process
+   grant rechecked at dispatch. Output and lifetime are bounded.
+4. **Transport** exposes only that operation, with no caller-supplied tool
+   arguments. Stdio trusts the local launcher. HTTP is stateless and accepts a
+   single operator-provisioned bearer token or distinct local client grants on IPv4 loopback. Each server admits
+   one backend call at a time. No transport can broaden the configured repository.
 
-No MCP protocol code is implemented. A future gateway should use the official
-MCP SDK and must not expose execution until authentication, resource-scoped
-authorization, process isolation and output handling are demonstrably safe.
+Adding a new operation requires a reviewed typed request/response, explicit
+scope and authorization, a fixed executor, and contract tests for allowed and
+denied paths. An inventory schema or tool annotation alone never authorizes
+an operation. See [threat model](threat-model.md).

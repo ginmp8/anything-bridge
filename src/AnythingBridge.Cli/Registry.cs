@@ -4,49 +4,115 @@ namespace AnythingBridge;
 
 public static class Registry
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
+    private const int MaximumBytes = 32 * 1024;
+    private const string InventoryTrust = "inventory-only";
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-    private sealed record Catalog(int Version, List<Integration> Integrations);
+    private sealed record Catalog(int Version, List<Integration> Integrations, string? Trust = null, string? Source = null);
 
     public static string DefaultDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnythingBridge");
 
-    public static async Task<IReadOnlyList<Integration>> LoadAsync(string directory)
-    {
-        var path = Path.Combine(directory, "registry.json");
-        if (!File.Exists(path))
-            return [];
+    private static string Live(string directory) => Path.Combine(directory, "registry.json");
+    private static string Backup(string directory) => Path.Combine(directory, "registry.previous.json");
 
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        var catalog = await JsonSerializer.DeserializeAsync<Catalog>(stream, Options)
-            ?? throw new JsonException("Registry is empty.");
-        if (catalog.Version != SchemaVersion || catalog.Integrations is null ||
-            catalog.Integrations.Any(i => i is null || i.Name != "gh" ||
-                string.IsNullOrWhiteSpace(i.ExecutablePath) || string.IsNullOrWhiteSpace(i.Sha256)) ||
-            catalog.Integrations.Count > 1)
-            throw new JsonException("Invalid or unsupported registry.");
-        return catalog.Integrations;
+    public static async Task<IReadOnlyList<Integration>> LoadAsync(string directory) =>
+        (await ReadCurrentAsync(directory)).Integrations;
+
+    public static async Task<string> ExportAsync(string directory)
+    {
+        var current = await ReadCurrentAsync(directory);
+        return JsonSerializer.Serialize(MakeCatalog(current.Integrations, current.Source ?? "legacy"), Options);
     }
 
-    public static async Task SaveAsync(string directory, Integration integration)
+    public static Task SaveAsync(string directory, Integration integration)
     {
-        if (integration.Name != "gh" || !Path.IsPathFullyQualified(integration.ExecutablePath) ||
-            integration.Sha256.Length != 64 || !integration.Sha256.All(Uri.IsHexDigit))
+        if (!GhExecutableIdentity.TryCreate(integration).IsValid)
             throw new ArgumentException("Invalid integration.", nameof(integration));
+        return ReplaceAsync(directory, MakeCatalog([integration], "local-discovery"));
+    }
 
+    public static Task UnregisterAsync(string directory) =>
+        ReplaceAsync(directory, MakeCatalog([], "local-removal"));
+
+    public static async Task ImportAsync(string directory, string path)
+    {
+        var catalog = await ReadAsync(path);
+        // Imported content is inventory only. Authorization is managed independently.
+        await ReplaceAsync(directory, MakeCatalog(catalog.Integrations, "import"));
+    }
+
+    public static async Task RestoreAsync(string directory)
+    {
         Directory.CreateDirectory(directory);
         await using var fileLock = await AcquireLockAsync(Path.Combine(directory, ".registry.lock"));
-        var entries = (await LoadAsync(directory)).Where(i => i.Name != integration.Name).ToList();
-        entries.Add(integration);
+        var backup = await ReadAsync(Backup(directory));
+        // Keep the validated backup, including when the current catalog is corrupt.
+        await WriteAsync(directory, MakeCatalog(backup.Integrations, "restore"), preserveCurrent: false);
+    }
+
+    private static Catalog MakeCatalog(List<Integration> entries, string source) =>
+        new(SchemaVersion, entries, InventoryTrust, source);
+
+    private static async Task<Catalog> ReadCurrentAsync(string directory)
+    {
+        try
+        {
+            return await ReadAsync(Live(directory));
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return MakeCatalog([], "empty");
+        }
+    }
+
+    private static async Task<Catalog> ReadAsync(string path)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        if (stream.Length > MaximumBytes)
+            throw new JsonException("Registry exceeds the size limit.");
+        var bytes = new byte[MaximumBytes + 1];
+        var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, false);
+        if (count > MaximumBytes)
+            throw new JsonException("Registry exceeds the size limit.");
+        var catalog = JsonSerializer.Deserialize<Catalog>(bytes.AsSpan(0, count), Options)
+            ?? throw new JsonException("Registry is empty.");
+        if (catalog.Version is not (1 or SchemaVersion) ||
+            (catalog.Version == SchemaVersion && (catalog.Trust != InventoryTrust ||
+                catalog.Source is not ("local-discovery" or "local-removal" or "import" or "restore" or "legacy" or "empty"))) ||
+            catalog.Integrations is null || catalog.Integrations.Count > 1 ||
+            catalog.Integrations.Any(i => i is null || !GhExecutableIdentity.TryCreate(i).IsValid))
+            throw new JsonException("Invalid or unsupported registry.");
+        return catalog;
+    }
+
+    private static async Task ReplaceAsync(string directory, Catalog replacement)
+    {
+        Directory.CreateDirectory(directory);
+        await using var fileLock = await AcquireLockAsync(Path.Combine(directory, ".registry.lock"));
+        await ReadCurrentAsync(directory); // Fail closed instead of overwriting corrupt state.
+        await WriteAsync(directory, replacement, preserveCurrent: true);
+    }
+
+    private static async Task WriteAsync(string directory, Catalog catalog, bool preserveCurrent)
+    {
         var temporary = Path.Combine(directory, $".registry-{Guid.NewGuid():N}.tmp");
+        var live = Live(directory);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(catalog, Options);
+        if (bytes.Length > MaximumBytes)
+            throw new JsonException("Registry exceeds the size limit.");
         try
         {
             await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                await JsonSerializer.SerializeAsync(stream, new Catalog(SchemaVersion, entries), Options);
-                await stream.FlushAsync();
+                await stream.WriteAsync(bytes);
+                stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, Path.Combine(directory, "registry.json"), true);
+
+            if (preserveCurrent && File.Exists(live))
+                File.Replace(temporary, live, Backup(directory));
+            else
+                File.Move(temporary, live, overwrite: !preserveCurrent);
         }
         finally
         {

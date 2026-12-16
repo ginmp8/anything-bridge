@@ -1,8 +1,24 @@
 using System.Security.Cryptography;
 using System.Text;
 using AnythingBridge;
+using ModelContextProtocol.Client;
+
+if (args is ["--stdio-fixture"])
+{
+    var dispatchCount = 0;
+    await ScopedStdio.RunAsync(async (output, _) =>
+    {
+        if (++dispatchCount > 1)
+            return 1;
+        await output.WriteLineAsync("""{"dispatchCount":1,"repository":"fixture/approved"}""");
+        return 0;
+    });
+    return 0;
+}
+
 
 var root = Path.Combine(Path.GetTempPath(), "anything-bridge-tests-" + Guid.NewGuid().ToString("N"));
+var checks = 0;
 Directory.CreateDirectory(root);
 try
 {
@@ -16,14 +32,46 @@ try
 
     Check(await GhDiscovery.FindAsync(null) is null, "empty PATH");
     Check(await GhDiscovery.FindAsync("relative-path") is null, "relative PATH is ignored");
+    Check(await GhDiscovery.FindAsync(new string('x', GhDiscovery.MaximumPathLength + 1)) is null, "oversized PATH rejected");
+    var overEntryLimit = string.Join(
+        Path.PathSeparator,
+        Enumerable.Range(0, GhDiscovery.MaximumPathEntries)
+            .Select(index => Path.Combine(root, "missing-" + index))
+            .Append(bin));
+    Check(await GhDiscovery.FindAsync(overEntryLimit) is null, "PATH entry count is bounded");
     var found = await GhDiscovery.FindAsync(Path.Combine(root, "missing") + Path.PathSeparator + bin);
-    Check(found is not null && found.ExecutablePath == executable, "discover gh");
-    Check(found!.Sha256 == Convert.ToHexString(SHA256.HashData(contents)).ToLowerInvariant(), "fingerprint");
+    Check(found is not null && found.ExecutablePath == executable, "discover gh without launching it");
+    Check(found!.Sha256 == Convert.ToHexString(SHA256.HashData(contents)).ToLowerInvariant(), "SHA-256 inventory fingerprint");
+
+    var identityValidation = GhExecutableIdentity.TryCreate(found);
+    Check(identityValidation.IsValid, "valid executable identity accepted");
+    var identity = identityValidation.Value!;
+    Check(!GhExecutableIdentity.TryCreate(new Integration("gh", Path.Combine(bin, "other.exe"), found.Sha256)).IsValid,
+        "pinned gh identity requires the gh executable name");
+    Check(!GhExecutableIdentity.TryCreate(new Integration("gh", executable, "not-a-hash")).IsValid,
+        "malformed executable fingerprint rejected");
+    Check(!GhExecutableIdentity.TryCreate(new Integration("other", executable, found.Sha256)).IsValid,
+        "non-gh executable identity rejected");
 
     if (!OperatingSystem.IsWindows())
     {
         File.SetUnixFileMode(executable, UnixFileMode.UserRead);
         Check(await GhDiscovery.FindAsync(bin) is null, "non-executable ignored");
+        File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+    }
+
+    var linkBin = Path.Combine(root, "link-bin");
+    Directory.CreateDirectory(linkBin);
+    var link = Path.Combine(linkBin, OperatingSystem.IsWindows() ? "gh.exe" : "gh");
+    try
+    {
+        File.CreateSymbolicLink(link, executable);
+        var linked = await GhDiscovery.FindAsync(linkBin);
+        Check(linked is not null && linked.ExecutablePath == executable, "executable symlink resolves to its target");
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+    {
+        Console.WriteLine("Symlink check skipped because this host does not permit creating test symlinks.");
     }
 
     var registry = Path.Combine(root, "registry");
@@ -31,6 +79,55 @@ try
     await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Registry.SaveAsync(registry, found)));
     var entries = await Registry.LoadAsync(registry);
     Check(entries.Count == 1 && entries[0] == found, "concurrent registration and persistence");
+    var legacy = Path.Combine(root, "legacy");
+    Directory.CreateDirectory(legacy);
+    var v1 = System.Text.Json.JsonSerializer.Serialize(new { version = 1, integrations = new[] { found } },
+        new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+    await File.WriteAllTextAsync(Path.Combine(legacy, "registry.json"), v1);
+    Check((await Registry.LoadAsync(legacy)).Single() == found &&
+          (await Registry.ExportAsync(legacy)).Contains("\"version\": 2", StringComparison.Ordinal),
+        "version 1 remains readable and exports as version 2");
+    foreach (var unconfirmed in new[] { new[] { "manifest", "restore" }, new[] { "unregister", "gh" }, new[] { "manifest", "import", "not-read" } })
+        Check(await BridgeCommand.RunAsync(unconfirmed, TextWriter.Null, TextWriter.Null) == 2,
+            "manifest mutation requires explicit operator confirmation");
+
+    var export = Path.Combine(root, "manifest.json");
+    await File.WriteAllTextAsync(export, await Registry.ExportAsync(registry));
+    await Registry.UnregisterAsync(registry);
+    Check((await Registry.LoadAsync(registry)).Count == 0, "unregister clears local inventory");
+    await Registry.RestoreAsync(registry);
+    Check((await Registry.LoadAsync(registry)).Single() == found, "rollback restores previous inventory");
+    var imported = Path.Combine(root, "imported");
+    await Registry.ImportAsync(imported, export);
+    Check((await Registry.LoadAsync(imported)).Single() == found &&
+          (await Registry.ExportAsync(imported)).Contains("\"trust\": \"inventory-only\"", StringComparison.Ordinal),
+        "import round-trips identity without delegating execution authority");
+
+    await File.WriteAllTextAsync(Path.Combine(registry, "registry.json"), "broken");
+    await Registry.RestoreAsync(registry);
+    Check((await Registry.LoadAsync(registry)).Single() == found, "explicit recovery keeps the known-good backup");
+    await File.WriteAllTextAsync(export, new string(' ', 32769));
+    try
+    {
+        await Registry.ImportAsync(imported, export);
+        throw new Exception("oversized import was accepted");
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        Check((await Registry.LoadAsync(imported)).Single() == found, "oversized import leaves live inventory untouched");
+    }
+
+    await File.WriteAllTextAsync(export, """{"version":2,"trust":"authorized","source":"import","integrations":[]}""");
+    try
+    {
+        await Registry.ImportAsync(imported, export);
+        throw new Exception("manifest declared its own trust");
+    }
+    catch (System.Text.Json.JsonException)
+    {
+        Check((await Registry.LoadAsync(imported)).Single() == found, "manifest cannot declare execution trust");
+    }
+
     var catalog = Path.Combine(registry, "registry.json");
     await File.WriteAllTextAsync(catalog, """{"version":99,"integrations":[]}""");
     try
@@ -43,10 +140,358 @@ try
         Check((await File.ReadAllTextAsync(catalog)).Contains("99", StringComparison.Ordinal), "invalid registry preserved");
     }
 
+    try
+    {
+        await Registry.SaveAsync(registry, new Integration("gh", executable, "bad"));
+        throw new Exception("malformed fingerprint was registered");
+    }
+    catch (ArgumentException)
+    {
+        Check(true, "malformed fingerprint not registered");
+    }
+
+    var clientResult = ClientIdentity.TryCreate("desktop-client");
+    var repositoryResult = GitHubRepositoryScope.TryCreate("Acme", "Widgets");
+    Check(clientResult.IsValid && repositoryResult.IsValid, "valid client and repository scope accepted");
+    Check(repositoryResult.Value!.FullName == "acme/widgets", "repository scope canonicalized");
+    Check(!RepositoryMetadataRequest.TryCreate("client/other", "acme", "widgets").IsValid,
+        "invalid client identifier rejected");
+    Check(!RepositoryMetadataRequest.TryCreate("client", "--repo", "widgets").IsValid,
+        "option-like owner rejected");
+    Check(!RepositoryMetadataRequest.TryCreate("client", "acme", "../widgets").IsValid,
+        "repository traversal rejected");
+    Check(!RepositoryMetadataRequest.TryCreate("client", "acme", new string('r', 101)).IsValid,
+        "oversized repository name rejected");
+
+    var profileDirectory = Path.Combine(root, "trusted-gh-profile");
+    Directory.CreateDirectory(profileDirectory);
+    await File.WriteAllTextAsync(Path.Combine(profileDirectory, "hosts.yml"),
+        "github.com:\r\n  user: trusted-account\r\n  git_protocol: https\r\n");
+    var profileValidation = TrustedGhProfile.TryCreate("trusted-account", profileDirectory);
+    Check(profileValidation.IsValid && await profileValidation.Value!.IsActiveAccountAsync(),
+        "trusted profile requires the matching active github.com account");
+    Check(!TrustedGhProfile.HasActiveGithubAccount("github.com:\n  user: another-account\n", "trusted-account"),
+        "profile account mismatch is denied");
+    Check(TrustedGhProfile.HasActiveGithubAccount(
+        "github.com:\n    users:\n        trusted-account:\n    user: trusted-account\n", "trusted-account"),
+        "GitHub CLI four-space profile accepts only the direct active account");
+    Check(!TrustedGhProfile.HasActiveGithubAccount(
+        "github.com:\n    users:\n        user: trusted-account\n    user: another-account\n", "trusted-account"),
+        "nested user mapping cannot satisfy the active account pin");
+    Check(!TrustedGhProfile.HasActiveGithubAccount("github.com:\n  user: trusted-account\n  user: another-account\n", "trusted-account"),
+        "duplicate active account entries are denied");
+    Check(!TrustedGhProfile.HasActiveGithubAccount("github.example:\n  user: trusted-account\n", "trusted-account"),
+        "enterprise host profile cannot satisfy the github.com account pin");
+
+    var trustedProfile = profileValidation.Value!;
+    var startInfo = GhRepositoryMetadataBackend.CreateStartInfo(identity, repositoryResult.Value!, trustedProfile);
+    Check(startInfo.ArgumentList.SequenceEqual(
+            ["repo", "view", "github.com/acme/widgets", "--json", "name,description,url,visibility,isPrivate,defaultBranchRef"]),
+        "metadata request pins the host and uses only the fixed gh argument vector");
+    Check(startInfo.Environment["GH_HOST"] == "github.com" &&
+          startInfo.Environment["GH_CONFIG_DIR"] == trustedProfile.ConfigDirectory &&
+          startInfo.Environment.Keys.All(key => key is "GH_CONFIG_DIR" or "GH_HOST" or "GH_PROMPT_DISABLED" or
+              "GH_NO_UPDATE_NOTIFIER" or "GIT_TERMINAL_PROMPT" or "SystemRoot"),
+        "metadata process receives only the trusted profile and fixed non-secret environment");
+
+    var versionStartInfo = GhCommandInspector.CreateVersionStartInfo(identity);
+    var helpStartInfo = GhCommandInspector.CreateHelpStartInfo(identity);
+    Check(versionStartInfo.ArgumentList.SequenceEqual(["version"]) && helpStartInfo.ArgumentList.SequenceEqual(["help"]),
+        "review-only inspection exposes only fixed gh version and help commands");
+    Check(versionStartInfo.Environment.Keys.All(key => key is "GH_PROMPT_DISABLED" or "GH_NO_UPDATE_NOTIFIER" or "NO_COLOR" or "SystemRoot") &&
+          !versionStartInfo.Environment.ContainsKey("GH_CONFIG_DIR"),
+        "command inspection runs without inherited credentials or an authenticated profile");
+    var reviewFixture = GhCommandInspector.CreateReview(identity, "gh version fixture", "Usage: gh <command>");
+    Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution && reviewFixture.SchemaVersion == 2 &&
+          reviewFixture.Provenance?.ExecutableSha256 == identity.Sha256 &&
+          reviewFixture.Diagnostics.Any(issue => issue.Code == "manual_review_required"),
+        "typed help inspection includes executable provenance and remains review-only");
+
+    var helpInventory = GhHelpInventory.Parse("repo view", """
+        View a repository.
+
+        USAGE
+          gh repo view <owner> [<repository>] [flags]
+
+        TARGETED COMMANDS
+          inspect: Describe the repository
+
+        ALIAS COMMANDS
+          x: An alias that must be ignored
+
+        FLAGS
+          -b, --branch string   Select a branch
+              --mystery widget  Unknown flag type
+              --web             Open the browser
+        """);
+    Check(helpInventory.Arguments.Select(a => (a.Name, a.Required)).SequenceEqual([("owner", true), ("repository", false)]) &&
+          helpInventory.Commands.Single().Name == "inspect" && helpInventory.Flags.Count == 3 &&
+          helpInventory.Flags.Single(f => f.Name == "--branch").ValueType == "string" &&
+          helpInventory.Flags.Single(f => f.Name == "--web").ValueType == "boolean" &&
+          helpInventory.Flags.Single(f => f.Name == "--mystery").ValueType is null &&
+          helpInventory.NeedsReview, "help inventory parses only explicit syntax and ignores aliases");
+    Check(GhHelpInventory.Parse("repo", "UTILISATION\n  gh repo [OPTIONS]").NeedsReview &&
+          GhHelpInventory.Parse("repo", "USAGE\n  gh repo (foo|bar)").NeedsReview,
+        "unrecognized locale or ambiguous usage stays in review");
+    Check(GhHelpInventory.Parse("repo view", "USAGE\n  gh repo view [flags]\n\nFLAGS\n  --jq expression  Filter results")
+          .Flags.Single().ValueType == "expression",
+        "known flag syntax is interpreted without enabling the operation");
+    const string validMetadataJson = """{"name":"widgets","url":"https://github.com/acme/widgets","visibility":"PUBLIC","isPrivate":false,"description":null,"defaultBranchRef":{"name":"main"}}""";
+    var parsedMetadata = GhRepositoryMetadataBackend.ParseMetadata(validMetadataJson, repositoryResult.Value!);
+    Check(parsedMetadata is not null && parsedMetadata.Url == "https://github.com/acme/widgets",
+        "response provenance accepts the requested repository on github.com");
+    Check(GhRepositoryMetadataBackend.ParseMetadata(
+            validMetadataJson.Replace("https://github.com/", "https://github.com.attacker.invalid/", StringComparison.Ordinal),
+            repositoryResult.Value!) is null,
+        "response provenance rejects a lookalike GitHub host");
+    Check(GhRepositoryMetadataBackend.ParseMetadata(
+            validMetadataJson.Replace("https://github.com/", "http://github.com/", StringComparison.Ordinal),
+            repositoryResult.Value!) is null,
+        "response provenance requires HTTPS");
+    Check(GhRepositoryMetadataBackend.ParseMetadata(
+            validMetadataJson.Replace("https://github.com/acme/widgets", "https://github.com/another/widgets", StringComparison.Ordinal),
+            repositoryResult.Value!) is null,
+        "response provenance rejects a repository outside the requested scope");
+
+    var policy = new RepositoryMetadataPolicy();
+    var backend = new RecordingMetadataBackend();
+    var dispatcher = new RepositoryMetadataDispatcher(policy, identity, backend);
+    var mismatchedProfile = TrustedGhProfile.TryCreate("another-account", profileDirectory).Value!;
+    var profileDenyPolicy = new RepositoryMetadataPolicy();
+    var profileDenyGrant = profileDenyPolicy.GrantRepositoryMetadata(
+        clientResult.Value!, repositoryResult.Value!, identity);
+    var profileDenyDispatcher = new RepositoryMetadataDispatcher(profileDenyPolicy, identity, mismatchedProfile);
+    var profileDenied = await profileDenyDispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(profileDenied.Failure?.Code == RepositoryMetadataFailureCode.CredentialProfileMismatch &&
+          profileDenied.Authorization.Allowed,
+        "trusted account mismatch denies before the production backend can start gh");
+    Check(profileDenyPolicy.Revoke(profileDenyGrant), "profile denial grant is revoked after the fixture operation");
+
+    var invalidRequest = await dispatcher.DispatchAsync("desktop-client", "--repo", "widgets");
+    Check(invalidRequest.Failure?.Code == RepositoryMetadataFailureCode.ValidationFailed &&
+          invalidRequest.ValidationIssues.Any(issue => issue.Field == "owner") && backend.CallCount == 0,
+        "dispatch returns structured validation errors before authorization");
+    var deniedByDefault = await dispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(deniedByDefault.Failure?.Code == RepositoryMetadataFailureCode.Unauthorized && backend.CallCount == 0,
+        "inventory and request do not authorize dispatch");
+
+    var explicitGrant = policy.GrantRepositoryMetadata(clientResult.Value!, repositoryResult.Value!, identity);
+    var wrongClient = await dispatcher.DispatchAsync("other-client", "acme", "widgets");
+    Check(wrongClient.Authorization.Reason == RepositoryMetadataAuthorizationReason.NoMatchingGrant && backend.CallCount == 0,
+        "grant is scoped to the client");
+    var wrongOwner = await dispatcher.DispatchAsync("desktop-client", "another-owner", "widgets");
+    Check(wrongOwner.Authorization.Reason == RepositoryMetadataAuthorizationReason.NoMatchingGrant && backend.CallCount == 0,
+        "grant is scoped to the exact owner");
+    var wrongRepository = await dispatcher.DispatchAsync("desktop-client", "acme", "another-repository");
+    Check(wrongRepository.Authorization.Reason == RepositoryMetadataAuthorizationReason.NoMatchingGrant && backend.CallCount == 0,
+        "grant is scoped to the exact repository");
+
+    var changedExecutable = GhExecutableIdentity.TryCreate(new Integration("gh", executable, new string('0', 64))).Value!;
+    var changedExecutableDispatcher = new RepositoryMetadataDispatcher(policy, changedExecutable, backend);
+    var wrongExecutable = await changedExecutableDispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(wrongExecutable.Authorization.Reason == RepositoryMetadataAuthorizationReason.NoMatchingGrant && backend.CallCount == 0,
+        "grant is scoped to the inventoried executable identity");
+
+    var authorized = await dispatcher.DispatchAsync("desktop-client", "ACME", "WIDGETS");
+    Check(authorized.Failure is null && authorized.Metadata?.Name == "widgets" && backend.CallCount == 1,
+        "explicit grant dispatches the fixed metadata operation");
+    Check(authorized.Authorization.Allowed && backend.LastRepository?.FullName == "acme/widgets",
+        "dispatch uses the validated exact repository scope");
+
+    Check(policy.Revoke(explicitGrant), "grant revocation succeeds");
+    var revoked = await dispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(revoked.Authorization.Reason == RepositoryMetadataAuthorizationReason.GrantRevoked && backend.CallCount == 1,
+        "revocation is rechecked at dispatch");
+    Check(!policy.Revoke(explicitGrant), "revoked grant cannot be revoked twice");
+
+    var queuedGrant = policy.GrantRepositoryMetadata(clientResult.Value!, repositoryResult.Value!, identity);
+    backend.BeforeDispatch = () =>
+    {
+        policy.Revoke(queuedGrant);
+        backend.BeforeDispatch = null;
+    };
+    var revokedBeforeProcessStart = await dispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(revokedBeforeProcessStart.Authorization.Reason == RepositoryMetadataAuthorizationReason.GrantRevoked &&
+          revokedBeforeProcessStart.Failure?.Code == RepositoryMetadataFailureCode.Unauthorized && backend.CallCount == 1,
+        "revocation between authorization and process start prevents dispatch");
+
+    // The fixture is deliberately read/execute-only during discovery. Replace it as a new file.
+    File.Delete(executable);
+    await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("replacement binary contents"));
+    if (!OperatingSystem.IsWindows())
+        File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+    var replacedExecutable = await GhDiscovery.InspectAsync(executable);
+    var replacedIdentity = GhExecutableIdentity.TryCreate(replacedExecutable);
+    Check(replacedIdentity.IsValid && !identity.Matches(replacedIdentity.Value),
+        "executable replacement changes the inventory fingerprint");
+
     var output = new StringWriter();
     var error = new StringWriter();
-    Check(await BridgeCommand.RunAsync(["serve"], output, error) == 2, "unsupported command rejected");
-    Console.WriteLine("All checks passed.");
+    Check(await BridgeCommand.RunAsync(["serve"], output, error) == 2, "unsupported CLI command rejected");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["repo-view", "bad-pin", "trusted-account", "acme", "widgets", "--confirm"], output, error) == 2,
+        "local metadata action rejects an unpinned executable");
+    Check(output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal) &&
+          !output.ToString().Contains("bad-pin", StringComparison.Ordinal) && error.ToString().Length == 0,
+        "pin denial is structured and does not echo caller input");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["repo-view", new string('a', 64), "trusted-account", "acme", "widgets"], output, error) == 2 &&
+          output.ToString().Length == 0 && error.ToString().Contains("--confirm", StringComparison.Ordinal),
+        "metadata action requires a separate explicit opt-in flag");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["inspect-gh", "bad-pin", "--confirm"], output, error) == 2,
+        "review-only inspection requires a pinned executable");
+    Check(output.ToString().Contains("reviewOnly", StringComparison.Ordinal) &&
+          output.ToString().Contains("false", StringComparison.Ordinal) &&
+          output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal) &&
+          !output.ToString().Contains("bad-pin", StringComparison.Ordinal),
+        "inspection denial is typed, review-only, and does not echo caller input");
+    using var stdioDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var testAssembly = System.Reflection.Assembly.GetExecutingAssembly().Location;
+    await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+    {
+        Command = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable not found."),
+        Arguments = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet" ? [testAssembly, "--stdio-fixture"] : ["--stdio-fixture"],
+        InheritEnvironmentVariables = false,
+        EnvironmentVariables = new Dictionary<string, string?>
+        {
+            // Reuse this test process's runtime even when it is not installed globally.
+            ["DOTNET_ROOT"] = Path.GetFullPath(Path.Combine(
+                System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."))
+        }
+    }), cancellationToken: stdioDeadline.Token))
+    {
+        var tools = await client.ListToolsAsync(cancellationToken: stdioDeadline.Token);
+        Check(tools.Count == 1 && tools[0].Name == ScopedStdio.ToolName, "stdio lists only the fixed tool");
+        var rejected = await client.CallToolAsync(ScopedStdio.ToolName,
+            new Dictionary<string, object?> { ["repository"] = "other" },
+            cancellationToken: stdioDeadline.Token);
+        Check(rejected.IsError == true, "stdio disallows request-time scope changes");
+        var accepted = await client.CallToolAsync(ScopedStdio.ToolName, cancellationToken: stdioDeadline.Token);
+        Check(accepted.IsError != true && accepted.StructuredContent?.GetProperty("dispatchCount").GetInt32() == 1,
+            "stdio calls fixed scope and denied request never dispatches");
+        var unavailable = await client.CallToolAsync(ScopedStdio.ToolName, cancellationToken: stdioDeadline.Token);
+        Check(unavailable.IsError == true && unavailable.StructuredContent is null,
+            "stdio turns a denied backend response into a redacted tool error");
+    }
+
+    var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    listener.Stop();
+    using var httpDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var httpCalls = 0;
+    var server = ScopedHttp.RunAsync(port, ScopedHttp.TokenDigest(secret)!, async (writer, _) =>
+    {
+        Interlocked.Increment(ref httpCalls);
+        await writer.WriteLineAsync("""{"repository":"fixture/approved"}""");
+        return 0;
+    }, httpDeadline.Token);
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+    var url = new Uri($"http://127.0.0.1:{port}/mcp");
+    async Task<int> StatusAsync(string? auth, string? host = null, string? origin = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        if (auth is not null)
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", auth);
+        request.Headers.Host = host;
+        if (origin is not null)
+            request.Headers.TryAddWithoutValidation("Origin", origin);
+        request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(request, httpDeadline.Token);
+        return (int)response.StatusCode;
+    }
+    try
+    {
+        Check(await StatusAsync(null) == 401, "loopback HTTP rejects missing tokens");
+        Check(await StatusAsync(new string('0', 64)) == 401, "loopback HTTP rejects wrong tokens");
+        Check(await StatusAsync(secret, $"localhost:{port}") == 403, "loopback HTTP requires the bound Host");
+        Check(await StatusAsync(secret, origin: "http://example.invalid") == 403, "loopback HTTP rejects browser Origin");
+        Check(httpCalls == 0, "HTTP denials do not dispatch the backend");
+    }
+    finally
+    {
+        await httpDeadline.CancelAsync();
+        await server;
+    }
+
+
+    var grantsFile = Path.Combine(root, "http-clients.json");
+    var first = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var second = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var expired = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    var firstDigest = Convert.ToHexString(ScopedHttp.TokenDigest(first)!);
+    var secondDigest = Convert.ToHexString(ScopedHttp.TokenDigest(second)!);
+    var expiredDigest = Convert.ToHexString(ScopedHttp.TokenDigest(expired)!);
+    var now = DateTimeOffset.UtcNow;
+    string Entry(string id, string digest, DateTimeOffset end) =>
+        System.Text.Json.JsonSerializer.Serialize(new { id, tokenDigest = digest, expiresUtc = end });
+    async Task GrantsAsync(params string[] entries)
+    {
+        var temporary = grantsFile + ".tmp";
+        await File.WriteAllTextAsync(temporary, $$"""{"version":1,"clients":[{{string.Join(",", entries)}}]}""");
+        File.Move(temporary, grantsFile, true);
+    }
+    var validator = new HttpClientGrants(grantsFile, TimeProvider.System);
+    Check(!await validator.AllowsAsync(ScopedHttp.TokenDigest(first)!, default), "missing HTTP grants deny by default");
+    var a = Entry("client-a", firstDigest, now.AddMinutes(5));
+    var b = Entry("client-b", secondDigest, now.AddMinutes(5));
+    var e = Entry("expired", expiredDigest, now.AddMinutes(-1));
+    await GrantsAsync(a, b, e);
+
+    using var grantedDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var grantedCalls = 0;
+    var grantServer = ScopedHttp.RunAsync(port, validator.AllowsAsync, async (writer, _) =>
+    {
+        Interlocked.Increment(ref grantedCalls);
+        await writer.WriteLineAsync("""{"repository":"fixture/approved"}""");
+        return 0;
+    }, grantedDeadline.Token);
+    async Task<(int Status, string Body)> CallHttpAsync(string bearer)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        request.Headers.Add("MCP-Protocol-Version", "2025-06-18");
+        request.Content = new StringContent("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"github_repository_metadata","arguments":{}}}
+            """, Encoding.UTF8, "application/json");
+        using var response = await http.SendAsync(request, grantedDeadline.Token);
+        return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(grantedDeadline.Token));
+    }
+    try
+    {
+        var allowedA = await CallHttpAsync(first);
+        var allowedB = await CallHttpAsync(second);
+        Check(allowedA.Status == 200 && allowedB.Status == 200 && grantedCalls == 2 &&
+            allowedA.Body.Contains("fixture/approved") && allowedB.Body.Contains("fixture/approved"),
+            "two distinct credentials independently reach the pinned HTTP tool");
+        Check((await CallHttpAsync(expired)).Status == 401 && grantedCalls == 2,
+            "expired client cannot dispatch");
+        await GrantsAsync(b);
+        Check((await CallHttpAsync(first)).Status == 401 && grantedCalls == 2,
+            "revoked client is rejected on the running server");
+        Check((await CallHttpAsync(second)).Status == 200 && grantedCalls == 3,
+            "revoking one client does not revoke another");
+        await GrantsAsync(b, b);
+        Check((await CallHttpAsync(second)).Status == 401 && grantedCalls == 3,
+            "duplicate grants fail closed");
+        await File.WriteAllTextAsync(grantsFile, "bad JSON");
+        Check((await CallHttpAsync(second)).Status == 401 && grantedCalls == 3,
+            "malformed grants fail closed");
+    }
+    finally
+    {
+        await grantedDeadline.CancelAsync();
+        await grantServer;
+    }
+
+    Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }
 finally
@@ -54,8 +499,37 @@ finally
     Directory.Delete(root, true);
 }
 
-static void Check(bool condition, string description)
+void Check(bool condition, string description)
 {
+    checks++;
     if (!condition)
         throw new Exception("Failed: " + description);
+}
+
+sealed class RecordingMetadataBackend : IGitHubRepositoryMetadataBackend
+{
+    public int CallCount { get; private set; }
+    public GitHubRepositoryScope? LastRepository { get; private set; }
+    public Action? BeforeDispatch { get; set; }
+
+    public Task<RepositoryMetadataBackendResult> FetchAsync(
+        RepositoryMetadataRequest request,
+        GhExecutableIdentity executable,
+        RepositoryMetadataPolicy policy,
+        CancellationToken cancellationToken)
+    {
+        BeforeDispatch?.Invoke();
+        var authorization = policy.AuthorizeAtDispatch(request, executable, () => CallCount++);
+        if (!authorization.Allowed)
+        {
+            return Task.FromResult(RepositoryMetadataBackendResult.Failed(
+                RepositoryMetadataFailureCode.Unauthorized,
+                authorization));
+        }
+
+        LastRepository = request.Repository;
+        return Task.FromResult(RepositoryMetadataBackendResult.Success(
+            new GitHubRepositoryMetadata(request.Repository.Repository, $"https://github.com/{request.Repository.FullName}", "PUBLIC", false, null, "main"),
+            authorization));
+    }
 }
