@@ -71,13 +71,16 @@ Use the built executable in place of `anything`. The server only offers
 be changed over MCP. The pinned registry entry, executable, and configured local
 GitHub.com account are checked at dispatch. The local launcher is the authority:
 stdio does not authenticate a remote client and must not be exposed as a network
-service. Independent stdio client tests use a fixture; live GitHub and HTTP MCP
-acceptance are separate.
+service. The server allows one backend call at a time and returns a tool error
+when busy. On Windows, a separate client successfully listed the single tool,
+rejected request-time repository changes, and retrieved public metadata from
+`ginmp8/anything-bridge` using the installed GitHub CLI. The automated suite uses
+a fixture and does not need credentials. HTTP MCP remains unimplemented.
 
 ## Not implemented
 
 There is no parsed command-tree schema, durable grant storage, grant-management
-CLI, HTTP MCP or end-to-end real-backend evidence. Help inspection
+CLI, or HTTP MCP. Help inspection
 captures raw bounded output for manual review; it does not authorize commands.
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the

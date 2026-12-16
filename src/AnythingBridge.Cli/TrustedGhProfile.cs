@@ -112,6 +112,7 @@ public sealed class TrustedGhProfile
         var inGithubBlock = false;
         string? activeAccount = null;
         var accountEntries = 0;
+        int? directChildIndentation = null;
 
         foreach (var rawLine in hostsYaml.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
@@ -132,7 +133,14 @@ public sealed class TrustedGhProfile
                 continue;
             }
 
-            if (inGithubBlock && indentation == 2 && HasMappingKey(content, "user"))
+            if (!inGithubBlock)
+                continue;
+
+            directChildIndentation ??= indentation;
+            if (indentation < directChildIndentation)
+                return false;
+
+            if (indentation == directChildIndentation && HasMappingKey(content, "user"))
             {
                 accountEntries++;
                 activeAccount = TryReadMappingValue(content, "user", out var value) ? value : null;

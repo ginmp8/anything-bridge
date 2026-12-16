@@ -123,6 +123,12 @@ try
         "trusted profile requires the matching active github.com account");
     Check(!TrustedGhProfile.HasActiveGithubAccount("github.com:\n  user: another-account\n", "trusted-account"),
         "profile account mismatch is denied");
+    Check(TrustedGhProfile.HasActiveGithubAccount(
+        "github.com:\n    users:\n        trusted-account:\n    user: trusted-account\n", "trusted-account"),
+        "GitHub CLI four-space profile accepts only the direct active account");
+    Check(!TrustedGhProfile.HasActiveGithubAccount(
+        "github.com:\n    users:\n        user: trusted-account\n    user: another-account\n", "trusted-account"),
+        "nested user mapping cannot satisfy the active account pin");
     Check(!TrustedGhProfile.HasActiveGithubAccount("github.com:\n  user: trusted-account\n  user: another-account\n", "trusted-account"),
         "duplicate active account entries are denied");
     Check(!TrustedGhProfile.HasActiveGithubAccount("github.example:\n  user: trusted-account\n", "trusted-account"),
@@ -131,7 +137,7 @@ try
     var trustedProfile = profileValidation.Value!;
     var startInfo = GhRepositoryMetadataBackend.CreateStartInfo(identity, repositoryResult.Value!, trustedProfile);
     Check(startInfo.ArgumentList.SequenceEqual(
-            ["--hostname", "github.com", "repo", "view", "acme/widgets", "--json", "name,description,url,visibility,isPrivate,defaultBranchRef"]),
+            ["repo", "view", "github.com/acme/widgets", "--json", "name,description,url,visibility,isPrivate,defaultBranchRef"]),
         "metadata request pins the host and uses only the fixed gh argument vector");
     Check(startInfo.Environment["GH_HOST"] == "github.com" &&
           startInfo.Environment["GH_CONFIG_DIR"] == trustedProfile.ConfigDirectory &&
@@ -271,7 +277,13 @@ try
     {
         Command = Environment.ProcessPath ?? throw new InvalidOperationException("Test executable not found."),
         Arguments = Path.GetFileNameWithoutExtension(Environment.ProcessPath) == "dotnet" ? [testAssembly, "--stdio-fixture"] : ["--stdio-fixture"],
-        InheritEnvironmentVariables = false
+        InheritEnvironmentVariables = false,
+        EnvironmentVariables = new Dictionary<string, string?>
+        {
+            // Reuse this test process's runtime even when it is not installed globally.
+            ["DOTNET_ROOT"] = Path.GetFullPath(Path.Combine(
+                System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."))
+        }
     }), cancellationToken: stdioDeadline.Token))
     {
         var tools = await client.ListToolsAsync(cancellationToken: stdioDeadline.Token);

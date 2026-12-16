@@ -181,11 +181,9 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
 
         // These arguments are fixed. The only request-derived value is the validated owner/repository.
-        startInfo.ArgumentList.Add("--hostname");
-        startInfo.ArgumentList.Add(TrustedGhProfile.GitHubHost);
         startInfo.ArgumentList.Add("repo");
         startInfo.ArgumentList.Add("view");
-        startInfo.ArgumentList.Add(repository.FullName);
+        startInfo.ArgumentList.Add($"{TrustedGhProfile.GitHubHost}/{repository.FullName}");
         startInfo.ArgumentList.Add("--json");
         startInfo.ArgumentList.Add(JsonFields);
         return startInfo;

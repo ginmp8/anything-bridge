@@ -11,21 +11,33 @@ internal static class ScopedStdio
     internal static async Task RunAsync(Func<TextWriter, CancellationToken, Task<int>> read,
         CancellationToken cancellationToken = default)
     {
+        using var dispatchSlot = new SemaphoreSlim(1, 1);
+
         async Task<CallToolResult> Invoke(RequestContext<CallToolRequestParams> context, CancellationToken token)
         {
             if (context.Params?.Arguments is { Count: > 0 })
                 return Error("This tool takes no arguments. The repository is fixed by the local operator.");
 
-            using var output = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-            if (await read(output, token) != 0)
-                return Error("The configured GitHub repository metadata operation was denied or failed.");
+            if (!dispatchSlot.Wait(0, token))
+                return Error("Another repository metadata request is already running.");
 
-            using var document = JsonDocument.Parse(output.ToString());
-            return new CallToolResult
+            try
             {
-                StructuredContent = document.RootElement.Clone(),
-                Content = [new TextContentBlock { Text = document.RootElement.GetRawText() }]
-            };
+                using var output = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+                if (await read(output, token) != 0)
+                    return Error("The configured GitHub repository metadata operation was denied or failed.");
+
+                using var document = JsonDocument.Parse(output.ToString());
+                return new CallToolResult
+                {
+                    StructuredContent = document.RootElement.Clone(),
+                    Content = [new TextContentBlock { Text = document.RootElement.GetRawText() }]
+                };
+            }
+            finally
+            {
+                dispatchSlot.Release();
+            }
         }
 
         var tool = McpServerTool.Create(Invoke, new McpServerToolCreateOptions
