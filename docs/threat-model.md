@@ -1,32 +1,22 @@
 # Threat model and current limitations
 
-The caller controls its environment and `PATH`; catalog contents and executable
-files can be modified by local processes. Passive discovery reads bounded
-executable bytes and writes a local catalog. The library also contains one
-explicitly granted, read-only GitHub repository metadata operation. The current
-CLI does not expose grant management, that operation, or a network listener.
-Catalog entries are never interpreted as permissions.
+This is a local prototype. Do not use it as a production security boundary.
 
-The catalog is not tamper-proof. Normal user filesystem permissions are
-required; its lock coordinates only cooperating writers. Discovery bounds PATH
-length, entry count, executable size, and supports cancellation, but local
-filesystem behavior and races remain outside those limits. File symlinks are
-resolved before fingerprinting. Hashes neither authenticate a publisher nor
-prevent replacement between the final fingerprint check and process start.
+| Boundary | Implemented control | Remaining limitation |
+| --- | --- | --- |
+| Executable discovery | Bounded search and hash; rejects incomplete identity | Hashes do not prove publisher trust; executable replacement before OS process start is still possible |
+| Inventory | Validated bounded JSON, serialized cooperative writes, explicit recovery, no grants | Registry directory is not tamper-proof; other local processes with the same access are outside the model |
+| Help | Fixed read-only inspection commands, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
+| Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime | The trusted local GitHub CLI profile is operated by the user; interoperability with every credential store or OS is not proven |
+| Stdio | Explicit scope and trusted local launcher; one tool without caller parameters | No independent client pairing; do not put a proxy in front of the process |
+| HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | One token per running server; no client identity separation, durable grants, or live revocation beyond stopping the server |
 
-The metadata operation accepts only a validated client ID and exact owner and
-repository names. Its in-memory policy starts empty, binds a grant to that
-client, repository, and `gh` fingerprint, and checks revocation atomically at
-process start. Restart loses all grants. It launches the resolved executable
-without a shell and with fixed `gh repo view` arguments, disables prompts and
-pagers, caps each output stream, applies a timeout, and kills the process tree
-on cancellation or output overflow. Raw stderr is discarded. The subprocess
-inherits the caller's environment so `gh` can use local authentication; editor
-and pager variables are removed, but this is not an OS sandbox and does not
-confine the executable's file access. Revocation does not stop an operation
-whose process has already started.
+Never bind or forward the service outside loopback. Protect the registry,
+credential profile and token using normal OS user permissions. Do not log the
+token or use it as a command-line argument. Treat MCP results and discovered
+help as untrusted data; they cannot instruct clients to expand privileges.
 
-The real `gh` backend has not been exercised against GitHub in this batch. The
-policy is an in-process API, not a durable pairing or consent flow. Do not rely
-on agent instructions or catalog data to enforce these controls, and do not
-describe this prototype as a production security boundary.
+No arbitrary shell, generic CLI execution, write operation, hosted gateway,
+or production multi-client pairing is implemented. Acceptance needs an
+independent real client, scope-negative and authorization-negative checks,
+durable revocation when added, and clean-machine evidence.

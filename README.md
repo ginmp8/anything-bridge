@@ -5,6 +5,8 @@ This repository is an early prototype, **not a production-ready bridge**.
 
 ## What works today
 
+See the [Windows quickstart](docs/windows-quickstart.md) for a real scoped GitHub MCP setup.
+
 With the .NET 10 SDK installed:
 
 ```text
