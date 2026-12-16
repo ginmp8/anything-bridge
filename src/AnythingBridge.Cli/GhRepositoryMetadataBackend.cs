@@ -35,6 +35,10 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
     private static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(20);
     private const int MaximumOutputCharacters = 256 * 1024;
     private const string JsonFields = "name,description,url,visibility,isPrivate,defaultBranchRef";
+    private readonly TrustedGhProfile _trustedProfile;
+
+    public GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile) =>
+        _trustedProfile = trustedProfile ?? throw new ArgumentNullException(nameof(trustedProfile));
 
     public async Task<RepositoryMetadataBackendResult> FetchAsync(
         RepositoryMetadataRequest request,
@@ -45,6 +49,16 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(executable);
         ArgumentNullException.ThrowIfNull(policy);
+
+        try
+        {
+            if (!await _trustedProfile.IsActiveAccountAsync(cancellationToken))
+                return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CredentialProfileMismatch);
+        }
+        catch (OperationCanceledException)
+        {
+            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.Cancelled);
+        }
 
         Integration? current;
         try
@@ -63,7 +77,7 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
                 current is null ? RepositoryMetadataFailureCode.ExecutableUnavailable : RepositoryMetadataFailureCode.ExecutableChanged);
         }
 
-        using var process = new Process { StartInfo = CreateStartInfo(executable, request.Repository) };
+        using var process = new Process { StartInfo = CreateStartInfo(executable, request.Repository, _trustedProfile) };
         RepositoryMetadataAuthorizationDecision? dispatchAuthorization = null;
         var started = false;
         try
@@ -131,8 +145,15 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         }
     }
 
-    private static ProcessStartInfo CreateStartInfo(GhExecutableIdentity executable, GitHubRepositoryScope repository)
+    internal static ProcessStartInfo CreateStartInfo(
+        GhExecutableIdentity executable,
+        GitHubRepositoryScope repository,
+        TrustedGhProfile trustedProfile)
     {
+        ArgumentNullException.ThrowIfNull(executable);
+        ArgumentNullException.ThrowIfNull(repository);
+        ArgumentNullException.ThrowIfNull(trustedProfile);
+
         var startInfo = new ProcessStartInfo
         {
             FileName = executable.ExecutablePath,
@@ -145,25 +166,28 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        startInfo.Environment.Clear();
+        if (OperatingSystem.IsWindows())
+        {
+            var windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(windowsDirectory))
+                startInfo.Environment["SystemRoot"] = windowsDirectory;
+        }
+
+        startInfo.Environment["GH_CONFIG_DIR"] = trustedProfile.ConfigDirectory;
+        startInfo.Environment["GH_HOST"] = TrustedGhProfile.GitHubHost;
+        startInfo.Environment["GH_PROMPT_DISABLED"] = "1";
+        startInfo.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
+        startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
+
+        // These arguments are fixed. The only request-derived value is the validated owner/repository.
+        startInfo.ArgumentList.Add("--hostname");
+        startInfo.ArgumentList.Add(TrustedGhProfile.GitHubHost);
         startInfo.ArgumentList.Add("repo");
         startInfo.ArgumentList.Add("view");
         startInfo.ArgumentList.Add(repository.FullName);
         startInfo.ArgumentList.Add("--json");
         startInfo.ArgumentList.Add(JsonFields);
-
-        // Preserve gh's normal credential lookup while suppressing interactive prompts and pagers.
-        startInfo.Environment["GH_PROMPT_DISABLED"] = "1";
-        startInfo.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
-        startInfo.Environment["GIT_TERMINAL_PROMPT"] = "0";
-        startInfo.Environment.Remove("GH_PAGER");
-        startInfo.Environment.Remove("GIT_PAGER");
-        startInfo.Environment.Remove("PAGER");
-        startInfo.Environment.Remove("GH_FORCE_TTY");
-        startInfo.Environment.Remove("GH_EDITOR");
-        startInfo.Environment.Remove("GIT_EDITOR");
-        startInfo.Environment.Remove("EDITOR");
-        startInfo.Environment.Remove("VISUAL");
-        startInfo.Environment.Remove("BROWSER");
         return startInfo;
     }
 
@@ -187,7 +211,7 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         }
     }
 
-    private static GitHubRepositoryMetadata? ParseMetadata(string output, GitHubRepositoryScope requestedRepository)
+    internal static GitHubRepositoryMetadata? ParseMetadata(string output, GitHubRepositoryScope requestedRepository)
     {
         using var document = JsonDocument.Parse(output);
         var root = document.RootElement;
@@ -206,7 +230,10 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
             defaultBranch = RequiredString(branch, "name");
 
         if (!string.Equals(name, requestedRepository.Repository, StringComparison.OrdinalIgnoreCase) ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
+            !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(uri.Host, TrustedGhProfile.GitHubHost, StringComparison.OrdinalIgnoreCase) ||
+            !uri.IsDefaultPort)
             return null;
 
         var pathSegments = uri.AbsolutePath.Split('/');
@@ -270,8 +297,11 @@ public sealed class RepositoryMetadataDispatcher
     private readonly GhExecutableIdentity _executable;
     private readonly IGitHubRepositoryMetadataBackend _backend;
 
-    public RepositoryMetadataDispatcher(RepositoryMetadataPolicy policy, GhExecutableIdentity executable)
-        : this(policy, executable, new GhRepositoryMetadataBackend())
+    public RepositoryMetadataDispatcher(
+        RepositoryMetadataPolicy policy,
+        GhExecutableIdentity executable,
+        TrustedGhProfile trustedProfile)
+        : this(policy, executable, new GhRepositoryMetadataBackend(trustedProfile))
     {
     }
 

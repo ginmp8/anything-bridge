@@ -11,12 +11,17 @@ namespace AnythingBridge
         {
             WriteIndented = true
         };
+        private const string LocalOperatorClient = "local-operator";
+        private const string RepositoryMetadataUsage =
+            "Usage: anything repo-view <registered-gh-sha256> <account> <owner> <repository> --confirm";
+        private const string GhInspectionUsage = "Usage: anything inspect-gh <registered-gh-sha256> --confirm";
 
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
         {
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
-                await output.WriteLineAsync("Usage: anything discover gh | register gh | list");
+                await output.WriteLineAsync(
+                    "Usage: anything discover gh | register gh | list | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
                 return 0;
             }
 
@@ -47,14 +52,221 @@ namespace AnythingBridge
                     return 0;
                 }
 
-                await error.WriteLineAsync("Usage: anything discover gh | register gh | list");
+                if (args.Length > 0 && args[0] == "repo-view")
+                {
+                    if (args.Length != 6 || args[5] != "--confirm")
+                    {
+                        await error.WriteLineAsync(RepositoryMetadataUsage);
+                        return 2;
+                    }
+
+                    return await RunRepositoryMetadataAsync(args[1], args[2], args[3], args[4], output);
+                }
+
+                if (args.Length > 0 && args[0] == "inspect-gh")
+                {
+                    if (args.Length != 3 || args[2] != "--confirm")
+                    {
+                        await error.WriteLineAsync(GhInspectionUsage);
+                        return 2;
+                    }
+
+                    return await RunGhInspectionAsync(args[1], output);
+                }
+
+                await error.WriteLineAsync(
+                    "Usage: anything discover gh | register gh | list | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
                 return 2;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
             {
-                await error.WriteLineAsync("Operation failed: " + ex.Message);
+                await error.WriteLineAsync("Operation failed.");
                 return 1;
             }
         }
+
+        private static async Task<int> RunRepositoryMetadataAsync(
+            string expectedSha256,
+            string account,
+            string owner,
+            string repository,
+            TextWriter output)
+        {
+            var validation = RepositoryMetadataRequest.TryCreate(LocalOperatorClient, owner, repository);
+            if (!validation.IsValid)
+            {
+                await WriteRepositoryMetadataResponseAsync(
+                    output,
+                    new LocalRepositoryMetadataResponse(
+                        RepositoryMetadataDispatcher.OperationName,
+                        TrustedGhProfile.GitHubHost,
+                        null,
+                        null,
+                        null,
+                        "validation_failed",
+                        null,
+                        validation.Issues));
+                return 2;
+            }
+
+            if (expectedSha256.Length != 64 || expectedSha256.Any(character => !Uri.IsHexDigit(character)))
+            {
+                await WriteRepositoryMetadataResponseAsync(
+                    output,
+                    FailedResponse(validation.Value!.Repository.FullName, "executable_pin_invalid"));
+                return 2;
+            }
+
+            var profileValidation = TrustedGhProfile.TryCreate(account);
+            if (!profileValidation.IsValid)
+            {
+                await WriteRepositoryMetadataResponseAsync(
+                    output,
+                    FailedResponse(validation.Value!.Repository.FullName, "credential_profile_mismatch"));
+                return 1;
+            }
+
+            try
+            {
+                var integrations = await Registry.LoadAsync(Registry.DefaultDirectory);
+                var registeredGh = integrations.SingleOrDefault(integration => integration.Name == "gh");
+                var registeredIdentity = GhExecutableIdentity.TryCreate(registeredGh);
+                if (!registeredIdentity.IsValid ||
+                    !string.Equals(registeredIdentity.Value!.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    await WriteRepositoryMetadataResponseAsync(
+                        output,
+                        FailedResponse(validation.Value!.Repository.FullName, "executable_pin_mismatch"));
+                    return 1;
+                }
+
+                var current = await GhDiscovery.InspectAsync(registeredIdentity.Value.ExecutablePath);
+                var currentIdentity = GhExecutableIdentity.TryCreate(current);
+                if (!currentIdentity.IsValid || !registeredIdentity.Value.Matches(currentIdentity.Value))
+                {
+                    await WriteRepositoryMetadataResponseAsync(
+                        output,
+                        FailedResponse(validation.Value!.Repository.FullName, "executable_changed"));
+                    return 1;
+                }
+
+                var profile = profileValidation.Value!;
+                if (!await profile.IsActiveAccountAsync())
+                {
+                    await WriteRepositoryMetadataResponseAsync(
+                        output,
+                        FailedResponse(validation.Value!.Repository.FullName, "credential_profile_mismatch"));
+                    return 1;
+                }
+
+                var policy = new RepositoryMetadataPolicy();
+                var grant = policy.GrantRepositoryMetadata(
+                    validation.Value!.Client,
+                    validation.Value.Repository,
+                    currentIdentity.Value!);
+                var dispatcher = new RepositoryMetadataDispatcher(policy, currentIdentity.Value!, profile);
+                try
+                {
+                    var result = await dispatcher.DispatchAsync(validation.Value);
+                    var response = new LocalRepositoryMetadataResponse(
+                        RepositoryMetadataDispatcher.OperationName,
+                        TrustedGhProfile.GitHubHost,
+                        profile.Account,
+                        validation.Value.Repository.FullName,
+                        currentIdentity.Value!.Sha256,
+                        result.Failure?.Code.ToString(),
+                        result,
+                        result.ValidationIssues);
+                    await WriteRepositoryMetadataResponseAsync(output, response);
+                    return result.Failure is null ? 0 : 1;
+                }
+                finally
+                {
+                    policy.Revoke(grant);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
+                                              ArgumentException or NotSupportedException or InvalidOperationException or
+                                              System.Security.SecurityException)
+            {
+                await WriteRepositoryMetadataResponseAsync(
+                    output,
+                    FailedResponse(validation.Value!.Repository.FullName, "operation_failed"));
+                return 1;
+            }
+        }
+
+        private static LocalRepositoryMetadataResponse FailedResponse(string repository, string failure) =>
+            new(
+                RepositoryMetadataDispatcher.OperationName,
+                TrustedGhProfile.GitHubHost,
+                null,
+                repository,
+                null,
+                failure,
+                null,
+                Array.Empty<ValidationIssue>());
+
+        private static async Task WriteRepositoryMetadataResponseAsync(
+            TextWriter output,
+            LocalRepositoryMetadataResponse response) =>
+            await output.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
+
+        private static async Task<int> RunGhInspectionAsync(string expectedSha256, TextWriter output)
+        {
+            if (expectedSha256.Length != 64 || expectedSha256.Any(character => !Uri.IsHexDigit(character)))
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(
+                    GhCommandReviewFailure("executable_pin_invalid"), JsonOptions));
+                return 2;
+            }
+
+            try
+            {
+                var integrations = await Registry.LoadAsync(Registry.DefaultDirectory);
+                var registeredGh = integrations.SingleOrDefault(integration => integration.Name == "gh");
+                var registeredIdentity = GhExecutableIdentity.TryCreate(registeredGh);
+                if (!registeredIdentity.IsValid ||
+                    !string.Equals(registeredIdentity.Value!.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    await output.WriteLineAsync(JsonSerializer.Serialize(
+                        GhCommandReviewFailure("executable_pin_mismatch"), JsonOptions));
+                    return 1;
+                }
+
+                var review = await GhCommandInspector.InspectAsync(registeredIdentity.Value!);
+                await output.WriteLineAsync(JsonSerializer.Serialize(review, JsonOptions));
+                return review.Failure is null ? 0 : 1;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
+                                              ArgumentException or NotSupportedException or InvalidOperationException or
+                                              System.Security.SecurityException)
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(
+                    GhCommandReviewFailure("inspection_failed"), JsonOptions));
+                return 1;
+            }
+        }
+
+        private static GhCommandReview GhCommandReviewFailure(string failure) =>
+            new(
+                SchemaVersion: 1,
+                ReviewOnly: true,
+                GrantsExecution: false,
+                Provenance: null,
+                VersionOutput: null,
+                HelpText: null,
+                Diagnostics: Array.Empty<ValidationIssue>(),
+                Failure: failure);
     }
+
+    public sealed record LocalRepositoryMetadataResponse(
+        string Operation,
+        string Host,
+        string? Account,
+        string? Repository,
+        string? ExecutableSha256,
+        string? Failure,
+        RepositoryMetadataResult? Result,
+        IReadOnlyList<ValidationIssue> ValidationIssues);
 }

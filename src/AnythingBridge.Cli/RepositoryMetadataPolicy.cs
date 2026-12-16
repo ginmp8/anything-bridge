@@ -150,6 +150,10 @@ public sealed class GhExecutableIdentity
     {
         if (integration is null || !string.Equals(integration.Name, "gh", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(integration.ExecutablePath) || !Path.IsPathFullyQualified(integration.ExecutablePath) ||
+            !string.Equals(
+                Path.GetFileName(integration.ExecutablePath),
+                OperatingSystem.IsWindows() ? "gh.exe" : "gh",
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
             integration.Sha256 is null || integration.Sha256.Length != 64 ||
             integration.Sha256.Any(character => !Uri.IsHexDigit(character)))
         {
@@ -339,6 +343,7 @@ public enum RepositoryMetadataFailureCode
 {
     ValidationFailed,
     Unauthorized,
+    CredentialProfileMismatch,
     ExecutableUnavailable,
     ExecutableChanged,
     TimedOut,

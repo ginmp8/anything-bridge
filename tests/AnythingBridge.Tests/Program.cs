@@ -31,6 +31,8 @@ try
     var identityValidation = GhExecutableIdentity.TryCreate(found);
     Check(identityValidation.IsValid, "valid executable identity accepted");
     var identity = identityValidation.Value!;
+    Check(!GhExecutableIdentity.TryCreate(new Integration("gh", Path.Combine(bin, "other.exe"), found.Sha256)).IsValid,
+        "pinned gh identity requires the gh executable name");
     Check(!GhExecutableIdentity.TryCreate(new Integration("gh", executable, "not-a-hash")).IsValid,
         "malformed executable fingerprint rejected");
     Check(!GhExecutableIdentity.TryCreate(new Integration("other", executable, found.Sha256)).IsValid,
@@ -97,9 +99,75 @@ try
     Check(!RepositoryMetadataRequest.TryCreate("client", "acme", new string('r', 101)).IsValid,
         "oversized repository name rejected");
 
+    var profileDirectory = Path.Combine(root, "trusted-gh-profile");
+    Directory.CreateDirectory(profileDirectory);
+    await File.WriteAllTextAsync(Path.Combine(profileDirectory, "hosts.yml"),
+        "github.com:\r\n  user: trusted-account\r\n  git_protocol: https\r\n");
+    var profileValidation = TrustedGhProfile.TryCreate("trusted-account", profileDirectory);
+    Check(profileValidation.IsValid && await profileValidation.Value!.IsActiveAccountAsync(),
+        "trusted profile requires the matching active github.com account");
+    Check(!TrustedGhProfile.HasActiveGithubAccount("github.com:\n  user: another-account\n", "trusted-account"),
+        "profile account mismatch is denied");
+    Check(!TrustedGhProfile.HasActiveGithubAccount("github.com:\n  user: trusted-account\n  user: another-account\n", "trusted-account"),
+        "duplicate active account entries are denied");
+    Check(!TrustedGhProfile.HasActiveGithubAccount("github.example:\n  user: trusted-account\n", "trusted-account"),
+        "enterprise host profile cannot satisfy the github.com account pin");
+
+    var trustedProfile = profileValidation.Value!;
+    var startInfo = GhRepositoryMetadataBackend.CreateStartInfo(identity, repositoryResult.Value!, trustedProfile);
+    Check(startInfo.ArgumentList.SequenceEqual(
+            ["--hostname", "github.com", "repo", "view", "acme/widgets", "--json", "name,description,url,visibility,isPrivate,defaultBranchRef"]),
+        "metadata request pins the host and uses only the fixed gh argument vector");
+    Check(startInfo.Environment["GH_HOST"] == "github.com" &&
+          startInfo.Environment["GH_CONFIG_DIR"] == trustedProfile.ConfigDirectory &&
+          startInfo.Environment.Keys.All(key => key is "GH_CONFIG_DIR" or "GH_HOST" or "GH_PROMPT_DISABLED" or
+              "GH_NO_UPDATE_NOTIFIER" or "GIT_TERMINAL_PROMPT" or "SystemRoot"),
+        "metadata process receives only the trusted profile and fixed non-secret environment");
+
+    var versionStartInfo = GhCommandInspector.CreateVersionStartInfo(identity);
+    var helpStartInfo = GhCommandInspector.CreateHelpStartInfo(identity);
+    Check(versionStartInfo.ArgumentList.SequenceEqual(["version"]) && helpStartInfo.ArgumentList.SequenceEqual(["help"]),
+        "review-only inspection exposes only fixed gh version and help commands");
+    Check(versionStartInfo.Environment.Keys.All(key => key is "GH_PROMPT_DISABLED" or "GH_NO_UPDATE_NOTIFIER" or "NO_COLOR" or "SystemRoot") &&
+          !versionStartInfo.Environment.ContainsKey("GH_CONFIG_DIR"),
+        "command inspection runs without inherited credentials or an authenticated profile");
+    var reviewFixture = GhCommandInspector.CreateReview(identity, "gh version fixture", "Usage: gh <command>");
+    Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution && reviewFixture.SchemaVersion == 1 &&
+          reviewFixture.Provenance?.ExecutableSha256 == identity.Sha256 &&
+          reviewFixture.Diagnostics.Any(issue => issue.Code == "manual_review_required"),
+        "typed help inspection includes executable provenance and remains review-only");
+
+    const string validMetadataJson = """{"name":"widgets","url":"https://github.com/acme/widgets","visibility":"PUBLIC","isPrivate":false,"description":null,"defaultBranchRef":{"name":"main"}}""";
+    var parsedMetadata = GhRepositoryMetadataBackend.ParseMetadata(validMetadataJson, repositoryResult.Value!);
+    Check(parsedMetadata is not null && parsedMetadata.Url == "https://github.com/acme/widgets",
+        "response provenance accepts the requested repository on github.com");
+    Check(GhRepositoryMetadataBackend.ParseMetadata(
+            validMetadataJson.Replace("https://github.com/", "https://github.com.attacker.invalid/", StringComparison.Ordinal),
+            repositoryResult.Value!) is null,
+        "response provenance rejects a lookalike GitHub host");
+    Check(GhRepositoryMetadataBackend.ParseMetadata(
+            validMetadataJson.Replace("https://github.com/", "http://github.com/", StringComparison.Ordinal),
+            repositoryResult.Value!) is null,
+        "response provenance requires HTTPS");
+    Check(GhRepositoryMetadataBackend.ParseMetadata(
+            validMetadataJson.Replace("https://github.com/acme/widgets", "https://github.com/another/widgets", StringComparison.Ordinal),
+            repositoryResult.Value!) is null,
+        "response provenance rejects a repository outside the requested scope");
+
     var policy = new RepositoryMetadataPolicy();
     var backend = new RecordingMetadataBackend();
     var dispatcher = new RepositoryMetadataDispatcher(policy, identity, backend);
+    var mismatchedProfile = TrustedGhProfile.TryCreate("another-account", profileDirectory).Value!;
+    var profileDenyPolicy = new RepositoryMetadataPolicy();
+    var profileDenyGrant = profileDenyPolicy.GrantRepositoryMetadata(
+        clientResult.Value!, repositoryResult.Value!, identity);
+    var profileDenyDispatcher = new RepositoryMetadataDispatcher(profileDenyPolicy, identity, mismatchedProfile);
+    var profileDenied = await profileDenyDispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(profileDenied.Failure?.Code == RepositoryMetadataFailureCode.CredentialProfileMismatch &&
+          profileDenied.Authorization.Allowed,
+        "trusted account mismatch denies before the production backend can start gh");
+    Check(profileDenyPolicy.Revoke(profileDenyGrant), "profile denial grant is revoked after the fixture operation");
+
     var invalidRequest = await dispatcher.DispatchAsync("desktop-client", "--repo", "widgets");
     Check(invalidRequest.Failure?.Code == RepositoryMetadataFailureCode.ValidationFailed &&
           invalidRequest.ValidationIssues.Any(issue => issue.Field == "owner") && backend.CallCount == 0,
@@ -148,6 +216,8 @@ try
           revokedBeforeProcessStart.Failure?.Code == RepositoryMetadataFailureCode.Unauthorized && backend.CallCount == 1,
         "revocation between authorization and process start prevents dispatch");
 
+    // The fixture is deliberately read/execute-only during discovery. Replace it as a new file.
+    File.Delete(executable);
     await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("replacement binary contents"));
     if (!OperatingSystem.IsWindows())
         File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute);
@@ -159,6 +229,27 @@ try
     var output = new StringWriter();
     var error = new StringWriter();
     Check(await BridgeCommand.RunAsync(["serve"], output, error) == 2, "unsupported CLI command rejected");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["repo-view", "bad-pin", "trusted-account", "acme", "widgets", "--confirm"], output, error) == 2,
+        "local metadata action rejects an unpinned executable");
+    Check(output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal) &&
+          !output.ToString().Contains("bad-pin", StringComparison.Ordinal) && error.ToString().Length == 0,
+        "pin denial is structured and does not echo caller input");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["repo-view", new string('a', 64), "trusted-account", "acme", "widgets"], output, error) == 2 &&
+          output.ToString().Length == 0 && error.ToString().Contains("--confirm", StringComparison.Ordinal),
+        "metadata action requires a separate explicit opt-in flag");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["inspect-gh", "bad-pin", "--confirm"], output, error) == 2,
+        "review-only inspection requires a pinned executable");
+    Check(output.ToString().Contains("reviewOnly", StringComparison.Ordinal) &&
+          output.ToString().Contains("false", StringComparison.Ordinal) &&
+          output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal) &&
+          !output.ToString().Contains("bad-pin", StringComparison.Ordinal),
+        "inspection denial is typed, review-only, and does not echo caller input");
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }

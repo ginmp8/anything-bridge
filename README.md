@@ -13,6 +13,8 @@ dotnet build AnythingBridge.slnx --no-restore
 dotnet run --project src/AnythingBridge.Cli --no-build -- discover gh
 dotnet run --project src/AnythingBridge.Cli --no-build -- register gh
 dotnet run --project src/AnythingBridge.Cli --no-build -- list
+dotnet run --project src/AnythingBridge.Cli --no-build -- inspect-gh "<sha256>" --confirm
+dotnet run --project src/AnythingBridge.Cli --no-build -- repo-view "<sha256>" "<account>" "<owner>" "<repository>" --confirm
 dotnet run --project tests/AnythingBridge.Tests
 ```
 
@@ -32,21 +34,40 @@ authorization grant. The registry is untrusted local data and registration
 before starting it, with a remaining filesystem race between that check and
 process start. Protect the registry directory with normal OS user permissions.
 
+`inspect-gh` requires the local operator to supply the registered SHA-256 and
+`--confirm`. It runs only the fixed `gh version` and `gh help` commands with a
+cleared credential environment. Its typed output includes executable
+provenance, captured text, a manual-review diagnostic, and
+`grantsExecution: false`; help text is not parsed into permissions.
+
 The source now includes one narrowly scoped API operation,
 `github.repository.metadata`, backed by the fixed read-only `gh repo view`
 command. It validates a client ID and exact owner/repository pair, requires an
 explicit client/repository/executable grant, and rechecks that grant at
 dispatch. Grants are in-memory only and are lost on process restart, which
-returns access to deny-by-default. The current CLI does not expose grant
-management or this operation, and no MCP transport is provided.
+returns access to deny-by-default. The local `repo-view` action is a one-shot
+operator workflow that requires `--confirm`, the registered executable hash,
+the expected active GitHub.com account, and the exact validated owner and
+repository. It reads the standard local `gh` profile, verifies its active
+account, then sets `GH_CONFIG_DIR` to that profile after clearing inherited
+environment variables. The request pins `github.com`, and returned URLs must
+be HTTPS GitHub.com URLs for the exact requested repository. Stdout contains
+only structured results; child stderr and process details are discarded, and
+the ephemeral grant is revoked in a `finally` block. No live account was used
+for fixture validation.
+
+No MCP transport is provided. The operator CLI workflow is not suitable as a
+remote client interface; any future transport must establish trusted local
+profile context independently of client-supplied arguments.
 
 ## Not implemented
 
-There is no command-tree discovery, version checking, durable grant storage,
-grant-management CLI, MCP server or client, or end-to-end real-backend evidence.
+There is no parsed command-tree schema, durable grant storage, grant-management
+CLI, MCP server or client, or end-to-end real-backend evidence. Help inspection
+captures raw bounded output for manual review; it does not authorize commands.
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the
-initial vertical-slice acceptance criteria. Do not use it as a production
+full initial vertical-slice acceptance criteria. Do not use it as a production
 security boundary. See [the threat model](docs/threat-model.md) and
 [roadmap](docs/roadmap.md).
 
