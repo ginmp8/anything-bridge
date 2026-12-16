@@ -17,7 +17,8 @@ public sealed record GhCommandReview(
     string? VersionOutput,
     string? HelpText,
     IReadOnlyList<ValidationIssue> Diagnostics,
-    string? Failure);
+    string? Failure,
+    IReadOnlyList<GhHelpInventory>? Inventory = null);
 
 /// <summary>
 /// Runs only fixed gh version and help commands. Captured help is not parsed into executable
@@ -56,7 +57,16 @@ public static class GhCommandInspector
         if (help.Failure is not null)
             return Failure(help.Failure);
 
-        return CreateReview(executable, version.Output!, help.Output!);
+        var inventory = new List<GhHelpInventory> { GhHelpInventory.Parse("", help.Output!) };
+        foreach (var path in new[] { "repo", "repo view" })
+        {
+            // Never execute a name taken from help, an alias, an extension or the caller.
+            var target = await RunFixedHelpAsync(executable, path, cancellationToken);
+            if (target.Failure is not null)
+                return Failure(target.Failure);
+            inventory.Add(GhHelpInventory.Parse(path, target.Output!));
+        }
+        return CreateReview(executable, version.Output!, help.Output!, inventory);
     }
 
     internal static ProcessStartInfo CreateVersionStartInfo(GhExecutableIdentity executable)
@@ -76,9 +86,9 @@ public static class GhCommandInspector
     internal static GhCommandReview CreateReview(
         GhExecutableIdentity executable,
         string versionOutput,
-        string helpText) =>
+        string helpText, IReadOnlyList<GhHelpInventory>? inventory = null) =>
         new(
-            1,
+            2,
             ReviewOnly: true,
             GrantsExecution: false,
             new GhCommandReviewProvenance(executable.ExecutablePath, executable.Sha256, DateTimeOffset.UtcNow),
@@ -87,8 +97,9 @@ public static class GhCommandInspector
             [new ValidationIssue(
                 "manual_review_required",
                 "helpText",
-                "Command text is review-only and unparsed; discovery never grants execution.")],
-            Failure: null);
+                "The inventory describes help, not permissions. Unrecognized syntax requires review.")],
+            Failure: null,
+            inventory ?? [GhHelpInventory.Parse("", helpText)]);
 
     private static ProcessStartInfo CreateBaseStartInfo(GhExecutableIdentity executable)
     {
@@ -132,6 +143,17 @@ public static class GhCommandInspector
     {
         var process = new Process { StartInfo = CreateHelpStartInfo(executable) };
         return StartAndCaptureAsync(process, cancellationToken);
+    }
+
+    private static Task<InspectionCapture> RunFixedHelpAsync(
+        GhExecutableIdentity executable, string path, CancellationToken cancellationToken)
+    {
+        var startInfo = CreateBaseStartInfo(executable);
+        startInfo.ArgumentList.Add("repo");
+        if (path == "repo view")
+            startInfo.ArgumentList.Add("view");
+        startInfo.ArgumentList.Add("--help");
+        return StartAndCaptureAsync(new Process { StartInfo = startInfo }, cancellationToken);
     }
 
     private static async Task<InspectionCapture> StartAndCaptureAsync(Process process, CancellationToken cancellationToken)
@@ -235,7 +257,7 @@ public static class GhCommandInspector
 
     private static GhCommandReview Failure(string failure) =>
         new(
-            1,
+            2,
             ReviewOnly: true,
             GrantsExecution: false,
             Provenance: null,

@@ -153,11 +153,40 @@ try
           !versionStartInfo.Environment.ContainsKey("GH_CONFIG_DIR"),
         "command inspection runs without inherited credentials or an authenticated profile");
     var reviewFixture = GhCommandInspector.CreateReview(identity, "gh version fixture", "Usage: gh <command>");
-    Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution && reviewFixture.SchemaVersion == 1 &&
+    Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution && reviewFixture.SchemaVersion == 2 &&
           reviewFixture.Provenance?.ExecutableSha256 == identity.Sha256 &&
           reviewFixture.Diagnostics.Any(issue => issue.Code == "manual_review_required"),
         "typed help inspection includes executable provenance and remains review-only");
 
+    var helpInventory = GhHelpInventory.Parse("repo view", """
+        View a repository.
+
+        USAGE
+          gh repo view <owner> [<repository>] [flags]
+
+        TARGETED COMMANDS
+          inspect: Describe the repository
+
+        ALIAS COMMANDS
+          x: An alias that must be ignored
+
+        FLAGS
+          -b, --branch string   Select a branch
+              --mystery widget  Unknown flag type
+              --web             Open the browser
+        """);
+    Check(helpInventory.Arguments.Select(a => (a.Name, a.Required)).SequenceEqual([("owner", true), ("repository", false)]) &&
+          helpInventory.Commands.Single().Name == "inspect" && helpInventory.Flags.Count == 3 &&
+          helpInventory.Flags.Single(f => f.Name == "--branch").ValueType == "string" &&
+          helpInventory.Flags.Single(f => f.Name == "--web").ValueType == "boolean" &&
+          helpInventory.Flags.Single(f => f.Name == "--mystery").ValueType is null &&
+          helpInventory.NeedsReview, "help inventory parses only explicit syntax and ignores aliases");
+    Check(GhHelpInventory.Parse("repo", "UTILISATION\n  gh repo [OPTIONS]").NeedsReview &&
+          GhHelpInventory.Parse("repo", "USAGE\n  gh repo (foo|bar)").NeedsReview,
+        "unrecognized locale or ambiguous usage stays in review");
+    Check(GhHelpInventory.Parse("repo view", "USAGE\n  gh repo view [flags]\n\nFLAGS\n  --jq expression  Filter results")
+          .Flags.Single().ValueType == "expression",
+        "known flag syntax is interpreted without enabling the operation");
     const string validMetadataJson = """{"name":"widgets","url":"https://github.com/acme/widgets","visibility":"PUBLIC","isPrivate":false,"description":null,"defaultBranchRef":{"name":"main"}}""";
     var parsedMetadata = GhRepositoryMetadataBackend.ParseMetadata(validMetadataJson, repositoryResult.Value!);
     Check(parsedMetadata is not null && parsedMetadata.Url == "https://github.com/acme/widgets",

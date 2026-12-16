@@ -35,10 +35,11 @@ before starting it, with a remaining filesystem race between that check and
 process start. Protect the registry directory with normal OS user permissions.
 
 `inspect-gh` requires the local operator to supply the registered SHA-256 and
-`--confirm`. It runs only the fixed `gh version` and `gh help` commands with a
-cleared credential environment. Its typed output includes executable
-provenance, captured text, a manual-review diagnostic, and
-`grantsExecution: false`; help text is not parsed into permissions.
+`--confirm`. It runs fixed help/version commands for the root, `repo`, and
+`repo view` with a cleared credential environment. The version-2 inventory
+includes executable provenance, commands, usage, positional arguments, and
+flags when their syntax is recognized. Aliases and extensions are not expanded.
+Unrecognized syntax is marked for review; `grantsExecution` is always false.
 
 The source now includes one narrowly scoped API operation,
 `github.repository.metadata`, backed by the fixed read-only `gh repo view`
@@ -55,10 +56,6 @@ be HTTPS GitHub.com URLs for the exact requested repository. Stdout contains
 only structured results; child stderr and process details are discarded, and
 the ephemeral grant is revoked in a `finally` block. No live account was used
 for fixture validation.
-
-No MCP transport is provided. The operator CLI workflow is not suitable as a
-remote client interface; any future transport must establish trusted local
-profile context independently of client-supplied arguments.
 
 ## Local MCP over stdio
 
@@ -101,9 +98,8 @@ platforms are not covered.
 
 ## Not implemented
 
-There is no parsed command-tree schema, durable grant storage, grant-management
-CLI, or multi-client HTTP pairing. Help inspection
-captures raw bounded output for manual review; it does not authorize commands.
+There is no recursive discovery of the full command tree, durable grant storage,
+grant-management CLI, or multi-client HTTP pairing.
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the
 full initial vertical-slice acceptance criteria. Do not use it as a production
