@@ -27,20 +27,40 @@ internal static class GitHeadProbeTests
         }
     }
 
-    internal static async Task RunAsync(Action<bool, string> check)
+    internal static bool WindowsPrerequisitesPresent(bool isWindows, string? gitHost, string? dotnetHost) =>
+        isWindows && gitHost is not null && File.Exists(gitHost) && dotnetHost is not null && File.Exists(dotnetHost);
+
+    internal static void RequireWindowsHosts(bool isWindows, string? gitHost, string? dotnetHost)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!WindowsPrerequisitesPresent(isWindows, gitHost, dotnetHost))
+            throw new InvalidOperationException(
+                "Focused Git HEAD evidence requires standard Git for Windows and the standard Windows .NET host.");
+    }
+
+    internal static async Task RunAsync(Action<bool, string> check, bool requireWindowsHosts = false)
+    {
+        var isWindows = OperatingSystem.IsWindows();
+        var executable = GitExecutablePin.DefaultWindowsHost();
+        var dotnet = DotnetSdkHostPin.DefaultWindowsHost();
+        if (requireWindowsHosts)
+            RequireWindowsHosts(isWindows, executable, dotnet);
+
+        if (!isWindows)
         {
             Console.WriteLine("Real Windows Git HEAD probe skipped: standard Git for Windows is required.");
             return;
         }
 
-        var executable = GitExecutablePin.DefaultWindowsHost();
         if (executable is null || !File.Exists(executable))
         {
             Console.WriteLine("Real Windows Git HEAD probe skipped: standard Git for Windows is unavailable.");
             return;
         }
+
+        check(RejectsMissingHosts(true, null, dotnet),
+            "focused Windows gate rejects a missing standard Git host");
+        check(RejectsMissingHosts(true, executable, null),
+            "focused Windows gate rejects a missing standard .NET host");
 
         await using var executableStream = File.OpenRead(executable);
         var executableHash = Convert.ToHexString(await SHA256.HashDataAsync(executableStream)).ToLowerInvariant();
@@ -128,7 +148,8 @@ internal static class GitHeadProbeTests
                     check(deniedRunner.Calls == 0, "rejected MCP arguments launch no Git runner");
                 });
 
-            await VerifyInstalledCliEntryPointAsync(pin, repository, otherRepository, expectedId, check);
+            await VerifyInstalledCliEntryPointAsync(
+                pin, repository, otherRepository, expectedId, dotnet, check, requireWindowsHosts);
 
             const string privatePathMarker = "C:\\private\\outside";
             var malformedRunner = new FixtureRunner((_, _) => Task.FromResult(
@@ -289,11 +310,14 @@ internal static class GitHeadProbeTests
         string approvedRepository,
         string otherRepository,
         string expectedObjectId,
-        Action<bool, string> check)
+        string? dotnet,
+        Action<bool, string> check,
+        bool requireWindowsHosts)
     {
-        var dotnet = DotnetSdkHostPin.DefaultWindowsHost();
         if (dotnet is null || !File.Exists(dotnet))
         {
+            if (requireWindowsHosts)
+                throw new InvalidOperationException("Focused Git HEAD evidence requires the standard Windows .NET host.");
             Console.WriteLine("Real Git CLI stdio smoke skipped: the standard Windows .NET host is unavailable.");
             return;
         }
@@ -434,4 +458,17 @@ internal static class GitHeadProbeTests
 
     private static bool IsObjectId(string value) =>
         value.Length is 40 or 64 && value.All(Uri.IsHexDigit);
+
+    private static bool RejectsMissingHosts(bool isWindows, string? gitHost, string? dotnetHost)
+    {
+        try
+        {
+            RequireWindowsHosts(isWindows, gitHost, dotnetHost);
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
 }

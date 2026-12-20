@@ -26,7 +26,7 @@ if (args is ["--git-head-e2e"])
             throw new Exception("Failed: " + description);
     }
 
-    await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(FocusedCheck);
+    await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(FocusedCheck, requireWindowsHosts: true);
     Console.WriteLine($"Git HEAD focused checks completed: {focusedChecks}.");
     return 0;
 }

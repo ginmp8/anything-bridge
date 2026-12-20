@@ -14,6 +14,32 @@ dotnet build AnythingBridge.slnx --no-restore --configuration Release
 dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
 ```
 
+## Verify one local Git HEAD over stdio
+
+This narrow tool reads the commit object ID for `HEAD` in one operator-approved
+normal local repository. It does not read status, log, diff, or source files.
+The MCP request takes no arguments; the operator fixes the repository at CLI
+launch. Linked worktrees, reparse paths, alternate object stores, and local
+config includes are rejected. The operation does not provide per-client grants
+or interactive pairing and is not issue #12 acceptance.
+
+Use an already-installed standard Git for Windows host and a synthetic local
+repository with one harmless empty commit. Pin the fixed host, then start the
+stdio server:
+
+```powershell
+$git = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+$gitSha256 = (Get-FileHash -LiteralPath $git -Algorithm SHA256).Hash
+$cli = '.\src\AnythingBridge.Cli\bin\Release\net10.0\AnythingBridge.Cli.dll'
+$repo = '<absolute path to your synthetic repository>'
+dotnet $cli serve-git-head $gitSha256 $repo --confirm
+```
+
+A trusted local MCP client sees one `git_head_commit` tool with no arguments.
+The response contains version and commit object ID only. Windows Actions runs
+this focused check and fails if standard Git for Windows or the standard .NET
+host is unavailable.
+
 Register the local executable, then call a public repository you authorize.
 Replace `<account>` with your active GitHub login before running the example.
 
