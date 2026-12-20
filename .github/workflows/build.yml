@@ -23,3 +23,12 @@ jobs:
       - run: dotnet restore AnythingBridge.slnx --locked-mode
       - run: dotnet build AnythingBridge.slnx --no-restore --configuration Release
       - run: dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
+      - name: Package and smoke-test the native self-contained CLI
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package-smoke.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: anything-bridge-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
