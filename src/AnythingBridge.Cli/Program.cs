@@ -91,6 +91,32 @@ if (args.Length > 0 && args[0] == "serve-dotnet-sdk-inventory")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "serve-git-head")
+{
+    if (args is not ["serve-git-head", var sha256, var repositoryRoot, "--confirm"] ||
+        sha256.Length != 64 || !sha256.All(Uri.IsHexDigit))
+    {
+        Console.Error.WriteLine(BridgeCommand.GitHeadUsage);
+        return 2;
+    }
+
+    if (!GitRepositoryRoot.TryValidate(repositoryRoot, out var canonicalRoot))
+    {
+        Console.Error.WriteLine("The repository root is not an approved normal local repository.");
+        return 2;
+    }
+
+    var pin = await GitExecutablePin.TryCreateDefaultWindowsAsync(sha256);
+    if (pin is null)
+    {
+        Console.Error.WriteLine("The standard Windows Git host is unavailable or its SHA-256 does not match.");
+        return 2;
+    }
+
+    await GitHeadProbeMcp.RunAsync(pin, canonicalRoot);
+    return 0;
+}
+
 if (args is ["inventory", "openapi" or "dotnet-sdks"])
 {
     if (!Console.IsInputRedirected)
@@ -119,6 +145,7 @@ namespace AnythingBridge
         private const string HttpClientGrantUsage =
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
+        internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
         private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input | inventory github-metadata-descriptor";
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
@@ -184,7 +211,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage);
                 return 0;
             }
 
@@ -272,7 +299,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage);
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

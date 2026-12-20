@@ -16,6 +16,21 @@ if (args is ["--stdio-fixture"])
     return 0;
 }
 
+if (args is ["--git-head-e2e"])
+{
+    var focusedChecks = 0;
+    void FocusedCheck(bool condition, string description)
+    {
+        focusedChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+
+    await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(FocusedCheck);
+    Console.WriteLine($"Git HEAD focused checks completed: {focusedChecks}.");
+    return 0;
+}
+
 
 var root = Path.Combine(Path.GetTempPath(), "anything-bridge-tests-" + Guid.NewGuid().ToString("N"));
 var checks = 0;
@@ -500,6 +515,7 @@ try
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
+    await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
     using (var inventoryOutput = new StringWriter())
     {
