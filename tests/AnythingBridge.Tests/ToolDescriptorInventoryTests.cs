@@ -47,5 +47,7 @@ internal static class ToolDescriptorInventoryTests
         var arrayEnd = json.IndexOf("\n  ]", operationStart, StringComparison.Ordinal);
         var duplicated = json.Insert(arrayEnd, ",\n" + operation);
         check(Reject(duplicated), "duplicate operation entry rejected");
+
+        PublicMcpToolContractTests.Run(check);
     }
 }
