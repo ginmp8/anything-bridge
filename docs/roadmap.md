@@ -51,7 +51,7 @@ identified as a document or source inspection.
 | #18 | Gateway | HTTP credentials share a single launch scope | Multi-integration routing and isolation |
 | #20 | Application Skill generation | No generator or generated artifact in this tree | Versioned contract, deterministic generation, diff review, validation and authorized agent interaction |
 | #21 | Git | No Git adapter | Implement and test separately from GitHub CLI |
-| #22 | .NET CLI | SDK builds the project only | Implement and test a .NET adapter |
+| #22 | .NET CLI | Bounded offline SDK manifest from supplied output | Execute a fixed operation through an authorized adapter and validate MCP acceptance |
 | #24 | Security tests | Scope, pin, token and origin denials | Broader adversarial and resource-bound coverage |
 | #27 | Runtime recovery | Concurrent registry writes and running-server revocation | Crash recovery and sustained concurrency tests |
 | #28 | Distribution | Three-OS source build | Release artifacts, provenance, clean install and uninstall checks |
@@ -64,7 +64,7 @@ tests for these items. Do not advertise or attempt them through the Skill.
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
 | #16 | Generate a CLI for software without one | Working adapter against an authorized application |
-| #19 | OpenAPI conversion | Validated specification and scoped CLI and MCP calls |
+| #19 | OpenAPI adapter generation | The offline GET metadata inventory runs without network access; scoped CLI generation and MCP calls remain unimplemented |
 | #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
 | #25 | Existing MCP server import | Permission checks for each proxied tool |
 | #26 | Automatic integration selection | Tested selection and refusal when no safe route exists |

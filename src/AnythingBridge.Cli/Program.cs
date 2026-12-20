@@ -56,6 +56,17 @@ if (args.Length > 0 && args[0] == "serve-http")
     return 0;
 }
 
+if (args is ["inventory", "openapi" or "dotnet-sdks"])
+{
+    if (!Console.IsInputRedirected)
+    {
+        await Console.Error.WriteLineAsync("Supply inventory data on standard input.");
+        return 2;
+    }
+
+    return await BridgeCommand.RunOfflineInventoryAsync(args[1], Console.In, Console.Out, Console.Error);
+}
+
 return await BridgeCommand.RunAsync(args, Console.Out, Console.Error);
 
 namespace AnythingBridge
@@ -70,13 +81,64 @@ namespace AnythingBridge
         private const string RepositoryMetadataUsage =
             "Usage: anything repo-view <registered-gh-sha256> <account> <owner> <repository> --confirm";
         private const string GhInspectionUsage = "Usage: anything inspect-gh <registered-gh-sha256> --confirm";
+        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input";
+
+        internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
+        {
+            if (kind is not ("openapi" or "dotnet-sdks"))
+            {
+                await error.WriteLineAsync(InventoryUsage);
+                return 2;
+            }
+
+            try
+            {
+                // Do not use ReadToEnd: the caller controls the stream length.
+                var limit = kind == "openapi" ? OpenApiReadOnlyCatalog.MaximumDocumentBytes : DotnetSdkInventory.MaximumOutputLength;
+                var buffer = new char[limit + 1];
+                var count = await input.ReadBlockAsync(buffer.AsMemory());
+                if (count > limit)
+                {
+                    await error.WriteLineAsync("Inventory input exceeds the size limit.");
+                    return 2;
+                }
+
+                var text = new string(buffer, 0, count);
+                if (kind == "dotnet-sdks")
+                {
+                    await output.WriteLineAsync(DotnetSdkInventory.ParseListSdks(text).ToJson());
+                    return 0;
+                }
+
+                var catalog = OpenApiReadOnlyCatalog.Parse(text);
+                if (!catalog.IsValid)
+                {
+                    foreach (var diagnostic in catalog.Errors)
+                        await error.WriteLineAsync(diagnostic);
+                    return 2;
+                }
+
+                await output.WriteLineAsync(JsonSerializer.Serialize(catalog, JsonOptions));
+                return 0;
+            }
+            catch (FormatException)
+            {
+                await error.WriteLineAsync("Invalid SDK inventory input.");
+                return 2;
+            }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Inventory input could not be read.");
+                return 1;
+            }
+        }
 
         public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
         {
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + InventoryUsage);
                 return 0;
             }
 
@@ -154,7 +216,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + InventoryUsage);
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)

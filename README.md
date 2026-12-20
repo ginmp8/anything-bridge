@@ -150,3 +150,17 @@ security boundary. See [the threat model](docs/threat-model.md) and
 [roadmap](docs/roadmap.md).
 
 Licensed under the [MIT License](LICENSE).
+
+### Offline adapter inventories
+
+These commands read only redirected standard input. They do not launch an
+executable, contact an API, publish an MCP tool, or grant authority:
+
+```sh
+anything inventory openapi < reviewed-openapi.json
+anything inventory dotnet-sdks < captured-sdk-list.txt
+```
+
+The OpenAPI inventory includes only supported GET metadata and always requires
+review. The SDK inventory accepts a bounded capture of fixed
+`dotnet --list-sdks` output; it never runs the SDK itself.

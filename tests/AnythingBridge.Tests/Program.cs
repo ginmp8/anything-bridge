@@ -497,6 +497,19 @@ try
     await ScopedHttpAdmissionTests.RunAsync();
     Check(true, "bounded authenticated HTTP admission and recovery");
 
+    AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
+    checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
+    using (var inventoryOutput = new StringWriter())
+    {
+        Check(await BridgeCommand.RunOfflineInventoryAsync("dotnet-sdks", new StringReader("10.0.100 [/sdk]"), inventoryOutput, TextWriter.Null) == 0 &&
+              inventoryOutput.ToString().Contains("dotnet --list-sdks", StringComparison.Ordinal), "offline SDK inventory produces a manifest");
+        Check(await BridgeCommand.RunOfflineInventoryAsync("dotnet-sdks",
+                  new StringReader(new string('x', DotnetSdkInventory.MaximumOutputLength + 1)), TextWriter.Null, TextWriter.Null) == 2,
+            "offline inventory reads a bounded input");
+        Check(await BridgeCommand.RunOfflineInventoryAsync("openapi", new StringReader("""{"openapi":"3.1.0","paths":{"/item":{"servers":[],"get":{"operationId":"read","summary":"Read"}}}}"""),
+                  TextWriter.Null, TextWriter.Null) == 2, "offline inventory rejects path-level server declarations");
+    }
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }
