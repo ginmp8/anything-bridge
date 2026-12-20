@@ -32,15 +32,30 @@ if (args.Length > 0 && args[0] == "serve-http")
     Task<int> ReadAsync(TextWriter output, CancellationToken token) =>
         BridgeCommand.RunRepositoryMetadataAsync(sha, account, owner, repository, output, token);
 
-    if (Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_USE_GRANTS") == "1")
+    var grantMode = Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_USE_GRANTS");
+    if (grantMode is "1" or "managed")
     {
         if (Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN") is not null)
         {
             Console.Error.WriteLine("Choose either the local grants file or a single token, not both.");
             return 2;
         }
-        var grants = new HttpClientGrants(Path.Combine(Registry.DefaultDirectory, "http-clients.json"), TimeProvider.System);
-        await ScopedHttp.RunAsync(port, grants.AllowsAsync, ReadAsync);
+        if (grantMode == "managed")
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                Console.Error.WriteLine("Managed grant storage is available only on Windows.");
+                return 2;
+            }
+
+            var store = new HttpClientGrantStore(HttpClientGrantStore.DefaultDirectory, TimeProvider.System);
+            await ScopedHttp.RunAsync(port, store.AllowsAsync, ReadAsync);
+        }
+        else
+        {
+            var grants = new HttpClientGrants(Path.Combine(Registry.DefaultDirectory, "http-clients.json"), TimeProvider.System);
+            await ScopedHttp.RunAsync(port, grants.AllowsAsync, ReadAsync);
+        }
     }
     else
     {
@@ -81,6 +96,8 @@ namespace AnythingBridge
         private const string RepositoryMetadataUsage =
             "Usage: anything repo-view <registered-gh-sha256> <account> <owner> <repository> --confirm";
         private const string GhInspectionUsage = "Usage: anything inspect-gh <registered-gh-sha256> --confirm";
+        private const string HttpClientGrantUsage =
+            "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input | inventory github-metadata-descriptor";
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
@@ -133,17 +150,29 @@ namespace AnythingBridge
             }
         }
 
-        public static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error)
+        public static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error) =>
+            RunAsync(args, Console.In, Console.IsInputRedirected, output, error);
+
+        internal static async Task<int> RunAsync(
+            string[] args,
+            TextReader input,
+            bool inputIsRedirected,
+            TextWriter output,
+            TextWriter error)
         {
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + InventoryUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage);
                 return 0;
             }
 
             try
             {
+                if (args.Length > 0 && args[0] == "http-client")
+                    return await HttpClientGrantCommands.RunAsync(
+                        args, input, inputIsRedirected, HttpClientGrantStore.DefaultDirectory, TimeProvider.System, output, error);
+
                 if (args is ["discover", "gh"] or ["register", "gh"])
                 {
                     var integration = await GhDiscovery.FindAsync(Environment.GetEnvironmentVariable("PATH"));
@@ -222,10 +251,10 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + InventoryUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage);
                 return 2;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)
             {
                 await error.WriteLineAsync("Operation failed.");
                 return 1;

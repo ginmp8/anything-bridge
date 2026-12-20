@@ -137,10 +137,31 @@ ambiguous file denies access. This is operator-managed provisioning, not an
 interactive pairing protocol, and bearer tokens must be kept private.
 
 
+### Managed grants on Windows
+
+For an owner-only grant store managed by the CLI, set
+`ANYTHING_BRIDGE_HTTP_USE_GRANTS=managed` when launching the server and omit
+`ANYTHING_BRIDGE_HTTP_TOKEN`. This mode uses a separate
+`%LOCALAPPDATA%\AnythingBridge.HttpGrants` directory and does not import,
+replace, or fall back to the manual grant file.
+
+- `anything http-client provision <client-id> <expiry-utc> --confirm` reads a
+  single 64-character hex token from a trusted source through redirected stdin.
+  Never put the token in arguments, shell history, or logs. Supply a future
+  UTC timestamp ending in `Z`, no more than 30 days away.
+- `anything http-client revoke <client-id> --confirm` removes one client.
+  New dispatch for that client is denied without restarting the server; any
+  operation already in flight is not interrupted.
+
+Only the digest is stored. Management requires Windows and verifies that the
+directory and files are private to the current user. The server continues to
+allow only the repository pinned at startup. This is local token management,
+not interactive pairing.
+
 ## Not implemented
 
 There is no recursive discovery of the full command tree, per-resource grants,
-grant-management CLI, or interactive HTTP pairing.
+or interactive HTTP pairing.
 Arbitrary command execution, generated adapters and application-specific
 Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
 Only the fixed repository metadata operation is implemented; other commands
