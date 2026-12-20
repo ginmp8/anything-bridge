@@ -164,3 +164,7 @@ anything inventory dotnet-sdks < captured-sdk-list.txt
 The OpenAPI inventory includes only supported GET metadata and always requires
 review. The SDK inventory accepts a bounded capture of fixed
 `dotnet --list-sdks` output; it never runs the SDK itself.
+
+Run `anything inventory github-metadata-descriptor` to inspect a versioned
+description of the fixed GitHub metadata operation. The descriptor documents
+internal scope checks, not request-time MCP arguments. It is not a grant.
