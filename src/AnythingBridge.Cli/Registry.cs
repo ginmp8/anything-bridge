@@ -22,7 +22,10 @@ public static class Registry
     public static async Task<string> ExportAsync(string directory)
     {
         var current = await ReadCurrentAsync(directory);
-        return JsonSerializer.Serialize(MakeCatalog(current.Integrations, current.Source ?? "legacy"), Options);
+        // Version 1 predates registry provenance. Treat any source field in a legacy file as
+        // untrusted and normalize it during the transition to the current schema.
+        var source = current.Version == 1 ? "legacy" : current.Source ?? "legacy";
+        return JsonSerializer.Serialize(MakeCatalog(current.Integrations, source), Options);
     }
 
     public static Task SaveAsync(string directory, Integration integration)

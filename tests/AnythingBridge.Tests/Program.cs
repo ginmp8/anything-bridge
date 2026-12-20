@@ -510,6 +510,8 @@ try
                   TextWriter.Null, TextWriter.Null) == 2, "offline inventory rejects path-level server declarations");
     }
 
+    await RegistryRecoveryTests.RunAsync(Check, root);
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }
