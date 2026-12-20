@@ -40,6 +40,8 @@ The response contains version and commit object ID only. Windows Actions runs
 this focused check and fails if standard Git for Windows or the standard .NET
 host is unavailable.
 
+## Register and authorize one GitHub CLI repository
+
 Register the local executable, then call a public repository you authorize.
 Replace `<account>` with your active GitHub login before running the example.
 
