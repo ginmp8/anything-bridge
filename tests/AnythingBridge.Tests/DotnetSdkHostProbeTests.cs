@@ -30,7 +30,10 @@ internal static class DotnetSdkHostProbeTests
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        var root = Path.Combine(Path.GetTempPath(), "anything-bridge-dotnet-probe-" + Guid.NewGuid().ToString("N"));
+        var temp = ResolveFixtureDirectory(Path.GetTempPath(), out var aliases);
+        if (aliases.Count > 0)
+            Console.WriteLine($"SDK fixture temp path resolved link segment(s): {string.Join(", ", aliases)}.");
+        var root = Path.Combine(temp, "anything-bridge-dotnet-probe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -46,6 +49,7 @@ internal static class DotnetSdkHostProbeTests
                 "a mismatched installed-host pin is rejected");
             check(await DotnetSdkHostPin.TryCreateAsync("relative/dotnet.exe", expectedHash) is null,
                 "relative executable paths are rejected");
+            await VerifyFixtureDirectoryAliasAsync(root, executableName, expectedHash, check);
             if (pin is null)
                 return;
 
@@ -142,6 +146,70 @@ internal static class DotnetSdkHostProbeTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Test inputs may start under an OS-managed alias such as /var on macOS.
+    // Resolve it for fixture creation only; production still rejects link paths.
+    private static string ResolveFixtureDirectory(string path, out List<string> aliases)
+    {
+        aliases = [];
+        var fullPath = Path.GetFullPath(path);
+        for (var attempts = 0; attempts <= 16; attempts++)
+        {
+            var root = Path.GetPathRoot(fullPath) ?? throw new IOException("Test directory is not rooted.");
+            var segments = fullPath[root.Length..].Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            var current = root;
+            var resolved = false;
+            for (var index = 0; index < segments.Length; index++)
+            {
+                current = Path.Combine(current, segments[index]);
+                var directory = new DirectoryInfo(current);
+                if ((directory.Attributes & FileAttributes.ReparsePoint) == 0)
+                    continue;
+                var target = directory.ResolveLinkTarget(returnFinalTarget: true) ??
+                    throw new IOException("Could not resolve test directory link.");
+                aliases.Add(directory.Name);
+                fullPath = Path.GetFullPath(Path.Combine([target.FullName, .. segments[(index + 1)..]]));
+                resolved = true;
+                break;
+            }
+            if (!resolved)
+                return current;
+        }
+        throw new IOException("Too many links in test directory.");
+    }
+
+    private static async Task VerifyFixtureDirectoryAliasAsync(
+        string root, string executableName, string expectedHash, Action<bool, string> check)
+    {
+        var physical = Path.Combine(root, "physical");
+        Directory.CreateDirectory(physical);
+        File.Copy(Path.Combine(root, executableName), Path.Combine(physical, executableName));
+        var alias = Path.Combine(root, "alias");
+        try
+        {
+            Directory.CreateSymbolicLink(alias, physical);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Console.WriteLine("SDK directory-link check skipped: test host could not create a symlink.");
+            return;
+        }
+
+        try
+        {
+            check(await DotnetSdkHostPin.TryCreateAsync(Path.Combine(alias, executableName), expectedHash) is null,
+                "a real SDK host path through a symlink remains denied");
+            var canonical = ResolveFixtureDirectory(alias, out var aliases);
+            check(aliases.Contains("alias") &&
+                  await DotnetSdkHostPin.TryCreateAsync(Path.Combine(canonical, executableName), expectedHash) is not null,
+                "the fixture resolves its own directory alias before pinning");
+        }
+        finally
+        {
+            Directory.Delete(alias);
         }
     }
 
