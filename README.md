@@ -5,9 +5,16 @@ This repository is an early prototype, **not a production-ready bridge**.
 
 ## What works today
 
-See the [Windows quickstart](docs/windows-quickstart.md) for a real scoped GitHub MCP setup.
+Start with the [credential-free fixture checks](docs/roadmap.md#reproduce-the-checks).
+The [issue matrix](docs/roadmap.md#issue-matrix) records CI results and remaining
+acceptance work. The [portable Skill](skills/anything-bridge/SKILL.md) covers
+one fixed GitHub operation. For an authorized live read, follow the
+[Windows quickstart](docs/windows-quickstart.md). Its development smoke report
+does not establish clean-machine acceptance.
 
-With the .NET 10 SDK installed:
+The following .NET 10 examples are separate actions. Get explicit operator
+approval before replacing inventory, executing inspection or reading a live
+repository. Supply trusted local values for placeholders.
 
 ```text
 dotnet restore AnythingBridge.slnx --locked-mode
@@ -134,6 +141,8 @@ interactive pairing protocol, and bearer tokens must be kept private.
 
 There is no recursive discovery of the full command tree, per-resource grants,
 grant-management CLI, or interactive HTTP pairing.
+Arbitrary command execution, generated adapters and application-specific
+Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
 Only the fixed repository metadata operation is implemented; other commands
 and write operations are unavailable. This prototype does not yet satisfy the
 full initial vertical-slice acceptance criteria. Do not use it as a production

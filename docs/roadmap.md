@@ -1,18 +1,73 @@
-# Roadmap
+# Roadmap and evidence
 
-This is a plan, not a claim of implemented functionality.
+[Roadmap #2](https://github.com/ginmp8/anything-bridge/issues/2) tracks issues #3–#28.
+This snapshot covers [PR #29](https://github.com/ginmp8/anything-bridge/pull/29)
+at `983cc5c246f33f47c33480971a8f0f3e7ad08f55`, stacked on
+`89d325a75f7d08f5f054af489ab6cd787d41093b`. Every row has outstanding
+work. No row certifies a release or closes an issue.
 
-1. Establish safe, bounded discovery and change detection, with explicit trust
-   decisions and adversarial tests.
-2. Design a deny-by-default authorization and isolated execution model that
-   handles executable replacement, arguments, resources, cancellation, output,
-   credentials and auditing across supported operating systems.
-3. Implement a small, explicitly authorized GitHub CLI operation and verify
-   it against the real backend.
-4. Add an authenticated loopback Streamable HTTP gateway using the official
-   MCP SDK, then test interoperability with a real MCP client.
-5. Add validated integration reuse, portable skills, additional backends,
-   generators and release infrastructure incrementally.
+## Reproduce the checks
+
+Both [PR Build #22](https://github.com/ginmp8/anything-bridge/actions/runs/49782782583)
+and [push Build #21](https://github.com/ginmp8/anything-bridge/actions/runs/49782765934)
+succeeded for this head. The [workflow](../.github/workflows/build.yml) runs
+the [test program](../tests/AnythingBridge.Tests/Program.cs) on windows-latest,
+ubuntu-latest and macos-latest. Run these commands from the root with .NET 10.
+
+```sh
+dotnet restore AnythingBridge.slnx --locked-mode
+dotnet build AnythingBridge.slnx --no-restore --configuration Release
+dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
+```
+
+Expect exit zero and a check count. Record any skipped symlink check.
+The suite uses temporary files, a child process and loopback sockets.
+It requires no GitHub login. The [Windows quickstart](windows-quickstart.md)
+reports a separate development-machine smoke test. CI does not establish
+live account access, agent-host compatibility or clean-machine acceptance.
+
+## Issue matrix
+
+Source names refer to [the CLI project](../src/AnythingBridge.Cli/).
+The evidence column describes checks in the test program unless explicitly
+identified as a document or source inspection.
+
+| Issue | Feature or source | Available evidence | What remains |
+| --- | --- | --- | --- |
+| #3 | Foundation | Both Build runs above | Review and integration of the foundation |
+| #4 | GhDiscovery | PATH limits, non-executable files on Unix, fingerprint changes | Filesystem race between verification and start |
+| #5 | Registry | Concurrent saves and v1 read with v2 export | Multi-process recovery and lifecycle validation |
+| #6 | RepositoryMetadataPolicy and HttpClientGrants | Client, repository and executable scope, revocation before dispatch, expired HTTP client | Operator grant management and pairing |
+| #7 | GhCommandInspector and GhHelpInventory | Fixed help arguments and ambiguous syntax kept for review | Full command tree and version compatibility |
+| #8 | GhRepositoryMetadataBackend | Fixed argument vector and restricted environment | Process isolation and resource-limit testing across platforms |
+| #9 | TrustedGhProfile and repo-view | Account mismatch denied, lookalike response host rejected | Repeat authorized live read with recorded versions |
+| #10 | ScopedStdio | SDK client lists one tool, rejects scope change and dispatches once | Independent client acceptance on a clean installation |
+| #11 | ScopedHttp | Missing or wrong token returns 401, wrong Host or browser Origin returns 403, two clients tested independently | Full live Streamable HTTP interoperability and pairing |
+| #12 | Windows interoperability | Development smoke report in quickstart only for live use | Clean Windows setup, redacted client transcripts and removal evidence |
+| #13 | CLI discovery | GhDiscovery targets gh only | Generic executable and command discovery |
+| #14 | [Operational Skill](../skills/anything-bridge/SKILL.md) | One hand-written Skill. CI exercises the underlying transports | Five companion Skills, packaging and agent-host tests for success, denial and missing runtime |
+| #15 | CLI to MCP | ScopedStdio exposes a fixed tool | Validated conversion of an existing CLI |
+| #17 | English documentation | [Architecture](architecture.md), [threat model](threat-model.md), quickstart and [license](../LICENSE) | Contributor and security policies, support, authoring, attribution and release notes |
+| #18 | Gateway | HTTP credentials share a single launch scope | Multi-integration routing and isolation |
+| #20 | Application Skill generation | No generator or generated artifact in this tree | Versioned contract, deterministic generation, diff review, validation and authorized agent interaction |
+| #21 | Git | No Git adapter | Implement and test separately from GitHub CLI |
+| #22 | .NET CLI | SDK builds the project only | Implement and test a .NET adapter |
+| #24 | Security tests | Scope, pin, token and origin denials | Broader adversarial and resource-bound coverage |
+| #27 | Runtime recovery | Concurrent registry writes and running-server revocation | Crash recovery and sustained concurrency tests |
+| #28 | Distribution | Three-OS source build | Release artifacts, provenance, clean install and uninstall checks |
+
+## Parked capabilities
+
+Source inspection found no runtime entry points or executable acceptance
+tests for these items. Do not advertise or attempt them through the Skill.
+
+| Issue | Deferred feature | Evidence needed before activation |
+| --- | --- | --- |
+| #16 | Generate a CLI for software without one | Working adapter against an authorized application |
+| #19 | OpenAPI conversion | Validated specification and scoped CLI and MCP calls |
+| #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
+| #25 | Existing MCP server import | Permission checks for each proxied tool |
+| #26 | Automatic integration selection | Tested selection and refusal when no safe route exists |
 
 The reference projects listed in the issue have not yet been comprehensively
 reviewed for source, licenses, dependencies and security boundaries; no
