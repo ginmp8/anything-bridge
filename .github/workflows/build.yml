@@ -32,3 +32,19 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  packaged-windows-consumer:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: anything-bridge-Windows-X64-${{ github.sha }}
+          path: packaged-artifact
+      - name: Verify and smoke-test the downloaded Windows x64 package
+        env:
+          BUILD_SHA: ${{ github.sha }}
+        run: python .github/scripts/consume-windows-package.py packaged-artifact
