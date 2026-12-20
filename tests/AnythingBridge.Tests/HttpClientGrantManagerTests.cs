@@ -80,6 +80,17 @@ internal static class HttpClientGrantManagerTests
             !provisionError.ToString().Contains(firstToken, StringComparison.Ordinal),
             "provision never writes or echoes the plaintext token");
 
+        using var replayOutput = new StringWriter();
+        using var replayError = new StringWriter();
+        var replayed = await CommandAsync(
+            ["http-client", "provision", "fixture-replay", expiry, "--confirm"], firstToken,
+            outputWriter: replayOutput, errorWriter: replayError);
+        var afterReplay = await File.ReadAllTextAsync(grantFile);
+        check(replayed == 1 && afterReplay == contents &&
+            !replayOutput.ToString().Contains(firstToken, StringComparison.Ordinal) &&
+            !replayError.ToString().Contains(firstToken, StringComparison.Ordinal),
+            "replayed fixture token is rejected without changing grants or exposing plaintext");
+
         var validator = new HttpClientGrants(grantFile, clock);
         check(await validator.AllowsAsync(firstDigest, default), "provisioned fixture token reaches the existing grant validator");
         var unconfirmedRevoke = await CommandAsync(["http-client", "revoke", "fixture-a"]);
