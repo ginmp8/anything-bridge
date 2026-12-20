@@ -14,14 +14,16 @@ dotnet build AnythingBridge.slnx --no-restore --configuration Release
 dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
 ```
 
-## Verify one local Git HEAD over stdio
+## Verify local Git HEAD and staged changes over stdio
 
-This narrow tool reads the commit object ID for `HEAD` in one operator-approved
-normal local repository. It does not read status, log, diff, or source files.
-The MCP request takes no arguments; the operator fixes the repository at CLI
-launch. Linked worktrees, reparse paths, alternate object stores, and local
-config includes are rejected. The operation does not provide per-client grants
-or interactive pairing and is not issue #12 acceptance.
+The server reads the commit object ID for `HEAD` and whether the index
+contains staged changes relative to `HEAD` in one operator-approved normal
+local repository. The index check ignores submodules and unstaged changes.
+It does not return paths, file contents, diffs, or history. Both MCP tools take no arguments; the operator
+fixes the repository at CLI launch. Linked worktrees, reparse paths, alternate
+object stores, and local config includes are rejected. The server does not
+provide per-client grants or interactive pairing and is not issue #12
+acceptance.
 
 Use an already-installed standard Git for Windows host and a synthetic local
 repository with one harmless empty commit. Pin the fixed host, then start the
@@ -35,10 +37,11 @@ $repo = '<absolute path to your synthetic repository>'
 dotnet $cli serve-git-head $gitSha256 $repo --confirm
 ```
 
-A trusted local MCP client sees one `git_head_commit` tool with no arguments.
-The response contains version and commit object ID only. Windows Actions runs
-this focused check and fails if standard Git for Windows or the standard .NET
-host is unavailable.
+A trusted local MCP client can call `git_head_commit` for the commit object
+ID or `git_has_staged_changes` for the versioned `hasStagedChanges` boolean.
+An unstaged edit alone does not make the boolean true; staging the same edit
+does. A failed Git lookup is a tool error, not a false result. Windows Actions
+requires a standard Git for Windows and .NET host for this focused check.
 
 ## Register and authorize one GitHub CLI repository
 

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -20,6 +21,7 @@ internal static class GitHeadProbeTests
         public async Task<GitHeadProcessCapture> RunAsync(
             GitExecutablePin pin,
             string repositoryRoot,
+            GitProbeOperation operation,
             CancellationToken cancellationToken)
         {
             Calls++;
@@ -45,6 +47,7 @@ internal static class GitHeadProbeTests
         if (requireWindowsHosts)
             RequireWindowsHosts(isWindows, executable, dotnet);
 
+        VerifyStagedChangesExitCodes(check);
         if (!isWindows)
         {
             Console.WriteLine("Real Windows Git HEAD probe skipped: standard Git for Windows is required.");
@@ -84,9 +87,16 @@ internal static class GitHeadProbeTests
             if (init.ExitCode != 0)
                 return;
 
+            const string trackedFile = "tracked.txt";
+            await File.WriteAllTextAsync(Path.Combine(repository, trackedFile), "Original fixture content.\n");
+            var initialStage = await RunFixtureGitAsync(pin, repository, ["-C", repository, "add", "--", trackedFile]);
+            check(initialStage.ExitCode == 0, "synthetic repository stages the tracked fixture file");
+            if (initialStage.ExitCode != 0)
+                return;
+
             var commit = await RunFixtureGitAsync(pin, repository,
                 ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                    "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "fixture"]);
+                    "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture"]);
             check(commit.ExitCode == 0, "synthetic repository receives one harmless fixture commit");
             if (commit.ExitCode != 0)
                 return;
@@ -148,8 +158,18 @@ internal static class GitHeadProbeTests
                     check(deniedRunner.Calls == 0, "rejected MCP arguments launch no Git runner");
                 });
 
+            await VerifyMcpAsync(pin, repository, new GitHeadProbe(deniedRunner),
+                new Dictionary<string, object?> { ["repositoryRoot"] = otherRepository },
+                (toolCount, toolName, result) =>
+                {
+                    check(toolCount == 1 && toolName == GitHeadProbeMcp.StagedChangesToolName && result.IsError == true &&
+                          result.StructuredContent is null,
+                        "staged-changes MCP rejects caller-selected repository arguments");
+                    check(deniedRunner.Calls == 0, "rejected staged-changes arguments launch no Git runner");
+                }, stagedChanges: true);
+
             await VerifyInstalledCliEntryPointAsync(
-                pin, repository, otherRepository, expectedId, dotnet, check, requireWindowsHosts);
+                pin, repository, otherRepository, trackedFile, expectedId, dotnet, check, requireWindowsHosts);
 
             const string privatePathMarker = "C:\\private\\outside";
             var malformedRunner = new FixtureRunner((_, _) => Task.FromResult(
@@ -203,6 +223,15 @@ internal static class GitHeadProbeTests
                   startInfo.Environment["GIT_PROTOCOL_FROM_USER"] == "0" &&
                   startInfo.Environment["GIT_CONFIG_GLOBAL"] == "NUL",
                 "Git child environment fixes repository paths and disables inherited config, credentials, and network");
+
+            var stagedStartInfo = GitHeadProbe.CreateStartInfo(pin, canonicalRepository, GitProbeOperation.StagedChanges);
+            check(!stagedStartInfo.UseShellExecute && stagedStartInfo.WorkingDirectory == canonicalRepository &&
+                  stagedStartInfo.ArgumentList.SequenceEqual(["-C", canonicalRepository, "--no-pager", "--no-optional-locks",
+                      "-c", "core.fsmonitor=", "diff-index", "--cached", "--quiet", "--no-ext-diff",
+                      "--no-textconv", "--ignore-submodules=all", "-O/dev/null", "HEAD", "--"]) &&
+                  startInfo.Environment.OrderBy(entry => entry.Key)
+                      .SequenceEqual(stagedStartInfo.Environment.OrderBy(entry => entry.Key)),
+                "staged-changes Git command uses fixed index-only arguments and the same isolated environment");
 
             var configPath = Path.Combine(repository, ".git", "config");
             var originalConfig = await File.ReadAllTextAsync(configPath);
@@ -259,12 +288,30 @@ internal static class GitHeadProbeTests
         }
     }
 
+    private static void VerifyStagedChangesExitCodes(Action<bool, string> check)
+    {
+        var clean = GitHeadProbe.InterpretStagedChangesCapture(new(0, string.Empty, string.Empty, null));
+        check(clean.Succeeded && clean.HasStagedChanges == false, "quiet Git exit 0 maps to false");
+        var staged = GitHeadProbe.InterpretStagedChangesCapture(new(1, string.Empty, string.Empty, null));
+        check(staged.Succeeded && staged.HasStagedChanges == true, "quiet Git exit 1 maps to true");
+        var failed = GitHeadProbe.InterpretStagedChangesCapture(new(128, string.Empty, string.Empty, null));
+        check(!failed.Succeeded && failed.HasStagedChanges is null && failed.FailureCode == "command_failed",
+            "quiet Git exit 128 maps to an error, not false");
+        var warned = GitHeadProbe.InterpretStagedChangesCapture(new(1, string.Empty, "fixture warning", null));
+        check(!warned.Succeeded && warned.HasStagedChanges is null && warned.FailureCode == "command_failed",
+            "unexpected Git diagnostics prevent a staged-changes result");
+        var cancelled = GitHeadProbe.InterpretStagedChangesCapture(new(0, string.Empty, string.Empty, "cancelled"));
+        check(!cancelled.Succeeded && cancelled.HasStagedChanges is null && cancelled.FailureCode == "cancelled",
+            "a Git capture failure takes precedence over the exit status");
+    }
+
     private static async Task VerifyMcpAsync(
         GitExecutablePin pin,
         string repository,
         GitHeadProbe probe,
         Dictionary<string, object?>? arguments,
-        Action<int, string?, CallToolResult> verify)
+        Action<int, string?, CallToolResult> verify,
+        bool stagedChanges = false)
     {
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
@@ -276,7 +323,12 @@ internal static class GitHeadProbeTests
         var options = new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "Git HEAD fixture", Version = "0.1" },
-            ToolCollection = new() { GitHeadProbeMcp.CreateTool(pin, repository, probe) }
+            ToolCollection = new()
+            {
+                stagedChanges
+                    ? GitHeadProbeMcp.CreateStagedChangesTool(pin, repository, probe)
+                    : GitHeadProbeMcp.CreateTool(pin, repository, probe)
+            }
         };
         await using var server = McpServer.Create(new StreamServerTransport(serverInput, serverOutput, "git-head-fixture"), options);
         var serverTask = server.RunAsync(deadline.Token);
@@ -286,7 +338,7 @@ internal static class GitHeadProbeTests
                 new StreamClientTransport(clientOutput, clientInput), cancellationToken: deadline.Token);
             var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
             var result = await client.CallToolAsync(
-                GitHeadProbeMcp.ToolName,
+                stagedChanges ? GitHeadProbeMcp.StagedChangesToolName : GitHeadProbeMcp.ToolName,
                 arguments,
                 cancellationToken: deadline.Token);
             verify(tools.Count, tools.Count == 1 ? tools[0].Name : null, result);
@@ -309,6 +361,7 @@ internal static class GitHeadProbeTests
         GitExecutablePin pin,
         string approvedRepository,
         string otherRepository,
+        string trackedFile,
         string expectedObjectId,
         string? dotnet,
         Action<bool, string> check,
@@ -360,8 +413,9 @@ internal static class GitHeadProbeTests
         }), cancellationToken: deadline.Token);
 
         var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
-        check(tools.Count == 1 && tools[0].Name == GitHeadProbeMcp.ToolName,
-            "actual CLI stdio exposes only the pinned Git HEAD tool");
+        check(tools.Count == 2 && tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal)
+                .SetEquals([GitHeadProbeMcp.ToolName, GitHeadProbeMcp.StagedChangesToolName]),
+            "actual CLI stdio exposes only the pinned Git HEAD and staged-changes tools");
         var result = await client.CallToolAsync(GitHeadProbeMcp.ToolName, cancellationToken: deadline.Token);
         var actualObjectId = result.StructuredContent is { } actualReport
             ? actualReport.GetProperty("commitObjectId").GetString()
@@ -384,6 +438,81 @@ internal static class GitHeadProbeTests
         check(repeated.IsError != true &&
               repeated.StructuredContent?.GetProperty("commitObjectId").GetString() == expectedObjectId,
             "actual CLI remains fixed to approved repository after argument denial");
+
+        await File.WriteAllTextAsync(Path.Combine(approvedRepository, trackedFile), "Changed fixture content.\n",
+            deadline.Token);
+        await VerifyStagedChangesReadAsync(false);
+
+        var stage = await RunFixtureGitAsync(pin, approvedRepository, ["-C", approvedRepository, "add", "--", trackedFile]);
+        check(stage.ExitCode == 0, "the same tracked file change is staged in the approved fixture");
+        if (stage.ExitCode != 0)
+            return;
+
+        await VerifyStagedChangesReadAsync(true);
+        var stagedDenied = await client.CallToolAsync(
+            GitHeadProbeMcp.StagedChangesToolName,
+            new Dictionary<string, object?> { ["repositoryRoot"] = otherRepository },
+            cancellationToken: deadline.Token);
+        var stagedDeniedText = string.Join("\n", stagedDenied.Content.OfType<TextContentBlock>().Select(block => block.Text));
+        check(stagedDenied.IsError == true && stagedDenied.StructuredContent is null &&
+              stagedDeniedText.Contains("takes no arguments", StringComparison.Ordinal) &&
+              !stagedDeniedText.Contains(otherRepository, StringComparison.Ordinal),
+            "actual staged-changes CLI rejects a separate repository path without echoing it");
+        await VerifyStagedChangesReadAsync(true);
+
+        var indexPath = Path.Combine(approvedRepository, ".git", "index");
+        var originalIndex = await File.ReadAllBytesAsync(indexPath, deadline.Token);
+        try
+        {
+            // A malformed index in this disposable fixture exercises Git's own error exit.
+            await File.WriteAllTextAsync(indexPath, "Not a Git index.", deadline.Token);
+            var failed = await client.CallToolAsync(GitHeadProbeMcp.StagedChangesToolName,
+                cancellationToken: deadline.Token);
+            var errorText = string.Join("\n", failed.Content.OfType<TextContentBlock>().Select(block => block.Text));
+            check(failed.IsError == true && failed.StructuredContent is null &&
+                  errorText.Contains("(command_failed)", StringComparison.Ordinal) &&
+                  !errorText.Contains(approvedRepository, StringComparison.Ordinal),
+                "actual staged-changes CLI reports Git failure separately from false without exposing paths");
+        }
+        finally
+        {
+            await File.WriteAllBytesAsync(indexPath, originalIndex, CancellationToken.None);
+        }
+
+        async Task VerifyStagedChangesReadAsync(bool expected)
+        {
+            var before = await ReadFixtureStateAsync(pin, approvedRepository, deadline.Token);
+            var observed = await client.CallToolAsync(GitHeadProbeMcp.StagedChangesToolName, cancellationToken: deadline.Token);
+            var after = await ReadFixtureStateAsync(pin, approvedRepository, deadline.Token);
+            check(observed.IsError != true && observed.StructuredContent is { } report &&
+                  report.GetProperty("version").GetInt32() == 1 &&
+                  report.GetProperty("hasStagedChanges").ValueKind ==
+                      (expected ? JsonValueKind.True : JsonValueKind.False) &&
+                  report.EnumerateObject().Select(property => property.Name)
+                      .SequenceEqual(["version", "hasStagedChanges"]),
+                expected
+                    ? "actual staged-changes CLI returns only true after staging the tracked change"
+                    : "actual staged-changes CLI returns only false for the unstaged tracked change");
+            check(before.Head.AsSpan().SequenceEqual(after.Head) &&
+                  before.Index.AsSpan().SequenceEqual(after.Index) &&
+                  before.ResolvedHead == expectedObjectId && after.ResolvedHead == expectedObjectId,
+                "the staged-changes call leaves HEAD, its resolved commit, and the index unchanged");
+        }
+    }
+
+    private static async Task<(byte[] Head, byte[] Index, string ResolvedHead)> ReadFixtureStateAsync(
+        GitExecutablePin pin,
+        string repository,
+        CancellationToken cancellationToken)
+    {
+        var metadata = Path.Combine(repository, ".git");
+        var head = await File.ReadAllBytesAsync(Path.Combine(metadata, "HEAD"), cancellationToken);
+        var index = await File.ReadAllBytesAsync(Path.Combine(metadata, "index"), cancellationToken);
+        var resolved = await RunFixtureGitAsync(pin, repository,
+            ["-C", repository, "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"]);
+        if (resolved.ExitCode != 0)
+            throw new InvalidOperationException("Could not resolve the fixture HEAD.");
+        return (head, index, resolved.StandardOutput.Trim().ToLowerInvariant());
     }
 
     private static async Task<(int ExitCode, string StandardOutput, string StandardError)> RunFixtureGitAsync(

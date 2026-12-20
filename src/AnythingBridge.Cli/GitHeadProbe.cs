@@ -375,17 +375,29 @@ internal static class GitRepositoryRoot
 
 internal sealed record GitHeadProcessCapture(int ExitCode, string StandardOutput, string StandardError, string? FailureCode);
 
+internal enum GitProbeOperation
+{
+    HeadCommit,
+    StagedChanges
+}
+
 internal interface IGitHeadProcessRunner
 {
     Task<GitHeadProcessCapture> RunAsync(
         GitExecutablePin pin,
         string repositoryRoot,
+        GitProbeOperation operation,
         CancellationToken cancellationToken);
 }
 
 internal sealed record GitHeadProbeResult(string? CommitObjectId, string? FailureCode)
 {
     internal bool Succeeded => CommitObjectId is not null && FailureCode is null;
+}
+
+internal sealed record GitStagedChangesProbeResult(bool? HasStagedChanges, string? FailureCode)
+{
+    internal bool Succeeded => HasStagedChanges is not null && FailureCode is null;
 }
 
 internal sealed class GitHeadProbe
@@ -409,48 +421,83 @@ internal sealed class GitHeadProbe
         string? repositoryRoot,
         CancellationToken cancellationToken = default)
     {
+        var capture = await CaptureAsync(pin, repositoryRoot, GitProbeOperation.HeadCommit, cancellationToken);
+        if (capture.FailureCode is { } failure)
+            return new(null, failure);
+        if (capture.ExitCode != 0 || capture.StandardError.Length != 0)
+            return new(null, "command_failed");
+
+        var commitObjectId = ParseObjectIdLine(capture.StandardOutput);
+        return commitObjectId is null ? new(null, "invalid_commit_id") : new(commitObjectId, null);
+    }
+
+    internal async Task<GitStagedChangesProbeResult> RunStagedChangesAsync(
+        GitExecutablePin pin,
+        string? repositoryRoot,
+        CancellationToken cancellationToken = default) =>
+        InterpretStagedChangesCapture(
+            await CaptureAsync(pin, repositoryRoot, GitProbeOperation.StagedChanges, cancellationToken));
+
+    internal static GitStagedChangesProbeResult InterpretStagedChangesCapture(GitHeadProcessCapture capture)
+    {
+        if (capture.FailureCode is { } failure)
+            return new(null, failure);
+        if (capture.StandardOutput.Length != 0 || capture.StandardError.Length != 0)
+            return new(null, "command_failed");
+
+        // The quiet diff exit status is the result; an execution failure is not "no changes".
+        return capture.ExitCode switch
+        {
+            0 => new(false, null),
+            1 => new(true, null),
+            _ => new(null, "command_failed")
+        };
+    }
+
+    private async Task<GitHeadProcessCapture> CaptureAsync(
+        GitExecutablePin pin,
+        string? repositoryRoot,
+        GitProbeOperation operation,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(pin);
         if (cancellationToken.IsCancellationRequested)
-            return Failed("cancelled");
+            return CaptureFailed("cancelled");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_timeout);
         try
         {
             if (!GitRepositoryRoot.TryValidate(repositoryRoot, out var canonicalRoot, timeout.Token))
-                return Failed("repository_rejected");
+                return CaptureFailed("repository_rejected");
 
             if (!await pin.MatchesCurrentAsync(timeout.Token))
-                return Failed("executable_changed");
+                return CaptureFailed("executable_changed");
 
-            var capture = await _runner.RunAsync(pin, canonicalRoot, timeout.Token);
-            if (capture.FailureCode is not null)
-            {
-                if (capture.FailureCode == "cancelled")
-                    return Failed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out");
-                return Failed(capture.FailureCode);
-            }
+            var capture = await _runner.RunAsync(pin, canonicalRoot, operation, timeout.Token);
+            if (capture.FailureCode is { } failure)
+                return failure == "cancelled"
+                    ? CaptureFailed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out")
+                    : CaptureFailed(failure);
 
             if (!await pin.MatchesCurrentAsync(timeout.Token))
-                return Failed("executable_changed");
+                return CaptureFailed("executable_changed");
             if (capture.StandardOutput.Length > MaximumCapturedCharacters ||
                 capture.StandardError.Length > MaximumCapturedCharacters)
-                return Failed("output_limit_exceeded");
-            if (capture.ExitCode != 0 || capture.StandardError.Length != 0)
-                return Failed("command_failed");
+                return CaptureFailed("output_limit_exceeded");
 
-            var commitObjectId = ParseObjectIdLine(capture.StandardOutput);
-            return commitObjectId is null
-                ? Failed("invalid_commit_id")
-                : new GitHeadProbeResult(commitObjectId, null);
+            return capture;
         }
         catch (OperationCanceledException)
         {
-            return Failed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out");
+            return CaptureFailed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out");
         }
     }
 
-    internal static ProcessStartInfo CreateStartInfo(GitExecutablePin pin, string repositoryRoot)
+    internal static ProcessStartInfo CreateStartInfo(
+        GitExecutablePin pin,
+        string repositoryRoot,
+        GitProbeOperation operation = GitProbeOperation.HeadCommit)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -465,10 +512,18 @@ internal sealed class GitHeadProbe
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        foreach (var argument in new[]
-                 {
-                     "-C", repositoryRoot, "--no-pager", "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"
-                 })
+        foreach (var argument in new[] { "-C", repositoryRoot, "--no-pager", "--no-optional-locks" })
+            startInfo.ArgumentList.Add(argument);
+        string[] fixedArguments = operation switch
+        {
+            GitProbeOperation.HeadCommit => ["rev-parse", "--verify", "HEAD^{commit}"],
+            // Git for Windows maps /dev/null to NUL; do not use a configured diff order file.
+            GitProbeOperation.StagedChanges =>
+                ["-c", "core.fsmonitor=", "diff-index", "--cached", "--quiet", "--no-ext-diff",
+                    "--no-textconv", "--ignore-submodules=all", "-O/dev/null", "HEAD", "--"],
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+        foreach (var argument in fixedArguments)
             startInfo.ArgumentList.Add(argument);
 
         startInfo.Environment.Clear();
@@ -503,7 +558,7 @@ internal sealed class GitHeadProbe
             : null;
     }
 
-    private static GitHeadProbeResult Failed(string failure) => new(null, failure);
+    private static GitHeadProcessCapture CaptureFailed(string failure) => new(-1, string.Empty, string.Empty, failure);
 }
 
 internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
@@ -511,12 +566,13 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
     public async Task<GitHeadProcessCapture> RunAsync(
         GitExecutablePin pin,
         string repositoryRoot,
+        GitProbeOperation operation,
         CancellationToken cancellationToken)
     {
         if (!await pin.MatchesCurrentAsync(cancellationToken))
             return Failed("executable_changed");
 
-        var startInfo = GitHeadProbe.CreateStartInfo(pin, repositoryRoot);
+        var startInfo = GitHeadProbe.CreateStartInfo(pin, repositoryRoot, operation);
         using var process = new Process { StartInfo = startInfo };
         try
         {
