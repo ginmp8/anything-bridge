@@ -81,7 +81,7 @@ namespace AnythingBridge
         private const string RepositoryMetadataUsage =
             "Usage: anything repo-view <registered-gh-sha256> <account> <owner> <repository> --confirm";
         private const string GhInspectionUsage = "Usage: anything inspect-gh <registered-gh-sha256> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input";
+        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input | inventory github-metadata-descriptor";
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
         {
@@ -159,6 +159,12 @@ namespace AnythingBridge
                     }
 
                     await output.WriteLineAsync(JsonSerializer.Serialize(integration, JsonOptions));
+                    return 0;
+                }
+
+                if (args is ["inventory", "github-metadata-descriptor"])
+                {
+                    await output.WriteLineAsync(ToolDescriptorInventory.CreateDefault().ToJson());
                     return 0;
                 }
 

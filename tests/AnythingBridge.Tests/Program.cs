@@ -512,6 +512,15 @@ try
 
     await RegistryRecoveryTests.RunAsync(Check, root);
 
+    ToolDescriptorInventoryTests.Run(Check);
+    using (var descriptorOutput = new StringWriter())
+    {
+        Check(await BridgeCommand.RunAsync(["inventory", "github-metadata-descriptor"], descriptorOutput, TextWriter.Null) == 0 &&
+              ToolDescriptorInventory.TryParse(descriptorOutput.ToString(), out var exportedDescriptor) &&
+              exportedDescriptor?.Authority == ToolDescriptorInventory.InventoryOnlyAuthority,
+            "CLI exports the fixed passive descriptor without executing it");
+    }
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }
