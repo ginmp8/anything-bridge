@@ -494,6 +494,9 @@ try
     GhHelpInventorySyntaxTests.Run(Check);
     await HttpClientGrantsTests.RunAsync(root, Check);
 
+    await ScopedHttpAdmissionTests.RunAsync();
+    Check(true, "bounded authenticated HTTP admission and recovery");
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }

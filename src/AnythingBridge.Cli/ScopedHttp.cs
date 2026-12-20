@@ -33,11 +33,15 @@ internal static class ScopedHttp
         builder.Services.AddHttpContextAccessor();
         var accessor = new HttpContextAccessor();
         var requestGrant = new object();
+        // Bound authenticated POST processing separately from the single backend read.
+        const int maxActivePosts = 2;
+        var activePosts = new List<byte[]>(maxActivePosts);
         using var dispatchSlot = new SemaphoreSlim(1, 1);
         var tool = ScopedStdio.CreateTool(async (output, token) =>
         {
             if (accessor.HttpContext?.Items[requestGrant] is not byte[] digest || !await authorize(digest, token))
                 return 1;
+            token.ThrowIfCancellationRequested();
             return await read(output, token);
         }, dispatchSlot);
         builder.Services.AddMcpServer(options =>
@@ -70,7 +74,32 @@ internal static class ScopedHttp
             }
 
             context.Items[requestGrant] = candidate;
-            await next(context);
+            if (!HttpMethods.IsPost(request.Method))
+            {
+                await next(context);
+                return;
+            }
+
+            lock (activePosts)
+            {
+                if (activePosts.Count >= maxActivePosts ||
+                    activePosts.Any(active => CryptographicOperations.FixedTimeEquals(active, candidate)))
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    return;
+                }
+                activePosts.Add(candidate);
+            }
+
+            try
+            {
+                await next(context);
+            }
+            finally
+            {
+                lock (activePosts)
+                    activePosts.Remove(candidate);
+            }
         });
         app.MapMcp("/mcp");
         await app.StartAsync(cancellationToken);
