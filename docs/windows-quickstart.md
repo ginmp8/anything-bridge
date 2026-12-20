@@ -57,6 +57,36 @@ If the client cannot connect, check for a port conflict and confirm it uses
 the numeric address. If only the backend request fails, check the expected login,
 binary fingerprint and access to the pinned repository. This example uses one token. The [operator-managed grants mode](../README.md#separate-local-http-client-grants) accepts independently expiring credentials for the same fixed repository.
 
+### Verify managed client revocation
+
+Keep the original Windows installation test separate from this protocol check.
+Use two trusted local MCP clients with independently generated tokens, each
+stored in that client's supported private credential mechanism. Do not put a
+token on a command line, in a redirected plaintext file, in the shell history,
+or in the client configuration that will be shared as evidence.
+
+1. In managed mode (`ANYTHING_BRIDGE_HTTP_USE_GRANTS=managed`, no single-token
+   variable), provision two distinct IDs through the CLI. Use a private local
+   token source with redirected stdin, an explicit UTC expiry, and `--confirm`.
+   A redirected input stream is not itself proof of credential confidentiality.
+   Stop if the client or operator does not have a private credential channel.
+2. Start the HTTP server with the same fixed repository and process args above.
+   In each client, negotiate MCP, list tools, then verify that
+   `github_repository_metadata({})` returns the pinned repository. A request
+   with a repository override or no bearer token must not reach the backend.
+3. Run `anything http-client revoke <client-a> --confirm`. Do not restart
+   the server. Verify client A receives HTTP 401 on its next request, while
+   client B still calls the same pinned operation successfully. Revoke the
+   remaining test client after the check.
+4. Record the commit, Windows edition and architecture, client name and version,
+   executable drift check, observed status codes, and stop/removal outcome.
+   Redact authorization headers and never attach tokens or credential exports.
+
+This demonstrates operator-managed provisioning and revocation, not an
+interactive pairing protocol. For clean Windows acceptance, repeat on a fresh
+Windows x64 user environment, verify the packaged binary's checksum, and use
+a real supported MCP client. A hosted package `--help` smoke is not that test.
+
 ## Stop and remove
 
 Stop the server, remove the client entry and discard its token; use a new
