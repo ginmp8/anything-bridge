@@ -86,20 +86,52 @@ public static class GhCommandInspector
     internal static GhCommandReview CreateReview(
         GhExecutableIdentity executable,
         string versionOutput,
-        string helpText, IReadOnlyList<GhHelpInventory>? inventory = null) =>
-        new(
+        string helpText, IReadOnlyList<GhHelpInventory>? inventory = null)
+    {
+        var reviewedInventory = (inventory ?? [GhHelpInventory.Parse("", helpText)]).ToArray();
+        var diagnostics = new List<ValidationIssue>
+        {
+            new("manual_review_required", "helpText",
+                "The inventory describes help, not permissions. Unrecognized syntax requires review.")
+        };
+
+        // Compare only captured documents. An advertised child is not a request to inspect it.
+        var capturedByPath = reviewedInventory.ToLookup(entry => entry.Path, StringComparer.Ordinal);
+        for (var i = 0; i < reviewedInventory.Length; i++)
+        {
+            var entry = reviewedInventory[i];
+            if (entry.Path.Length == 0)
+                continue;
+
+            var separator = entry.Path.LastIndexOf(' ');
+            var parentPath = separator < 0 ? "" : entry.Path[..separator];
+            var childName = entry.Path[(separator + 1)..];
+            var parents = capturedByPath[parentPath];
+            var field = $"inventory[{i}].path";
+            var parent = parents.FirstOrDefault();
+            if (parent is null)
+                diagnostics.Add(new("help_parent_not_captured", field, "The parent help was not captured."));
+            else if (parents.Skip(1).Any() || parent.NeedsReview)
+                diagnostics.Add(new("help_parent_ambiguous", field, "The parent help cannot establish an unambiguous child link."));
+            else if (!parent.Commands.Any(command => command.Name == childName))
+                diagnostics.Add(new("help_child_not_listed", field, "The captured parent help does not list this child."));
+            else
+                continue;
+
+            reviewedInventory[i] = entry with { NeedsReview = true };
+        }
+
+        return new(
             2,
             ReviewOnly: true,
             GrantsExecution: false,
             new GhCommandReviewProvenance(executable.ExecutablePath, executable.Sha256, DateTimeOffset.UtcNow),
             versionOutput,
             helpText,
-            [new ValidationIssue(
-                "manual_review_required",
-                "helpText",
-                "The inventory describes help, not permissions. Unrecognized syntax requires review.")],
+            diagnostics,
             Failure: null,
-            inventory ?? [GhHelpInventory.Parse("", helpText)]);
+            reviewedInventory);
+    }
 
     private static ProcessStartInfo CreateBaseStartInfo(GhExecutableIdentity executable)
     {
