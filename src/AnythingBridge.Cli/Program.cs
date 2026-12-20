@@ -71,6 +71,26 @@ if (args.Length > 0 && args[0] == "serve-http")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "serve-dotnet-sdk-inventory")
+{
+    if (args is not ["serve-dotnet-sdk-inventory", var sha256, "--confirm"] ||
+        sha256.Length != 64 || !sha256.All(Uri.IsHexDigit))
+    {
+        Console.Error.WriteLine(BridgeCommand.DotnetSdkUsage);
+        return 2;
+    }
+
+    var hostPath = DotnetSdkHostPin.DefaultWindowsHost();
+    if (hostPath is null || await DotnetSdkHostPin.TryCreateAsync(hostPath, sha256) is not { } pin)
+    {
+        Console.Error.WriteLine("The standard Windows .NET host is unavailable or its SHA-256 does not match.");
+        return 2;
+    }
+
+    await DotnetSdkProbeMcp.RunAsync(pin);
+    return 0;
+}
+
 if (args is ["inventory", "openapi" or "dotnet-sdks"])
 {
     if (!Console.IsInputRedirected)
@@ -98,6 +118,7 @@ namespace AnythingBridge
         private const string GhInspectionUsage = "Usage: anything inspect-gh <registered-gh-sha256> --confirm";
         private const string HttpClientGrantUsage =
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
+        internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input | inventory github-metadata-descriptor";
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
@@ -163,7 +184,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage);
                 return 0;
             }
 
@@ -251,7 +272,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage);
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

@@ -1,0 +1,256 @@
+using System.Diagnostics;
+using System.IO.Pipelines;
+using System.Security.Cryptography;
+using System.Text;
+using AnythingBridge;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
+
+namespace AnythingBridge.Tests;
+
+internal static class DotnetSdkHostProbeTests
+{
+    private sealed class FixtureRunner(Func<ProcessStartInfo, CancellationToken, Task<DotnetSdkProcessCapture>> run)
+        : IDotnetSdkProcessRunner
+    {
+        internal int Calls { get; private set; }
+        internal ProcessStartInfo? LastStartInfo { get; private set; }
+
+        public async Task<DotnetSdkProcessCapture> RunAsync(
+            DotnetSdkHostPin pin,
+            ProcessStartInfo startInfo,
+            CancellationToken cancellationToken)
+        {
+            Calls++;
+            LastStartInfo = startInfo;
+            return await run(startInfo, cancellationToken);
+        }
+    }
+
+    internal static async Task RunAsync(Action<bool, string> check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "anything-bridge-dotnet-probe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var executableName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+            var executable = Path.Combine(root, executableName);
+            await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("fixture dotnet host"));
+            var expectedHash = (await File.ReadAllBytesAsync(executable)).ToSha256();
+            var pin = await DotnetSdkHostPin.TryCreateAsync(executable, expectedHash);
+            check(pin is not null, "absolute dotnet host fixture can be SHA-256 pinned");
+            check(await DotnetSdkHostPin.TryCreateAsync(Path.Combine(root, "other.exe"), expectedHash) is null,
+                "non-dotnet executable metadata is rejected");
+            check(await DotnetSdkHostPin.TryCreateAsync(executable, new string('0', 64)) is null,
+                "a mismatched installed-host pin is rejected");
+            check(await DotnetSdkHostPin.TryCreateAsync("relative/dotnet.exe", expectedHash) is null,
+                "relative executable paths are rejected");
+            if (pin is null)
+                return;
+
+            const string sdkOutput = "10.0.201 [C:\\Program Files\\dotnet\\sdk]\r\n";
+            var fixtureRunner = new FixtureRunner((_, _) => Task.FromResult(new DotnetSdkProcessCapture(0, sdkOutput, string.Empty, null)));
+            var probe = new DotnetSdkHostProbe(fixtureRunner);
+            var result = await probe.RunAsync(pin);
+            check(result.Succeeded && result.Inventory?.Sdks.Single().Version == "10.0.201",
+                "fixed host probe parses the scoped SDK output fixture");
+            check(fixtureRunner.LastStartInfo is { UseShellExecute: false, RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true } startInfo &&
+                startInfo.FileName == executable && startInfo.ArgumentList.SequenceEqual(["--list-sdks"]) &&
+                startInfo.Environment.Keys.All(key => key is "DOTNET_ROOT" or "DOTNET_MULTILEVEL_LOOKUP" or
+                    "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
+                    "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE" or "DOTNET_NOLOGO" or "SystemRoot" or "TEMP" or "TMP" or "TMPDIR") &&
+                !startInfo.Environment.ContainsKey("PATH") && startInfo.WorkingDirectory == Path.GetDirectoryName(executable),
+                "probe uses exact --list-sdks arguments, no shell, and a sanitized environment");
+
+            var timeoutRunner = new FixtureRunner(async (_, token) =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return new(0, sdkOutput, string.Empty, null);
+            });
+            var timedOut = await new DotnetSdkHostProbe(timeoutRunner, TimeSpan.FromMilliseconds(30)).RunAsync(pin);
+            check(timedOut.FailureCode == "timed_out", "probe timeout cancels a stuck child runner");
+
+            using (var cancellation = new CancellationTokenSource())
+            {
+                var cancellationRunner = new FixtureRunner(async (_, token) =>
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    return new(0, sdkOutput, string.Empty, null);
+                });
+                var running = new DotnetSdkHostProbe(cancellationRunner, TimeSpan.FromSeconds(2)).RunAsync(pin, cancellation.Token);
+                cancellation.CancelAfter(TimeSpan.FromMilliseconds(30));
+                var cancelled = await running;
+                check(cancelled.FailureCode == "cancelled", "caller cancellation stops the probe");
+            }
+
+            var invalidMetadataRunner = new FixtureRunner((_, _) => Task.FromResult(new DotnetSdkProcessCapture(0, "arbitrary output", string.Empty, null)));
+            var invalidMetadata = await new DotnetSdkHostProbe(invalidMetadataRunner).RunAsync(pin);
+            check(invalidMetadata.FailureCode == "invalid_inventory", "invalid SDK metadata is rejected");
+
+            var outputLimitRunner = new FixtureRunner((_, _) => Task.FromResult(new DotnetSdkProcessCapture(
+                0, new string('x', DotnetSdkHostProbe.MaximumCapturedCharacters + 1), string.Empty, null)));
+            var outputLimit = await new DotnetSdkHostProbe(outputLimitRunner).RunAsync(pin);
+            check(outputLimit.FailureCode == "output_limit_exceeded", "probe rejects oversized stdout and stderr captures");
+
+            var driftRunner = new FixtureRunner((_, _) => Task.FromResult(new DotnetSdkProcessCapture(0, sdkOutput, string.Empty, null)));
+            var driftProbe = new DotnetSdkHostProbe(driftRunner);
+            await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("changed dotnet host"));
+            var drift = await driftProbe.RunAsync(pin);
+            check(drift.FailureCode == "executable_changed" && driftRunner.Calls == 0,
+                "host drift is rejected before process launch");
+
+            await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("fixture dotnet host"));
+            pin = await DotnetSdkHostPin.TryCreateAsync(executable, expectedHash);
+            if (pin is null)
+            {
+                check(false, "restored dotnet host fixture can be repinned");
+                return;
+            }
+
+            var midRunDriftRunner = new FixtureRunner(async (_, _) =>
+            {
+                await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("changed during probe"));
+                return new(0, sdkOutput, string.Empty, null);
+            });
+            var midRunDrift = await new DotnetSdkHostProbe(midRunDriftRunner).RunAsync(pin);
+            check(midRunDrift.FailureCode == "executable_changed", "host drift during a probe invalidates its result");
+
+            await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("fixture dotnet host"));
+            pin = await DotnetSdkHostPin.TryCreateAsync(executable, expectedHash);
+            check(pin is not null, "restored fixture host can be repinned for MCP entrypoint test");
+            if (pin is null)
+                return;
+
+            using var boundedReader = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(
+                new string('x', DotnetSdkHostProbe.MaximumCapturedCharacters + 1))));
+            using (var unusedProcess = new Process())
+            {
+                try
+                {
+                    await DotnetSdkProcessRunner.ReadBoundedAsync(boundedReader, unusedProcess, default);
+                    check(false, "process capture reader enforces its output bound");
+                }
+                catch (DotnetSdkOutputLimitException)
+                {
+                    check(true, "process capture reader enforces its output bound");
+                }
+            }
+            await VerifyMcpEntryPointAsync(pin, sdkOutput, check);
+            await VerifyInstalledWindowsEntryPointAsync(check);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task VerifyMcpEntryPointAsync(
+        DotnetSdkHostPin pin,
+        string sdkOutput,
+        Action<bool, string> check)
+    {
+        var runner = new FixtureRunner((_, _) => Task.FromResult(new DotnetSdkProcessCapture(0, sdkOutput, string.Empty, null)));
+        var clientToServer = new Pipe();
+        var serverToClient = new Pipe();
+        var serverInput = clientToServer.Reader.AsStream(leaveOpen: true);
+        var serverOutput = serverToClient.Writer.AsStream(leaveOpen: true);
+        var clientInput = serverToClient.Reader.AsStream(leaveOpen: true);
+        var clientOutput = clientToServer.Writer.AsStream(leaveOpen: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var options = new McpServerOptions
+        {
+            ServerInfo = new Implementation { Name = "Dotnet SDK fixture", Version = "0.1" },
+            ToolCollection = new() { DotnetSdkProbeMcp.CreateTool(pin, new DotnetSdkHostProbe(runner)) }
+        };
+        await using var server = McpServer.Create(new StreamServerTransport(serverInput, serverOutput, "dotnet-sdk-fixture"), options);
+        var serverTask = server.RunAsync(deadline.Token);
+        try
+        {
+            await using var client = await McpClient.CreateAsync(
+                new StreamClientTransport(clientOutput, clientInput), cancellationToken: deadline.Token);
+            var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
+            check(tools.Count == 1 && tools[0].Name == DotnetSdkProbeMcp.ToolName,
+                "MCP advertises one fixed dotnet SDK inventory tool");
+
+            var rejected = await client.CallToolAsync(
+                DotnetSdkProbeMcp.ToolName,
+                new Dictionary<string, object?> { ["executable"] = "caller-controlled" },
+                cancellationToken: deadline.Token);
+            check(rejected.IsError == true && runner.Calls == 0,
+                "MCP rejects caller-supplied executable or arguments");
+
+            var accepted = await client.CallToolAsync(DotnetSdkProbeMcp.ToolName, cancellationToken: deadline.Token);
+            check(accepted.IsError != true && accepted.StructuredContent?.GetProperty("inventory").GetProperty("sdks")[0]
+                    .GetProperty("version").GetString() == "10.0.201" && runner.Calls == 1,
+                "MCP invocation runs only the locally pinned fixture operation");
+        }
+        finally
+        {
+            deadline.Cancel();
+            try
+            {
+                await serverTask;
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected test shutdown.
+            }
+            await clientToServer.Reader.CompleteAsync();
+            await clientToServer.Writer.CompleteAsync();
+            await serverToClient.Reader.CompleteAsync();
+            await serverToClient.Writer.CompleteAsync();
+            await serverInput.DisposeAsync();
+            await serverOutput.DisposeAsync();
+            await clientInput.DisposeAsync();
+            await clientOutput.DisposeAsync();
+        }
+    }
+
+    private static async Task VerifyInstalledWindowsEntryPointAsync(Action<bool, string> check)
+    {
+        var installed = DotnetSdkHostPin.DefaultWindowsHost();
+        if (installed is null || !File.Exists(installed))
+        {
+            Console.WriteLine("Real .NET stdio smoke skipped: the standard Windows .NET host is unavailable.");
+            return;
+        }
+
+        var assembly = typeof(BridgeCommand).Assembly.Location;
+        var sha256 = (await File.ReadAllBytesAsync(installed)).ToSha256();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var control = new ProcessStartInfo(installed)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var argument in new[] { assembly, "serve-dotnet-sdk-inventory", new string('0', 64), "--confirm" })
+            control.ArgumentList.Add(argument);
+        using (var wrongPin = Process.Start(control) ?? throw new InvalidOperationException("Could not start fixture."))
+        {
+            var stdout = wrongPin.StandardOutput.ReadToEndAsync(deadline.Token);
+            var stderr = wrongPin.StandardError.ReadToEndAsync(deadline.Token);
+            await wrongPin.WaitForExitAsync(deadline.Token);
+            check(wrongPin.ExitCode == 2 && string.IsNullOrEmpty(await stdout) &&
+                (await stderr).Contains("SHA-256 does not match", StringComparison.Ordinal),
+                "real CLI refuses a wrong host pin before starting MCP");
+        }
+
+        await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
+        {
+            Command = installed,
+            Arguments = [assembly, "serve-dotnet-sdk-inventory", sha256, "--confirm"],
+            InheritEnvironmentVariables = false
+        }), cancellationToken: deadline.Token);
+        var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
+        check(tools.Count == 1 && tools[0].Name == DotnetSdkProbeMcp.ToolName,
+            "real Windows CLI exposes only SDK inventory over stdio");
+        var result = await client.CallToolAsync(DotnetSdkProbeMcp.ToolName, cancellationToken: deadline.Token);
+        check(result.IsError != true && result.StructuredContent?.GetProperty("inventory").GetProperty("sdks")
+                .GetArrayLength() > 0,
+            "real Windows SDK host returns an installed SDK through the production MCP entry point");
+    }
+
+    private static string ToSha256(this byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+}

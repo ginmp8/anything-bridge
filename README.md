@@ -164,8 +164,9 @@ There is no recursive discovery of the full command tree, per-resource grants,
 or interactive HTTP pairing.
 Arbitrary command execution, generated adapters and application-specific
 Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
-Only the fixed repository metadata operation is implemented; other commands
-and write operations are unavailable. This prototype does not yet satisfy the
+The GitHub transports expose only the fixed repository metadata operation.
+The separate local Windows SDK inventory tool is also read-only. Project
+build/test execution and write operations are unavailable. This prototype does not yet satisfy the
 full initial vertical-slice acceptance criteria. Do not use it as a production
 security boundary. See [the threat model](docs/threat-model.md) and
 [roadmap](docs/roadmap.md).
@@ -184,7 +185,26 @@ anything inventory dotnet-sdks < captured-sdk-list.txt
 
 The OpenAPI inventory includes only supported GET metadata and always requires
 review. The SDK inventory accepts a bounded capture of fixed
-`dotnet --list-sdks` output; it never runs the SDK itself.
+`dotnet --list-sdks` output; that inventory command never starts .NET.
+
+### Live .NET SDK inventory over local stdio (Windows)
+
+A separate server can list the installed SDKs on Windows:
+
+```text
+anything serve-dotnet-sdk-inventory <sha256> --confirm
+```
+
+Use the SHA-256 of the trusted machine-wide `dotnet.exe` in the Windows
+Program Files `dotnet` directory. The server does not accept an installation
+path from the client or from the command line. The local operator must verify
+and pin a trusted install before launching this stdio server for a trusted
+client. The single tool, `dotnet_sdk_inventory`, takes no arguments and runs
+only the fixed `--list-sdks` operation, without a shell or inherited
+credentials. It bounds time and output, checks the host fingerprint on each
+invocation, and fails closed if the host changes. It does not expose HTTP,
+build or test projects, install dependencies, or provide an isolation boundary
+against an already compromised administrator-managed .NET installation.
 
 Run `anything inventory github-metadata-descriptor` to inspect a versioned
 description of the fixed GitHub metadata operation. The descriptor documents

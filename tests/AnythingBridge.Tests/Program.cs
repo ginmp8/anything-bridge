@@ -499,6 +499,7 @@ try
     Check(true, "bounded authenticated HTTP admission and recovery");
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
+    await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
     using (var inventoryOutput = new StringWriter())
     {
