@@ -11,6 +11,12 @@ import subprocess
 import tempfile
 import zipfile
 
+from package_evidence import (
+    verify_artifact_binding,
+    verify_artifact_evidence,
+    verify_embedded_evidence,
+)
+
 
 def fail(message: str) -> None:
     raise SystemExit(message)
@@ -41,6 +47,13 @@ with archive.open("rb") as stream:
 if digest.hexdigest() != checksum_match.group(1):
     fail("Windows package checksum verification failed")
 
+try:
+    artifact_evidence = verify_artifact_evidence(
+        artifact_directory / "package-evidence.json", archive, build_sha, "win-x64"
+    )
+except ValueError as error:
+    fail(str(error))
+
 with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temporary:
     extraction_directory = Path(temporary).resolve()
     with zipfile.ZipFile(archive) as package:
@@ -54,6 +67,12 @@ with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temp
             if not target.is_relative_to(extraction_directory):
                 fail(f"Archive member escapes the extraction directory: {member.filename}")
         package.extractall(extraction_directory)
+
+    try:
+        embedded_evidence = verify_embedded_evidence(extraction_directory, build_sha, "win-x64")
+        verify_artifact_binding(artifact_evidence, embedded_evidence)
+    except ValueError as error:
+        fail(str(error))
 
     executable = extraction_directory / "AnythingBridge.Cli.exe"
     runtime_config = extraction_directory / "AnythingBridge.Cli.runtimeconfig.json"
@@ -76,4 +95,4 @@ with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temp
     if not result.stdout.startswith("Usage: anything "):
         fail(f"Packaged CLI returned unexpected --help output: {result.stdout}")
 
-print("Downloaded Windows x64 package passed checksum, extraction, and offline --help smoke checks")
+print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extraction, and offline --help smoke checks")

@@ -54,7 +54,7 @@ identified as a document or source inspection.
 | #22 | .NET CLI | Bounded offline SDK manifest from supplied output | Execute a fixed operation through an authorized adapter and validate MCP acceptance |
 | #24 | Security tests | Scope, pin, token and origin denials | Broader adversarial and resource-bound coverage |
 | #27 | Runtime recovery | Concurrent registry writes and running-server revocation | Crash recovery and sustained concurrency tests |
-| #28 | Distribution | Three-OS source build | Release artifacts, provenance, clean install and uninstall checks |
+| #28 | Distribution | Self-contained packages, archive checksums, unsigned build metadata and a dependency inventory from the published runtime manifest | Signed attestations, dependency auditing, releases, clean install and uninstall checks |
 
 ## Parked capabilities
 

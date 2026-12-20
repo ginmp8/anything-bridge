@@ -7,6 +7,11 @@ import shutil
 import subprocess
 import tempfile
 
+from package_evidence import verify_embedded_evidence, write_artifact_evidence, write_embedded_evidence
+from package_evidence_fixtures import run_offline_mismatch_fixture
+
+run_offline_mismatch_fixture()
+
 project = Path("src/AnythingBridge.Cli")
 rid = subprocess.check_output(
     ["dotnet", "msbuild", project, "-getProperty:NETCoreSdkRuntimeIdentifier"],
@@ -35,6 +40,9 @@ with tempfile.TemporaryDirectory() as temporary:
         "--no-restore", "-c", "Release", "-o", output,
     ], check=True)
 
+    # Generate evidence from the exact published dependency manifest before
+    # archiving, so it is included in the package that is subsequently extracted.
+    write_embedded_evidence(output, commit, rid)
     windows = rid == "win-x64"
     archive = Path(shutil.make_archive(
         str(destination / f"anything-bridge-{rid}-{commit}"),
@@ -42,6 +50,7 @@ with tempfile.TemporaryDirectory() as temporary:
     ))
     fixture = root / "fixture"
     shutil.unpack_archive(archive, fixture)
+    verify_embedded_evidence(fixture, commit, rid)
     runtime = json.loads((fixture / "AnythingBridge.Cli.runtimeconfig.json").read_text())
     if not runtime["runtimeOptions"].get("includedFrameworks"):
         raise SystemExit("Expected a self-contained runtime")
@@ -54,4 +63,5 @@ with tempfile.TemporaryDirectory() as temporary:
         checksum = hashlib.sha256()
         while chunk := stream.read(1024 * 1024):
             checksum.update(chunk)
+    write_artifact_evidence(destination, archive, fixture, commit, rid)
     (destination / "SHA256SUMS").write_text(f"{checksum.hexdigest()}  {archive.name}\n", encoding="ascii")
