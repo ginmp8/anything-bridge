@@ -50,7 +50,7 @@ identified as a document or source inspection.
 | #17 | English documentation | [Architecture](architecture.md), [threat model](threat-model.md), quickstart and [license](../LICENSE) | Contributor and security policies, support, authoring, attribution and release notes |
 | #18 | Gateway | HTTP credentials share a single launch scope | Multi-integration routing and isolation |
 | #20 | Application Skill generation | No generator or generated artifact in this tree | Versioned contract, deterministic generation, diff review, validation and authorized agent interaction |
-| #21 | Local Git MCP | Pinned local HEAD and staged-index boolean in one operator-approved repository | Full status, log, and client-specific scopes |
+| #21 | Local Git MCP | Pinned local HEAD, staged-index boolean, and up to five first-parent commit IDs in one operator-approved repository | Full status, detailed history, and client-specific scopes |
 | #22 | .NET CLI | Bounded offline SDK manifest from supplied output | Execute a fixed operation through an authorized adapter and validate MCP acceptance |
 | #24 | Security tests | Scope, pin, token and origin denials | Broader adversarial and resource-bound coverage |
 | #27 | Runtime recovery | Concurrent registry writes and running-server revocation | Crash recovery and sustained concurrency tests |

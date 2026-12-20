@@ -48,6 +48,7 @@ internal static class GitHeadProbeTests
             RequireWindowsHosts(isWindows, executable, dotnet);
 
         VerifyStagedChangesExitCodes(check);
+        VerifyRecentFirstParentCommitCapture(check);
         if (!isWindows)
         {
             Console.WriteLine("Real Windows Git HEAD probe skipped: standard Git for Windows is required.");
@@ -101,6 +102,44 @@ internal static class GitHeadProbeTests
             if (commit.ExitCode != 0)
                 return;
 
+            var expectedHistoryIds = new List<string>();
+            var firstHistoryHead = await RunFixtureGitAsync(pin, repository,
+                ["-C", repository, "--no-pager", "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"]);
+            check(firstHistoryHead.ExitCode == 0 && IsObjectId(firstHistoryHead.StandardOutput.Trim()),
+                "first synthetic commit records its expected object ID immediately after creation");
+            if (firstHistoryHead.ExitCode != 0 || !IsObjectId(firstHistoryHead.StandardOutput.Trim()))
+                return;
+            expectedHistoryIds.Add(firstHistoryHead.StandardOutput.Trim().ToLowerInvariant());
+
+            for (var commitIndex = 2; commitIndex <= 7; commitIndex++)
+            {
+                await File.WriteAllTextAsync(Path.Combine(repository, trackedFile),
+                    $"Synthetic first-parent commit {commitIndex}.\n");
+                var historyStage = await RunFixtureGitAsync(pin, repository,
+                    ["-C", repository, "add", "--", trackedFile]);
+                check(historyStage.ExitCode == 0, $"synthetic history commit {commitIndex} stages its fixture file");
+                if (historyStage.ExitCode != 0)
+                    return;
+
+                var historyCommit = await RunFixtureGitAsync(pin, repository,
+                    ["-C", repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", $"synthetic-{commitIndex}"]);
+                check(historyCommit.ExitCode == 0, $"synthetic history commit {commitIndex} is created");
+                if (historyCommit.ExitCode != 0)
+                    return;
+
+                var recordedHead = await RunFixtureGitAsync(pin, repository,
+                    ["-C", repository, "--no-pager", "--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"]);
+                check(recordedHead.ExitCode == 0 && IsObjectId(recordedHead.StandardOutput.Trim()),
+                    $"synthetic history commit {commitIndex} records its expected ID immediately after creation");
+                if (recordedHead.ExitCode != 0 || !IsObjectId(recordedHead.StandardOutput.Trim()))
+                    return;
+                expectedHistoryIds.Add(recordedHead.StandardOutput.Trim().ToLowerInvariant());
+            }
+
+            var expectedRecentIds = expectedHistoryIds.AsEnumerable().Reverse()
+                .Take(GitHeadProbe.MaximumRecentFirstParentCommitIds).ToArray();
+
             var otherRepository = Path.Combine(fixtureRoot, "other-repository");
             Directory.CreateDirectory(otherRepository);
             var otherInit = await RunFixtureGitAsync(pin, fixtureRoot,
@@ -129,11 +168,19 @@ internal static class GitHeadProbeTests
             if (expected.ExitCode != 0 || !IsObjectId(expected.StandardOutput.Trim()))
                 return;
             var expectedId = expected.StandardOutput.Trim().ToLowerInvariant();
+            check(expectedHistoryIds[^1] == expectedId,
+                "final synthetic history expectation matches the captured current HEAD");
 
             var realProbe = await new GitHeadProbe().RunAsync(pin, repository);
             Console.WriteLine($"Synthetic Git expected HEAD: {expectedId}; actual probe: {realProbe.CommitObjectId ?? "<none>"}.");
             check(realProbe.Succeeded && realProbe.CommitObjectId == expectedId,
                 "production Git process returns only the fixture HEAD commit object ID");
+
+            var recentProbe = await new GitHeadProbe().RunRecentFirstParentCommitsAsync(pin, repository);
+            var recentProbeIds = recentProbe.CommitObjectIds ?? Array.Empty<string>();
+            check(recentProbe.Succeeded && recentProbeIds.SequenceEqual(expectedRecentIds) &&
+                  recentProbeIds.Count == GitHeadProbe.MaximumRecentFirstParentCommitIds,
+                "production Git process returns the exact five newest first-parent IDs from the synthetic history");
 
             await VerifyMcpAsync(pin, repository, new GitHeadProbe(), null, (toolCount, toolName, result) =>
             {
@@ -168,8 +215,41 @@ internal static class GitHeadProbeTests
                     check(deniedRunner.Calls == 0, "rejected staged-changes arguments launch no Git runner");
                 }, stagedChanges: true);
 
+            var recentOutput = string.Join(Environment.NewLine, expectedRecentIds) + Environment.NewLine;
+            var recentRunner = new FixtureRunner((_, _) => Task.FromResult(
+                new GitHeadProcessCapture(0, recentOutput, string.Empty, null)));
+            await VerifyMcpAsync(pin, repository, new GitHeadProbe(recentRunner), null,
+                (toolCount, toolName, result) =>
+                {
+                    var observedIds = Array.Empty<string>();
+                    if (result.StructuredContent is { } report &&
+                        report.TryGetProperty("commitObjectIds", out var ids) && ids.ValueKind == JsonValueKind.Array)
+                        observedIds = ids.EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray();
+                    check(toolCount == 1 && toolName == GitHeadProbeMcp.RecentFirstParentCommitsToolName &&
+                          result.IsError != true && result.StructuredContent is { } structured &&
+                          structured.GetProperty("version").GetInt32() == 1 &&
+                          observedIds.SequenceEqual(expectedRecentIds) &&
+                          structured.EnumerateObject().Select(property => property.Name)
+                              .SequenceEqual(["version", "commitObjectIds"]),
+                        "recent-history MCP returns only a versioned bounded object-ID list");
+                }, recentFirstParentCommits: true);
+
+            var recentDeniedRunner = new FixtureRunner((_, _) => Task.FromResult(
+                new GitHeadProcessCapture(0, recentOutput, string.Empty, null)));
+            await VerifyMcpAsync(pin, repository, new GitHeadProbe(recentDeniedRunner),
+                new Dictionary<string, object?> { ["repositoryRoot"] = otherRepository },
+                (toolCount, toolName, result) =>
+                {
+                    check(toolCount == 1 && toolName == GitHeadProbeMcp.RecentFirstParentCommitsToolName &&
+                          result.IsError == true && result.StructuredContent is null,
+                        "recent-history MCP rejects caller-selected repository arguments");
+                    check(recentDeniedRunner.Calls == 0,
+                        "rejected recent-history MCP arguments launch no Git runner");
+                }, recentFirstParentCommits: true);
+
             await VerifyInstalledCliEntryPointAsync(
-                pin, repository, otherRepository, trackedFile, expectedId, dotnet, check, requireWindowsHosts);
+                pin, repository, otherRepository, trackedFile, expectedId, expectedRecentIds,
+                dotnet, check, requireWindowsHosts);
 
             const string privatePathMarker = "C:\\private\\outside";
             var malformedRunner = new FixtureRunner((_, _) => Task.FromResult(
@@ -232,6 +312,16 @@ internal static class GitHeadProbeTests
                   startInfo.Environment.OrderBy(entry => entry.Key)
                       .SequenceEqual(stagedStartInfo.Environment.OrderBy(entry => entry.Key)),
                 "staged-changes Git command uses fixed index-only arguments and the same isolated environment");
+
+            var recentStartInfo = GitHeadProbe.CreateStartInfo(
+                pin, canonicalRepository, GitProbeOperation.RecentFirstParentCommits);
+            check(!recentStartInfo.UseShellExecute && recentStartInfo.WorkingDirectory == canonicalRepository &&
+                  recentStartInfo.ArgumentList.SequenceEqual(["-C", canonicalRepository, "--no-pager",
+                      "--no-optional-locks", "rev-list", "--first-parent",
+                      $"--max-count={GitHeadProbe.MaximumRecentFirstParentCommitIds}", "HEAD", "--"]) &&
+                  startInfo.Environment.OrderBy(entry => entry.Key)
+                      .SequenceEqual(recentStartInfo.Environment.OrderBy(entry => entry.Key)),
+                "recent-history Git command fixes first-parent HEAD and the five-commit limit");
 
             var configPath = Path.Combine(repository, ".git", "config");
             var originalConfig = await File.ReadAllTextAsync(configPath);
@@ -305,13 +395,41 @@ internal static class GitHeadProbeTests
             "a Git capture failure takes precedence over the exit status");
     }
 
+    private static void VerifyRecentFirstParentCommitCapture(Action<bool, string> check)
+    {
+        var syntheticIds = Enumerable.Range(0, GitHeadProbe.MaximumRecentFirstParentCommitIds + 1)
+            .Select(index => new string((char)('a' + index), 40))
+            .ToArray();
+        var boundedOutput = string.Join("\n", syntheticIds.Take(GitHeadProbe.MaximumRecentFirstParentCommitIds)) + "\n";
+        var bounded = GitHeadProbe.InterpretRecentFirstParentCommitsCapture(
+            new(0, boundedOutput, string.Empty, null));
+        check(bounded.Succeeded && bounded.CommitObjectIds!.SequenceEqual(syntheticIds.Take(
+                  GitHeadProbe.MaximumRecentFirstParentCommitIds)),
+            "recent first-parent parser returns the exact bounded ID sequence");
+
+        var excessive = GitHeadProbe.InterpretRecentFirstParentCommitsCapture(
+            new(0, string.Join("\n", syntheticIds) + "\n", string.Empty, null));
+        check(!excessive.Succeeded && excessive.FailureCode == "invalid_commit_list",
+            "recent first-parent parser rejects output above its hard-coded bound");
+
+        var empty = GitHeadProbe.InterpretRecentFirstParentCommitsCapture(
+            new(0, string.Empty, string.Empty, null));
+        check(empty.Succeeded && empty.CommitObjectIds is { Count: 0 },
+            "successful empty recent-history output is distinct from a command failure");
+        var failed = GitHeadProbe.InterpretRecentFirstParentCommitsCapture(
+            new(128, string.Empty, string.Empty, null));
+        check(!failed.Succeeded && failed.CommitObjectIds is null && failed.FailureCode == "command_failed",
+            "failed recent-history command remains distinct from an empty result");
+    }
+
     private static async Task VerifyMcpAsync(
         GitExecutablePin pin,
         string repository,
         GitHeadProbe probe,
         Dictionary<string, object?>? arguments,
         Action<int, string?, CallToolResult> verify,
-        bool stagedChanges = false)
+        bool stagedChanges = false,
+        bool recentFirstParentCommits = false)
     {
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
@@ -325,9 +443,11 @@ internal static class GitHeadProbeTests
             ServerInfo = new Implementation { Name = "Git HEAD fixture", Version = "0.1" },
             ToolCollection = new()
             {
-                stagedChanges
-                    ? GitHeadProbeMcp.CreateStagedChangesTool(pin, repository, probe)
-                    : GitHeadProbeMcp.CreateTool(pin, repository, probe)
+                recentFirstParentCommits
+                    ? GitHeadProbeMcp.CreateRecentFirstParentCommitsTool(pin, repository, probe)
+                    : stagedChanges
+                        ? GitHeadProbeMcp.CreateStagedChangesTool(pin, repository, probe)
+                        : GitHeadProbeMcp.CreateTool(pin, repository, probe)
             }
         };
         await using var server = McpServer.Create(new StreamServerTransport(serverInput, serverOutput, "git-head-fixture"), options);
@@ -337,8 +457,11 @@ internal static class GitHeadProbeTests
             await using var client = await McpClient.CreateAsync(
                 new StreamClientTransport(clientOutput, clientInput), cancellationToken: deadline.Token);
             var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
+            var toolName = recentFirstParentCommits
+                ? GitHeadProbeMcp.RecentFirstParentCommitsToolName
+                : stagedChanges ? GitHeadProbeMcp.StagedChangesToolName : GitHeadProbeMcp.ToolName;
             var result = await client.CallToolAsync(
-                stagedChanges ? GitHeadProbeMcp.StagedChangesToolName : GitHeadProbeMcp.ToolName,
+                toolName,
                 arguments,
                 cancellationToken: deadline.Token);
             verify(tools.Count, tools.Count == 1 ? tools[0].Name : null, result);
@@ -363,6 +486,7 @@ internal static class GitHeadProbeTests
         string otherRepository,
         string trackedFile,
         string expectedObjectId,
+        string[] expectedRecentIds,
         string? dotnet,
         Action<bool, string> check,
         bool requireWindowsHosts)
@@ -413,9 +537,10 @@ internal static class GitHeadProbeTests
         }), cancellationToken: deadline.Token);
 
         var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
-        check(tools.Count == 2 && tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal)
-                .SetEquals([GitHeadProbeMcp.ToolName, GitHeadProbeMcp.StagedChangesToolName]),
-            "actual CLI stdio exposes only the pinned Git HEAD and staged-changes tools");
+        check(tools.Count == 3 && tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal)
+                .SetEquals([GitHeadProbeMcp.ToolName, GitHeadProbeMcp.StagedChangesToolName,
+                    GitHeadProbeMcp.RecentFirstParentCommitsToolName]),
+            "actual CLI stdio exposes only the three fixed pinned Git probes");
         var result = await client.CallToolAsync(GitHeadProbeMcp.ToolName, cancellationToken: deadline.Token);
         var actualObjectId = result.StructuredContent is { } actualReport
             ? actualReport.GetProperty("commitObjectId").GetString()
@@ -425,6 +550,28 @@ internal static class GitHeadProbeTests
               structured.GetProperty("version").GetInt32() == 1 &&
               structured.GetProperty("commitObjectId").GetString() == expectedObjectId,
             "actual CLI stdio returns the exact expected synthetic HEAD object ID");
+
+        await VerifyRecentFirstParentCommitsReadAsync();
+        var historyOverrides = new (string Name, object Value)[]
+        {
+            ("repositoryRoot", otherRepository),
+            ("ref", "other"),
+            ("limit", 1)
+        };
+        foreach (var (name, value) in historyOverrides)
+        {
+            var recentDenied = await client.CallToolAsync(
+                GitHeadProbeMcp.RecentFirstParentCommitsToolName,
+                new Dictionary<string, object?> { [name] = value },
+                cancellationToken: deadline.Token);
+            var recentDeniedText = string.Join("\n",
+                recentDenied.Content.OfType<TextContentBlock>().Select(block => block.Text));
+            check(recentDenied.IsError == true && recentDenied.StructuredContent is null &&
+                  recentDeniedText.Contains("takes no arguments", StringComparison.Ordinal) &&
+                  !recentDeniedText.Contains(otherRepository, StringComparison.Ordinal),
+                $"actual recent-history CLI rejects the {name} override without exposing a path");
+        }
+        await VerifyRecentFirstParentCommitsReadAsync();
 
         var denied = await client.CallToolAsync(
             GitHeadProbeMcp.ToolName,
@@ -449,6 +596,7 @@ internal static class GitHeadProbeTests
             return;
 
         await VerifyStagedChangesReadAsync(true);
+        await VerifyRecentFirstParentCommitsReadAsync();
         var stagedDenied = await client.CallToolAsync(
             GitHeadProbeMcp.StagedChangesToolName,
             new Dictionary<string, object?> { ["repositoryRoot"] = otherRepository },
@@ -497,6 +645,35 @@ internal static class GitHeadProbeTests
                   before.Index.AsSpan().SequenceEqual(after.Index) &&
                   before.ResolvedHead == expectedObjectId && after.ResolvedHead == expectedObjectId,
                 "the staged-changes call leaves HEAD, its resolved commit, and the index unchanged");
+        }
+
+        async Task VerifyRecentFirstParentCommitsReadAsync()
+        {
+            var before = await ReadFixtureStateAsync(pin, approvedRepository, deadline.Token);
+            var observed = await client.CallToolAsync(
+                GitHeadProbeMcp.RecentFirstParentCommitsToolName,
+                cancellationToken: deadline.Token);
+            var after = await ReadFixtureStateAsync(pin, approvedRepository, deadline.Token);
+            var observedIds = Array.Empty<string>();
+            var hasReport = false;
+            if (observed.StructuredContent is { } report &&
+                report.TryGetProperty("commitObjectIds", out var ids) && ids.ValueKind == JsonValueKind.Array)
+            {
+                observedIds = ids.EnumerateArray().Select(item => item.GetString() ?? string.Empty).ToArray();
+                hasReport = true;
+            }
+
+            check(observed.IsError != true && observed.StructuredContent is { } structured &&
+                  structured.GetProperty("version").GetInt32() == 1 && hasReport &&
+                  observedIds.Length <= GitHeadProbe.MaximumRecentFirstParentCommitIds &&
+                  observedIds.SequenceEqual(expectedRecentIds) &&
+                  structured.EnumerateObject().Select(property => property.Name)
+                      .SequenceEqual(["version", "commitObjectIds"]),
+                "actual recent-history CLI returns the exact bounded synthetic first-parent IDs only");
+            check(before.Head.AsSpan().SequenceEqual(after.Head) &&
+                  before.Index.AsSpan().SequenceEqual(after.Index) &&
+                  before.ResolvedHead == expectedObjectId && after.ResolvedHead == expectedObjectId,
+                "the recent-history call leaves HEAD, its resolved commit, and the index unchanged");
         }
     }
 

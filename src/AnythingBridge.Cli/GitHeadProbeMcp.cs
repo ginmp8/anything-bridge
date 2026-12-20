@@ -8,6 +8,7 @@ internal static class GitHeadProbeMcp
 {
     internal const string ToolName = "git_head_commit";
     internal const string StagedChangesToolName = "git_has_staged_changes";
+    internal const string RecentFirstParentCommitsToolName = "git_recent_first_parent_commits";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     internal static McpServerTool CreateTool(
@@ -46,6 +47,26 @@ internal static class GitHeadProbeMcp
                 return result.HasStagedChanges is { } staged && result.Succeeded
                     ? Report(new GitStagedChangesReport(1, staged))
                     : Error($"The fixed Git staged-changes probe failed ({result.FailureCode ?? "unknown"}).");
+            });
+    }
+
+    internal static McpServerTool CreateRecentFirstParentCommitsTool(
+        GitExecutablePin pin,
+        string repositoryRoot,
+        GitHeadProbe? probe = null,
+        SemaphoreSlim? dispatchSlot = null)
+    {
+        probe ??= new GitHeadProbe();
+        return CreateReadOnlyTool(
+            RecentFirstParentCommitsToolName,
+            $"Read at most {GitHeadProbe.MaximumRecentFirstParentCommitIds} recent first-parent commit IDs from the repository fixed by the local operator.",
+            dispatchSlot ?? new SemaphoreSlim(1, 1),
+            async cancellationToken =>
+            {
+                var result = await probe.RunRecentFirstParentCommitsAsync(pin, repositoryRoot, cancellationToken);
+                return result.Succeeded
+                    ? Report(new GitRecentFirstParentCommitsReport(1, result.CommitObjectIds!))
+                    : Error($"The fixed Git recent-history probe failed ({result.FailureCode ?? "unknown"}).");
             });
     }
 
@@ -98,7 +119,8 @@ internal static class GitHeadProbeMcp
             ToolCollection = new()
             {
                 CreateTool(pin, repositoryRoot, probe, dispatchSlot),
-                CreateStagedChangesTool(pin, repositoryRoot, probe, dispatchSlot)
+                CreateStagedChangesTool(pin, repositoryRoot, probe, dispatchSlot),
+                CreateRecentFirstParentCommitsTool(pin, repositoryRoot, probe, dispatchSlot)
             }
         };
         await using var server = McpServer.Create(new StdioServerTransport(options), options);
@@ -120,4 +142,5 @@ internal static class GitHeadProbeMcp
 
     private sealed record GitHeadCommitReport(int Version, string CommitObjectId);
     private sealed record GitStagedChangesReport(int Version, bool HasStagedChanges);
+    private sealed record GitRecentFirstParentCommitsReport(int Version, IReadOnlyList<string> CommitObjectIds);
 }

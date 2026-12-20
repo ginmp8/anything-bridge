@@ -378,7 +378,8 @@ internal sealed record GitHeadProcessCapture(int ExitCode, string StandardOutput
 internal enum GitProbeOperation
 {
     HeadCommit,
-    StagedChanges
+    StagedChanges,
+    RecentFirstParentCommits
 }
 
 internal interface IGitHeadProcessRunner
@@ -400,9 +401,17 @@ internal sealed record GitStagedChangesProbeResult(bool? HasStagedChanges, strin
     internal bool Succeeded => HasStagedChanges is not null && FailureCode is null;
 }
 
+internal sealed record GitRecentFirstParentCommitsProbeResult(
+    IReadOnlyList<string>? CommitObjectIds,
+    string? FailureCode)
+{
+    internal bool Succeeded => CommitObjectIds is not null && FailureCode is null;
+}
+
 internal sealed class GitHeadProbe
 {
     internal const int MaximumCapturedCharacters = 512;
+    internal const int MaximumRecentFirstParentCommitIds = 5;
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
     private readonly IGitHeadProcessRunner _runner;
@@ -438,6 +447,13 @@ internal sealed class GitHeadProbe
         InterpretStagedChangesCapture(
             await CaptureAsync(pin, repositoryRoot, GitProbeOperation.StagedChanges, cancellationToken));
 
+    internal async Task<GitRecentFirstParentCommitsProbeResult> RunRecentFirstParentCommitsAsync(
+        GitExecutablePin pin,
+        string? repositoryRoot,
+        CancellationToken cancellationToken = default) =>
+        InterpretRecentFirstParentCommitsCapture(
+            await CaptureAsync(pin, repositoryRoot, GitProbeOperation.RecentFirstParentCommits, cancellationToken));
+
     internal static GitStagedChangesProbeResult InterpretStagedChangesCapture(GitHeadProcessCapture capture)
     {
         if (capture.FailureCode is { } failure)
@@ -452,6 +468,35 @@ internal sealed class GitHeadProbe
             1 => new(true, null),
             _ => new(null, "command_failed")
         };
+    }
+
+    internal static GitRecentFirstParentCommitsProbeResult InterpretRecentFirstParentCommitsCapture(
+        GitHeadProcessCapture capture)
+    {
+        if (capture.FailureCode is { } failure)
+            return new(null, failure);
+        if (capture.ExitCode != 0 || capture.StandardError.Length != 0)
+            return new(null, "command_failed");
+        if (capture.StandardOutput.Length == 0)
+            return new(Array.Empty<string>(), null);
+
+        if (!capture.StandardOutput.EndsWith('\n'))
+            return new(null, "invalid_commit_list");
+
+        var lines = capture.StandardOutput[..^1].Split('\n');
+        if (lines.Length is 0 or > MaximumRecentFirstParentCommitIds)
+            return new(null, "invalid_commit_list");
+
+        var commitObjectIds = new List<string>(lines.Length);
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.EndsWith('\r') ? rawLine[..^1] : rawLine;
+            if (line.Length is not (40 or 64) || !line.All(Uri.IsHexDigit))
+                return new(null, "invalid_commit_id");
+            commitObjectIds.Add(line.ToLowerInvariant());
+        }
+
+        return new(commitObjectIds, null);
     }
 
     private async Task<GitHeadProcessCapture> CaptureAsync(
@@ -521,6 +566,8 @@ internal sealed class GitHeadProbe
             GitProbeOperation.StagedChanges =>
                 ["-c", "core.fsmonitor=", "diff-index", "--cached", "--quiet", "--no-ext-diff",
                     "--no-textconv", "--ignore-submodules=all", "-O/dev/null", "HEAD", "--"],
+            GitProbeOperation.RecentFirstParentCommits =>
+                ["rev-list", "--first-parent", $"--max-count={MaximumRecentFirstParentCommitIds}", "HEAD", "--"],
             _ => throw new ArgumentOutOfRangeException(nameof(operation))
         };
         foreach (var argument in fixedArguments)
