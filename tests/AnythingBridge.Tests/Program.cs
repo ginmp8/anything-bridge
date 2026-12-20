@@ -491,6 +491,9 @@ try
         await grantServer;
     }
 
+    GhHelpInventorySyntaxTests.Run(Check);
+    await HttpClientGrantsTests.RunAsync(root, Check);
+
     Console.WriteLine($"All {checks} checks passed.");
     return 0;
 }

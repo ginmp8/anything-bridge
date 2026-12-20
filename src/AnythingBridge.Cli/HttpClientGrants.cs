@@ -52,6 +52,10 @@ internal sealed class HttpClientGrants(string file, TimeProvider clock)
                 !digests.Add(hashed) || expires.ValueKind != JsonValueKind.String ||
                 !expires.TryGetDateTimeOffset(out var end) || end.Offset != TimeSpan.Zero)
                 return false;
+            // Offsetless timestamps inherit the host time zone, which may happen to be UTC.
+            var timestamp = expires.GetString()!;
+            if (!timestamp.EndsWith('Z') && !timestamp.EndsWith("+00:00", StringComparison.Ordinal))
+                return false;
             var matches = CryptographicOperations.FixedTimeEquals(Convert.FromHexString(hashed), digest);
             allowed |= matches && now < end;
         }

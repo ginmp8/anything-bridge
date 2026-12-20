@@ -33,6 +33,7 @@ public sealed record GhHelpInventory(
     {
         var commands = new Dictionary<string, GhHelpCommand>(StringComparer.Ordinal);
         var flags = new Dictionary<string, GhHelpFlag>(StringComparer.Ordinal);
+        var shortNames = new HashSet<string>(StringComparer.Ordinal);
         var arguments = new List<GhHelpArgument>();
         var section = "";
         var needsReview = false;
@@ -46,6 +47,11 @@ public sealed record GhHelpInventory(
             if (!char.IsWhiteSpace(raw[0]) && line.All(c => c is >= 'A' and <= 'Z' or ' ' or '-'))
             {
                 section = line;
+                if (!CommandSections.Contains(section) &&
+                    section is not ("USAGE" or "FLAGS" or "INHERITED FLAGS" or "GLOBAL FLAGS" or
+                        "ALIAS COMMANDS" or "ALIASES" or "EXAMPLES" or "LEARN MORE" or "SEE ALSO" or
+                        "HELP TOPICS" or "JSON FIELDS" or "EXIT CODES" or "ENVIRONMENT"))
+                    needsReview = true;
                 continue;
             }
 
@@ -67,10 +73,14 @@ public sealed record GhHelpInventory(
                     continue;
                 }
 
+                var markers = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var token in line[prefix.Length..].Split(' ', StringSplitOptions.RemoveEmptyEntries))
                 {
                     if (token is "[flags]" or "<command>" or "<subcommand>")
+                    {
+                        needsReview |= !markers.Add(token);
                         continue;
+                    }
                     var positional = Positional.Match(token);
                     if (!positional.Success)
                     {
@@ -101,11 +111,14 @@ public sealed record GhHelpInventory(
                 }
 
                 var name = match.Groups[2].Value;
+                var shortName = match.Groups[1].Success ? match.Groups[1].Value : null;
+                if (shortName is not null && !shortNames.Add(shortName))
+                    needsReview = true;
                 var valueType = match.Groups[3].Success ? match.Groups[3].Value : "boolean";
                 var known = valueType == "boolean" || KnownTypes.Contains(valueType);
                 needsReview |= !known;
                 needsReview |= !flags.TryAdd(name, new(
-                    name, match.Groups[1].Success ? match.Groups[1].Value : null,
+                    name, shortName,
                     known ? valueType : null, match.Groups[4].Value, section != "FLAGS"));
             }
         }
