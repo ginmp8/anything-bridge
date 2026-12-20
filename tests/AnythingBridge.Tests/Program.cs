@@ -3,6 +3,17 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--registry-write-fixture", var directory, var readyPath, var releasePath,
+        var executablePath, var sha256])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    await File.WriteAllTextAsync(readyPath, "ready", deadline.Token);
+    while (!File.Exists(releasePath))
+        await Task.Delay(20, deadline.Token);
+    await Registry.SaveAsync(directory, new Integration("gh", executablePath, sha256));
+    return 0;
+}
+
 if (args is ["--stdio-fixture"])
 {
     var dispatchCount = 0;
