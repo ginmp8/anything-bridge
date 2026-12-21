@@ -64,7 +64,7 @@ tests for these items. Do not advertise or attempt them through the Skill.
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
 | #16 | Generate a CLI for software without one | Working adapter against an authorized application |
-| #19 | OpenAPI adapter generation | The offline GET metadata inventory runs without network access; scoped CLI generation and MCP calls remain unimplemented |
+| #19 | OpenAPI adapter generation | The offline GET metadata inventory runs without network access and may report an aggregate count of recognized non-GET method keys omitted from inventory; this count does not validate those operations. Scoped CLI generation and MCP dispatch remain unimplemented and out of scope |
 | #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
 | #25 | Existing MCP server import | Permission checks for each proxied tool |
 | #26 | Automatic integration selection | Tested selection and refusal when no safe route exists |

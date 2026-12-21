@@ -9,7 +9,10 @@ public sealed record OpenApiReadOnlyCatalogResult(
     IReadOnlyList<OpenApiReadOnlyOperation> Operations,
     IReadOnlyList<string> Errors,
     string Trust = "inventory-only",
-    bool NeedsReview = true);
+    bool NeedsReview = true)
+{
+    public int OmittedNonGetOperationCount { get; init; }
+}
 
 /// <summary>Offline, bounded inventory of simple OpenAPI GET metadata. It never grants execution authority.</summary>
 public static class OpenApiReadOnlyCatalog
@@ -18,11 +21,14 @@ public static class OpenApiReadOnlyCatalog
     private const int MaximumOperations = 256;
     private static readonly HashSet<string> PathKeys = new(StringComparer.Ordinal)
         { "get", "put", "post", "delete", "options", "head", "patch", "trace", "parameters", "summary", "description" };
+    private static readonly HashSet<string> NonGetMethodKeys = new(StringComparer.Ordinal)
+        { "put", "post", "delete", "options", "head", "patch", "trace" };
 
     public static OpenApiReadOnlyCatalogResult Parse(string? json)
     {
         var operations = new List<OpenApiReadOnlyOperation>();
         var errors = new List<string>();
+        var omittedNonGetOperationCount = 0;
         if (json is null || System.Text.Encoding.UTF8.GetByteCount(json) > MaximumDocumentBytes)
             return Invalid("document is missing or exceeds the size limit");
 
@@ -47,7 +53,11 @@ public static class OpenApiReadOnlyCatalog
                 {
                     if (!PathKeys.Contains(property.Name)) return Invalid("unsupported path-item property");
                     if (property.Name == "parameters" && !ValidateParameters(property.Value)) return Invalid("unsupported path parameters");
-                    if (property.Name != "get") continue;
+                    if (property.Name != "get")
+                    {
+                        if (NonGetMethodKeys.Contains(property.Name)) omittedNonGetOperationCount++;
+                        continue;
+                    }
                     if (property.Value.ValueKind != JsonValueKind.Object || !OnlyProperties(property.Value, "operationId", "summary", "description", "tags", "parameters", "responses", "deprecated"))
                         return Invalid("GET operation has unsupported or malformed metadata");
                     if (property.Value.TryGetProperty("parameters", out var parameters) && !ValidateParameters(parameters))
@@ -62,7 +72,7 @@ public static class OpenApiReadOnlyCatalog
                     if (operations.Count > MaximumOperations) return Invalid("operation count exceeds the limit");
                 }
             }
-            return new(true, operations, errors);
+            return new(true, operations, errors) { OmittedNonGetOperationCount = omittedNonGetOperationCount };
         }
         catch (JsonException)
         {
