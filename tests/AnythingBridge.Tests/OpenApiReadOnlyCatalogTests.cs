@@ -66,6 +66,77 @@ public static class OpenApiReadOnlyCatalogTests
             "unmodeled security metadata rejected");
         Check(!OpenApiReadOnlyCatalog.Parse(new string(' ', OpenApiReadOnlyCatalog.MaximumDocumentBytes + 1)).IsValid,
             "oversized document rejected before parsing");
+
+        const string parameterFixture = """{"openapi":"3.1.0","info":{"title":"fixture","version":"1"},"paths":{"/items/{id}":{"parameters":[{"name":"id","in":"path","schema":{"type":"string","format":"uuid","description":"identifier","enum":["one"]}},{"name":"tenant","in":"query","required":false,"schema":{"type":"string"}}],"get":{"operationId":"getItem","summary":"Read item","parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}},{"name":"page","in":"query","required":false,"schema":{"type":"integer","format":"int32","enum":[1,2]}},{"name":"sort","in":"query","required":false,"schema":{"type":"string"}},{"name":"sort","in":"query","required":true,"schema":{"type":"string"}},{"name":"authorization","in":"header","required":true,"schema":{"type":"string"}},{"name":"unmodeledRequired","in":"query","required":"true","schema":{"type":"boolean"}}],"responses":{"200":{"description":"Item"}}}}}}""";
+        var parameters = OpenApiReadOnlyCatalog.Parse(parameterFixture);
+        Check(parameters.IsValid && parameters.ParameterMetadata is not null,
+            "simple path and query declarations produce catalog-level parameter metadata");
+        Check(parameters.Operations[0] == new OpenApiReadOnlyOperation("/items/{id}", "getItem", "Read item"),
+            "parameter metadata does not change the three-field operation record");
+        var parameterProjection = parameters.ParameterMetadata!["getItem"];
+        Check(parameterProjection.PathItem.Parameters.SequenceEqual([
+                new OpenApiReadOnlyParameter("id", "path", "string", null),
+                new OpenApiReadOnlyParameter("tenant", "query", "string", false)]) &&
+              parameterProjection.Operation.Parameters.SequenceEqual([
+                new OpenApiReadOnlyParameter("id", "path", "string", true),
+                new OpenApiReadOnlyParameter("page", "query", "integer", false)]),
+            "path-item and operation scopes retain explicit scalar fields without inferring path required");
+        Check(parameterProjection.Operation.AmbiguousCount == 2 && parameterProjection.Operation.OmittedCount == 2,
+            "duplicate declarations are reported as ambiguous and headers or unmodeled required values as omitted");
+        Check(parameters.Trust == "inventory-only" && parameters.NeedsReview,
+            "parameter metadata preserves review-only trust and grants no authority");
+
+        using (var parameterOutput = new StringWriter())
+        {
+            var exitCode = BridgeCommand.RunOfflineInventoryAsync("openapi", new StringReader(parameterFixture), parameterOutput, TextWriter.Null)
+                .GetAwaiter().GetResult();
+            Check(exitCode == 0, "offline CLI accepts simple parameter metadata");
+            using var parameterDocument = JsonDocument.Parse(parameterOutput.ToString());
+            var parameterResult = parameterDocument.RootElement;
+            var parameterOperations = parameterResult.GetProperty("operations");
+            var parameterJson = parameterResult.GetProperty("parameterMetadata").GetProperty("getItem");
+            var operationJson = parameterOperations[0];
+            var pathItemJson = parameterJson.GetProperty("pathItem");
+            var operationScopeJson = parameterJson.GetProperty("operation");
+            var projectedParameters = pathItemJson.GetProperty("parameters").EnumerateArray()
+                .Concat(operationScopeJson.GetProperty("parameters").EnumerateArray()).ToArray();
+            Check(operationJson.EnumerateObject().Count() == 3 &&
+                  !operationJson.TryGetProperty("parameters", out _),
+                "parameter projection stays at catalog level and leaves operation JSON at three keys");
+            Check(projectedParameters.Length == 4 && projectedParameters.All(parameter => parameter.EnumerateObject().Count() == 4) &&
+                  projectedParameters.All(parameter => !parameter.TryGetProperty("format", out _) && !parameter.TryGetProperty("enum", out _)) &&
+                  !parameterOutput.ToString().Contains("authorization", StringComparison.Ordinal),
+                "projection exposes only name, location, scalar type and required while omitting headers and schema extras");
+            Check(operationScopeJson.GetProperty("ambiguousCount").GetInt32() == 2 &&
+                  operationScopeJson.GetProperty("omittedCount").GetInt32() == 2 &&
+                  parameterResult.GetProperty("trust").GetString() == "inventory-only" &&
+                  parameterResult.GetProperty("needsReview").GetBoolean(),
+                "CLI reports parameter ambiguity and omission without changing inventory-only review status");
+        }
+
+        const string malformedLatePathParameters = """{"openapi":"3.1.0","paths":{"/items":{"get":{"operationId":"listItems","summary":"List items"},"parameters":[null]}}}""";
+        var malformedParameters = OpenApiReadOnlyCatalog.Parse(malformedLatePathParameters);
+        Check(!malformedParameters.IsValid && malformedParameters.Errors.SequenceEqual(["unsupported path parameters"]) &&
+              malformedParameters.Operations.Count == 0 && malformedParameters.ParameterMetadata is null,
+            "malformed path-item parameters after GET are rejected without exposing a partial inventory");
+
+        const string headerOnlyFixture = """{"openapi":"3.1.0","info":{"title":"fixture","version":"1"},"paths":{"/headers":{"get":{"operationId":"headersOnly","summary":"Read headers fixture","parameters":[{"name":"x-trace","in":"header","required":false,"schema":{"type":"string"}}],"responses":{"200":{"description":"Fixture"}}}}}}""";
+        var headersOnly = OpenApiReadOnlyCatalog.Parse(headerOnlyFixture);
+        Check(headersOnly.IsValid && headersOnly.ParameterMetadata is not null &&
+              headersOnly.ParameterMetadata["headersOnly"].Operation.Parameters.Count == 0 &&
+              headersOnly.ParameterMetadata["headersOnly"].Operation.OmittedCount == 1,
+            "header-only declarations are visible as omitted without projecting header details");
+
+        const string noParameterFixture = """{"openapi":"3.1.0","info":{"title":"fixture","version":"1"},"paths":{"/items":{"get":{"operationId":"listItems","summary":"List items","responses":{"200":{"description":"Items"}}}}}}""";
+        using (var noParameterOutput = new StringWriter())
+        {
+            var exitCode = BridgeCommand.RunOfflineInventoryAsync("openapi", new StringReader(noParameterFixture), noParameterOutput, TextWriter.Null)
+                .GetAwaiter().GetResult();
+            Check(exitCode == 0, "offline CLI accepts a GET operation without parameter metadata");
+            using var noParameterDocument = JsonDocument.Parse(noParameterOutput.ToString());
+            Check(!noParameterDocument.RootElement.TryGetProperty("parameterMetadata", out _),
+                "catalog JSON omits the optional projection when no parameter metadata exists");
+        }
         return count;
     }
 }
