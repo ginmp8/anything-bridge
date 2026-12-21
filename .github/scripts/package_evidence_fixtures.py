@@ -15,6 +15,7 @@ from package_evidence import (
     write_artifact_evidence,
     write_embedded_evidence,
 )
+from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory, write_file_inventory
 
 
 def _read_flat_json_members(zipped: zipfile.ZipFile, expected_names: set[str]) -> dict[str, bytes]:
@@ -164,5 +165,67 @@ def run_offline_mismatch_fixture() -> None:
         raise SystemExit("Offline dependency inventory mismatch was not rejected")
 
 
+def run_offline_file_inventory_fixture() -> None:
+    expected_files = [
+        {"path": "AnythingBridge.Cli.deps.json", "sizeBytes": 13},
+        {"path": "AnythingBridge.Cli.runtimeconfig.json", "sizeBytes": 23},
+        {"path": "runtimes/win-x64/native/fixture.bin", "sizeBytes": 14},
+    ]
+    file_payloads = {
+        "AnythingBridge.Cli.deps.json": b"deps-fixture\n",
+        "AnythingBridge.Cli.runtimeconfig.json": b"runtime-config-fixture\n",
+        "runtimes/win-x64/native/fixture.bin": b"native\x00payload",
+    }
+
+    with tempfile.TemporaryDirectory(prefix="anything-bridge-file-inventory-fixture-") as temporary:
+        root = Path(temporary)
+        package_directory = root / "publish"
+        artifact_directory = root / "artifacts"
+        package_directory.mkdir()
+        artifact_directory.mkdir()
+        for relative_path, payload in file_payloads.items():
+            path = package_directory / Path(relative_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+
+        sidecar_path = artifact_directory / FILE_INVENTORY_NAME
+        written = write_file_inventory(package_directory, sidecar_path)
+        if written != expected_files or json.loads(sidecar_path.read_text(encoding="utf-8")) != expected_files:
+            raise SystemExit("Generated physical file inventory did not match the immutable fixture")
+        verify_file_inventory(sidecar_path, package_directory)
+        print("Offline intact physical file inventory fixture passed")
+
+        mismatch_cases = (
+            ("missing", {"remove": "AnythingBridge.Cli.runtimeconfig.json"}),
+            ("extra", {"add": ("extra.json", b"extra")}),
+            ("different size", {"replace": ("AnythingBridge.Cli.deps.json", b"different-length")}),
+        )
+        for label, mutation in mismatch_cases:
+            extracted_directory = root / f"extracted-{label.replace(' ', '-')}"
+            extracted_directory.mkdir()
+            for relative_path, payload in file_payloads.items():
+                path = extracted_directory / Path(relative_path)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(payload)
+
+            if "remove" in mutation:
+                (extracted_directory / mutation["remove"]).unlink()
+            if "add" in mutation:
+                relative_path, payload = mutation["add"]
+                (extracted_directory / relative_path).write_bytes(payload)
+            if "replace" in mutation:
+                relative_path, payload = mutation["replace"]
+                (extracted_directory / relative_path).write_bytes(payload)
+            try:
+                verify_file_inventory(sidecar_path, extracted_directory)
+            except ValueError as error:
+                if str(error) != "Extracted package file inventory does not match the expected sidecar":
+                    raise SystemExit(f"Physical file inventory {label} case failed unexpectedly: {error}") from error
+            else:
+                raise SystemExit(f"Physical file inventory {label} case was not rejected")
+            print(f"Offline physical file inventory {label} fixture passed")
+
+
 if __name__ == "__main__":
     run_offline_mismatch_fixture()
+    run_offline_file_inventory_fixture()

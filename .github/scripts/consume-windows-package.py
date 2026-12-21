@@ -16,6 +16,7 @@ from package_evidence import (
     verify_artifact_evidence,
     verify_embedded_evidence,
 )
+from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory
 
 
 def fail(message: str) -> None:
@@ -71,6 +72,7 @@ with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temp
     try:
         embedded_evidence = verify_embedded_evidence(extraction_directory, build_sha, "win-x64")
         verify_artifact_binding(artifact_evidence, embedded_evidence)
+        verify_file_inventory(artifact_directory / FILE_INVENTORY_NAME, extraction_directory)
     except ValueError as error:
         fail(str(error))
 
@@ -95,4 +97,4 @@ with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temp
     if not result.stdout.startswith("Usage: anything "):
         fail(f"Packaged CLI returned unexpected --help output: {result.stdout}")
 
-print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extraction, and offline --help smoke checks")
+print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extracted file inventory, and offline --help smoke checks")

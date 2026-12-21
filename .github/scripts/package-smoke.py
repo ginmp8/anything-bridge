@@ -8,9 +8,11 @@ import subprocess
 import tempfile
 
 from package_evidence import verify_embedded_evidence, write_artifact_evidence, write_embedded_evidence
-from package_evidence_fixtures import run_offline_mismatch_fixture
+from package_evidence_fixtures import run_offline_file_inventory_fixture, run_offline_mismatch_fixture
+from package_file_inventory import FILE_INVENTORY_NAME, write_file_inventory
 
 run_offline_mismatch_fixture()
+run_offline_file_inventory_fixture()
 
 project = Path("src/AnythingBridge.Cli")
 rid = subprocess.check_output(
@@ -43,7 +45,11 @@ with tempfile.TemporaryDirectory() as temporary:
     # Generate evidence from the exact published dependency manifest before
     # archiving, so it is included in the package that is subsequently extracted.
     write_embedded_evidence(output, commit, rid)
+    # The sidecar describes every file in the final ZIP staging tree, including
+    # the dependency and build evidence written above. It stays outside the ZIP.
     windows = rid == "win-x64"
+    if windows:
+        write_file_inventory(output, destination / FILE_INVENTORY_NAME)
     archive = Path(shutil.make_archive(
         str(destination / f"anything-bridge-{rid}-{commit}"),
         "zip" if windows else "gztar", output,
