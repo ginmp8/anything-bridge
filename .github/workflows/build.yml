@@ -26,6 +26,9 @@ jobs:
       - name: Require real Git HEAD MCP evidence on Windows
         if: runner.os == 'Windows'
         run: dotnet run --project tests/AnythingBridge.Tests --no-restore --no-build --configuration Release -- --git-head-e2e
+      - name: Require real .NET SDK inventory MCP evidence on Windows
+        if: runner.os == 'Windows'
+        run: dotnet run --project tests/AnythingBridge.Tests --no-restore --no-build --configuration Release -- --dotnet-sdk-e2e
       - name: Package and smoke-test the native self-contained CLI
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/package-smoke.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

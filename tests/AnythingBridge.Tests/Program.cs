@@ -42,6 +42,21 @@ if (args is ["--git-head-e2e"])
     return 0;
 }
 
+if (args is ["--dotnet-sdk-e2e"])
+{
+    var focusedChecks = 0;
+    void FocusedCheck(bool condition, string description)
+    {
+        focusedChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+
+    await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(FocusedCheck, requireWindowsHosts: true);
+    Console.WriteLine($".NET SDK inventory focused checks completed: {focusedChecks}.");
+    return 0;
+}
+
 
 var root = Path.Combine(Path.GetTempPath(), "anything-bridge-tests-" + Guid.NewGuid().ToString("N"));
 var checks = 0;

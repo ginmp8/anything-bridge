@@ -28,7 +28,7 @@ internal static class DotnetSdkHostProbeTests
         }
     }
 
-    internal static async Task RunAsync(Action<bool, string> check)
+    internal static async Task RunAsync(Action<bool, string> check, bool requireWindowsHosts = false)
     {
         var temp = ResolveFixtureDirectory(Path.GetTempPath(), out var aliases);
         if (aliases.Count > 0)
@@ -141,7 +141,7 @@ internal static class DotnetSdkHostProbeTests
                 }
             }
             await VerifyMcpEntryPointAsync(pin, sdkOutput, check);
-            await VerifyInstalledWindowsEntryPointAsync(check);
+            await VerifyInstalledWindowsEntryPointAsync(check, requireWindowsHosts);
         }
         finally
         {
@@ -275,12 +275,17 @@ internal static class DotnetSdkHostProbeTests
         }
     }
 
-    private static async Task VerifyInstalledWindowsEntryPointAsync(Action<bool, string> check)
+    private static async Task VerifyInstalledWindowsEntryPointAsync(
+        Action<bool, string> check,
+        bool requireWindowsHosts)
     {
         var installed = DotnetSdkHostPin.DefaultWindowsHost();
         if (installed is null || !File.Exists(installed))
         {
-            Console.WriteLine("Real .NET stdio smoke skipped: the standard Windows .NET host is unavailable.");
+            if (requireWindowsHosts)
+                check(false, "required real .NET stdio smoke needs the standard Windows .NET host");
+            else
+                Console.WriteLine("Real .NET stdio smoke skipped: the standard Windows .NET host is unavailable.");
             return;
         }
 
