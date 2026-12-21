@@ -33,6 +33,59 @@ internal static class GhHelpInventorySyntaxTests
             "unknown command sections require review and contribute no commands");
 
         VerifyNestedReview(check);
+        VerifyCapturedGitHubCliHelp(check);
+    }
+
+    private static void VerifyCapturedGitHubCliHelp(Action<bool, string> check)
+    {
+        var rootHelp = LoadFixture("gh-root-help.txt");
+        var repoHelp = LoadFixture("gh-repo-help.txt");
+        var viewHelp = LoadFixture("gh-repo-view-help.txt");
+        var root = GhHelpInventory.Parse("", rootHelp);
+        var repo = GhHelpInventory.Parse("repo", repoHelp);
+        var view = GhHelpInventory.Parse("repo view", viewHelp);
+
+        check(!root.NeedsReview && root.Commands.Any(command => command.Name == "repo") &&
+              repo.Commands.Any(command => command.Name == "view") && repo.NeedsReview,
+            "GitHub CLI 2.103.3 captures the source-backed repo and view commands while preserving repo ARGUMENTS uncertainty");
+
+        check(view.Usage == "gh repo view [<repository>] [flags]" &&
+              view.Arguments.SequenceEqual([new GhHelpArgument("repository", false)]) &&
+              !view.NeedsReview &&
+              view.Flags.Any(flag => flag.Name == "--branch" && flag.ShortName == "-b" && flag.ValueType == "string") &&
+              view.Flags.Any(flag => flag.Name == "--jq" && flag.ShortName == "-q" && flag.ValueType == "expression") &&
+              view.Flags.Any(flag => flag.Name == "--json" && flag.ValueType == "fields") &&
+              view.Flags.Any(flag => flag.Name == "--template" && flag.ShortName == "-t" && flag.ValueType == "string") &&
+              view.Flags.Any(flag => flag.Name == "--web" && flag.ShortName == "-w" && flag.ValueType == "boolean") &&
+              view.Flags.Any(flag => flag.Name == "--help" && flag.Inherited),
+            "GitHub CLI 2.103.3 view help retains its optional repository argument and explicit value flags");
+
+        var executable = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "inert-help-fixture",
+            OperatingSystem.IsWindows() ? "gh.exe" : "gh"));
+        var identity = GhExecutableIdentity.TryCreate(
+            new Integration("gh", executable, new string('0', 64))).Value!;
+        const string capturedVersion = "gh version 2.103.3 (2026-10-26)";
+        var review = GhCommandInspector.CreateReview(identity, capturedVersion, rootHelp, [root, repo, view]);
+        var inventory = review.Inventory!;
+
+        check(review.VersionOutput == capturedVersion &&
+              inventory.Select(entry => entry.Path).SequenceEqual(["", "repo", "repo view"]) &&
+              inventory[0].Commands.Any(command => command.Name == "repo") &&
+              inventory[1].Commands.Any(command => command.Name == "view") &&
+              inventory[1].NeedsReview && inventory[2].NeedsReview &&
+              review.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous" &&
+                  issue.Field == "inventory[2].path") &&
+              review.ReviewOnly && !review.GrantsExecution,
+            "versioned captured help keeps the nested path review-only and preserves the uncertain parent link");
+    }
+
+    private static string LoadFixture(string fileName)
+    {
+        var resourceName = $"AnythingBridge.Tests.GhHelp.2.103.3.{fileName}";
+        using var stream = typeof(GhHelpInventorySyntaxTests).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Missing embedded GitHub CLI help fixture: {resourceName}");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
 
     private static void VerifyNestedReview(Action<bool, string> check)
