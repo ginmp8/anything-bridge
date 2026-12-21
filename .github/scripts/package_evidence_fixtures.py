@@ -6,12 +6,39 @@ import tempfile
 import zipfile
 
 from package_evidence import (
+    BUILD_METADATA_NAME,
+    DEPENDENCY_INVENTORY_NAME,
+    DEPENDENCY_MANIFEST_NAME,
     verify_artifact_binding,
     verify_artifact_evidence,
     verify_embedded_evidence,
     write_artifact_evidence,
     write_embedded_evidence,
 )
+
+
+def _read_flat_json_members(zipped: zipfile.ZipFile, expected_names: set[str]) -> dict[str, bytes]:
+    names = zipped.namelist()
+    if (
+        len(names) != len(expected_names)
+        or set(names) != expected_names
+        or any("/" in name or "\\" in name for name in names)
+    ):
+        raise SystemExit("Fixture ZIP did not contain the expected flat JSON members")
+    if zipped.testzip() is not None:
+        raise SystemExit("Fixture ZIP contained a corrupt JSON member")
+
+    members = {}
+    for name in sorted(expected_names):
+        payload = zipped.read(name)
+        try:
+            value = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise SystemExit(f"Fixture ZIP member {name} was not readable UTF-8 JSON") from error
+        if not isinstance(value, dict):
+            raise SystemExit(f"Fixture ZIP member {name} was not a JSON object")
+        members[name] = payload
+    return members
 
 
 def run_offline_mismatch_fixture() -> None:
@@ -48,6 +75,64 @@ def run_offline_mismatch_fixture() -> None:
         )
         verified = verify_artifact_evidence(evidence_path, archive, commit, runtime_identifier)
         verify_artifact_binding(verified, embedded)
+
+        expected_members = {
+            BUILD_METADATA_NAME,
+            DEPENDENCY_INVENTORY_NAME,
+            DEPENDENCY_MANIFEST_NAME,
+        }
+        positive_extracted_directory = package_directory / "positive-extracted"
+        with zipfile.ZipFile(archive, "r") as zipped:
+            positive_members = _read_flat_json_members(zipped, expected_members)
+        positive_extracted_directory.mkdir()
+        for name, payload in positive_members.items():
+            (positive_extracted_directory / name).write_bytes(payload)
+        embedded_from_zip = verify_embedded_evidence(
+            positive_extracted_directory, commit, runtime_identifier
+        )
+        verify_artifact_binding(verified, embedded_from_zip)
+        print("Offline intact ZIP embedded evidence and binding fixture passed")
+
+        mismatched_archive = package_directory / "dependency-inventory-mismatch.zip"
+        mismatched_extracted_directory = package_directory / "mismatched-extracted"
+        mismatched_inventory = json.loads(positive_members[DEPENDENCY_INVENTORY_NAME])
+        packages = mismatched_inventory.get("packages")
+        if not isinstance(packages, list) or len(packages) != 1:
+            raise SystemExit("Mismatch fixture did not have exactly one dependency package")
+        if packages[0].get("version") != "1.2.3":
+            raise SystemExit("Mismatch fixture did not start with the expected dependency version")
+        packages[0]["version"] = "9.9.9"
+        mismatched_inventory_bytes = (
+            json.dumps(mismatched_inventory, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        ).encode("utf-8")
+        with zipfile.ZipFile(archive, "r") as source, zipfile.ZipFile(mismatched_archive, "w") as target:
+            for name in sorted(expected_members):
+                payload = (
+                    mismatched_inventory_bytes
+                    if name == DEPENDENCY_INVENTORY_NAME
+                    else source.read(name)
+                )
+                target.writestr(name, payload)
+
+        with zipfile.ZipFile(mismatched_archive, "r") as zipped:
+            mismatched_members = _read_flat_json_members(zipped, expected_members)
+        mismatched_extracted_directory.mkdir()
+        for name, payload in mismatched_members.items():
+            (mismatched_extracted_directory / name).write_bytes(payload)
+        extracted_packages = json.loads(
+            (mismatched_extracted_directory / DEPENDENCY_INVENTORY_NAME).read_text(encoding="utf-8")
+        )["packages"]
+        if extracted_packages[0]["version"] != "9.9.9":
+            raise SystemExit("Mismatch fixture did not extract the changed dependency version")
+        try:
+            verify_embedded_evidence(mismatched_extracted_directory, commit, runtime_identifier)
+        except ValueError as error:
+            if str(error) != "Embedded dependency inventory does not match the extracted dependency manifest":
+                raise SystemExit(f"ZIP inventory mismatch failed for an unexpected reason: {error}") from error
+            print("Offline ZIP inventory-vs-manifest mismatch fixture passed")
+        else:
+            raise SystemExit("ZIP dependency inventory mismatch was not rejected")
+
         try:
             verify_artifact_evidence(evidence_path, archive, "b" * 40, runtime_identifier)
         except ValueError as error:
