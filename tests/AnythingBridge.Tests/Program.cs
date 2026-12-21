@@ -27,6 +27,14 @@ if (args is ["--stdio-fixture"])
     return 0;
 }
 
+if (args is ["--registry-stage-fixture", var stagingDirectory])
+{
+    // The fixture helper returns only after its pending stage and lock are closed.
+    var pendingName = await RegistryRecoveryTests.StageOrphanedGenerationAsync(stagingDirectory);
+    Console.WriteLine(pendingName);
+    return 0;
+}
+
 if (args is ["--git-head-e2e"])
 {
     var focusedChecks = 0;

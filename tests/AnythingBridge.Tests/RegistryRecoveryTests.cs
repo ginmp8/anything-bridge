@@ -71,6 +71,7 @@ internal static class RegistryRecoveryTests
             "durable backup restores inventory after live catalog corruption");
 
         await VerifyTwoProcessGenerationsAsync(check, root, executableName);
+        await VerifyOrphanedStagingRecoveryAsync(check, root, executableName);
     }
 
     private static async Task VerifyTwoProcessGenerationsAsync(
@@ -137,6 +138,142 @@ internal static class RegistryRecoveryTests
               restoredCatalog.RootElement.GetProperty("source").GetString() == "restore" &&
               restoredCatalog.RootElement.GetProperty("trust").GetString() == "inventory-only",
             "restore selects the immediately previous process generation without granting trust");
+    }
+
+    private static async Task VerifyOrphanedStagingRecoveryAsync(
+        Action<bool, string> check,
+        string root,
+        string executableName)
+    {
+        var directory = Path.Combine(root, "orphaned-staging-registry");
+        var generationA = new Integration("gh", Path.Combine(directory, "generation-a", executableName), new string('a', 64));
+        var generationB = new Integration("gh", Path.Combine(directory, "generation-b", executableName), new string('b', 64));
+        var generationC = new Integration("gh", Path.Combine(directory, "pending-c", executableName), new string('f', 64));
+        var generationD = new Integration("gh", Path.Combine(directory, "fresh-writer", executableName), new string('d', 64));
+
+        await Registry.SaveAsync(directory, generationA);
+        await Registry.SaveAsync(directory, generationB);
+        var initialLive = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        var initialBackup = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+        var initialBackupIntegration = initialBackup.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        check(initialLive == generationB && initialBackupIntegration == generationA,
+            "orphaned-stage fixture seeds promoted generation B with promoted backup A");
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var process = StartStagingWriter(directory);
+        string? stagedFileName;
+        string error;
+        try
+        {
+            var errorTask = process.StandardError.ReadToEndAsync(deadline.Token);
+            stagedFileName = await process.StandardOutput.ReadLineAsync(deadline.Token);
+            await process.WaitForExitAsync(deadline.Token);
+            error = await errorTask;
+        }
+        catch
+        {
+            TryStop(process);
+            throw;
+        }
+
+        var childCompleted = process.ExitCode == 0 && string.IsNullOrWhiteSpace(error) &&
+                             !string.IsNullOrWhiteSpace(stagedFileName);
+        check(childCompleted,
+            "child staging fixture closes pending generation C under the registry lock and signals completion");
+        if (!childCompleted)
+            return;
+
+        var pendingName = stagedFileName!.Trim();
+        var pendingPath = Path.Combine(directory, pendingName);
+        var safePendingName = Path.GetFileName(pendingName) == pendingName &&
+                              pendingName.StartsWith(".registry-", StringComparison.Ordinal) &&
+                              pendingName.EndsWith(".tmp", StringComparison.Ordinal);
+        check(safePendingName && File.Exists(pendingPath),
+            "child leaves one closed orphaned registry stage file");
+        if (!safePendingName || !File.Exists(pendingPath))
+            return;
+
+        using (var pending = JsonDocument.Parse(await File.ReadAllTextAsync(pendingPath, deadline.Token)))
+        {
+            var pendingCatalog = pending.RootElement;
+            var pendingIntegrations = pendingCatalog.GetProperty("integrations").EnumerateArray()
+                .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+                .SingleOrDefault();
+            check(pendingCatalog.GetProperty("version").GetInt32() == 2 &&
+                  pendingCatalog.GetProperty("trust").GetString() == "inventory-only" &&
+                  pendingCatalog.GetProperty("source").GetString() == "local-discovery" &&
+                  pendingIntegrations == generationC,
+                "orphaned pending stage contains C while preserving inventory-only metadata");
+        }
+
+        var liveAfterStage = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        var backupAfterStage = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+        var backupAfterStageIntegration = backupAfterStage.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        check(liveAfterStage == generationB && backupAfterStageIntegration == generationA &&
+              liveAfterStage != generationC && backupAfterStageIntegration != generationC,
+            "restart read ignores orphaned C and distinguishes promoted live B from backup A");
+
+        await Registry.SaveAsync(directory, generationD).WaitAsync(deadline.Token);
+        var liveAfterFreshWrite = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        var backupAfterFreshWrite = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+        var backupAfterFreshWriteIntegration = backupAfterFreshWrite.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        check(liveAfterFreshWrite == generationD && backupAfterFreshWriteIntegration == generationB,
+            "fresh writer proceeds after the staging child exits and promotes D over B");
+
+        await Registry.RestoreAsync(directory);
+        var restored = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        check(restored == generationB && restored != generationC && File.Exists(pendingPath),
+            "rollback selects promoted B rather than orphaned C and leaves staging evidence intact");
+    }
+
+    internal static async Task<string> StageOrphanedGenerationAsync(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        await using var fileLock = new FileStream(
+            Path.Combine(directory, ".registry.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var executableName = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
+        var pending = new Integration("gh", Path.Combine(directory, "pending-c", executableName), new string('f', 64));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new
+            {
+                version = 2,
+                trust = "inventory-only",
+                source = "local-discovery",
+                integrations = new[] { pending }
+            },
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var pendingPath = Path.Combine(directory, $".registry-{Guid.NewGuid():N}.tmp");
+        await using (var stream = new FileStream(pendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            await stream.WriteAsync(bytes);
+            stream.Flush(flushToDisk: true);
+        }
+
+        return Path.GetFileName(pendingPath);
+    }
+
+    private static Process StartStagingWriter(string directory)
+    {
+        var processPath = Environment.ProcessPath ?? throw new InvalidOperationException("Test host path is unavailable.");
+        var start = new ProcessStartInfo(processPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        if (string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        start.ArgumentList.Add("--registry-stage-fixture");
+        start.ArgumentList.Add(directory);
+
+        return Process.Start(start) ?? throw new InvalidOperationException("Could not start registry staging fixture process.");
     }
 
     private static Process StartWriter(string directory, string readyPath, string releasePath, Integration integration)
