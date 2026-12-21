@@ -14,6 +14,18 @@ if (args is ["--registry-write-fixture", var directory, var readyPath, var relea
     return 0;
 }
 
+if (args is ["--registry-save-stage-fixture", var stageDirectory, var stageReadyPath, var stageReleasePath,
+        var stageExecutablePath, var stageSha256])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    await Registry.SaveAsync(
+        stageDirectory,
+        new Integration("gh", stageExecutablePath, stageSha256),
+        pendingPath => RegistryRecoveryTests.PauseAfterStageAsync(
+            pendingPath, stageReadyPath, stageReleasePath, deadline.Token));
+    return 0;
+}
+
 if (args is ["--stdio-fixture"])
 {
     var dispatchCount = 0;

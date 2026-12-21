@@ -28,11 +28,17 @@ public static class Registry
         return JsonSerializer.Serialize(MakeCatalog(current.Integrations, source), Options);
     }
 
-    public static Task SaveAsync(string directory, Integration integration)
+    public static Task SaveAsync(string directory, Integration integration) =>
+        SaveAsync(directory, integration, afterStageClosed: null);
+
+    internal static Task SaveAsync(
+        string directory,
+        Integration integration,
+        Func<string, Task>? afterStageClosed)
     {
         if (!GhExecutableIdentity.TryCreate(integration).IsValid)
             throw new ArgumentException("Invalid integration.", nameof(integration));
-        return ReplaceAsync(directory, MakeCatalog([integration], "local-discovery"));
+        return ReplaceAsync(directory, MakeCatalog([integration], "local-discovery"), afterStageClosed);
     }
 
     public static Task UnregisterAsync(string directory) =>
@@ -89,15 +95,22 @@ public static class Registry
         return catalog;
     }
 
-    private static async Task ReplaceAsync(string directory, Catalog replacement)
+    private static async Task ReplaceAsync(
+        string directory,
+        Catalog replacement,
+        Func<string, Task>? afterStageClosed = null)
     {
         Directory.CreateDirectory(directory);
         await using var fileLock = await AcquireLockAsync(Path.Combine(directory, ".registry.lock"));
         await ReadCurrentAsync(directory); // Fail closed instead of overwriting corrupt state.
-        await WriteAsync(directory, replacement, preserveCurrent: true);
+        await WriteAsync(directory, replacement, preserveCurrent: true, afterStageClosed: afterStageClosed);
     }
 
-    private static async Task WriteAsync(string directory, Catalog catalog, bool preserveCurrent)
+    private static async Task WriteAsync(
+        string directory,
+        Catalog catalog,
+        bool preserveCurrent,
+        Func<string, Task>? afterStageClosed = null)
     {
         var temporary = Path.Combine(directory, $".registry-{Guid.NewGuid():N}.tmp");
         var live = Live(directory);
@@ -111,6 +124,9 @@ public static class Registry
                 await stream.WriteAsync(bytes);
                 stream.Flush(flushToDisk: true);
             }
+
+            if (afterStageClosed is not null)
+                await afterStageClosed(temporary);
 
             if (preserveCurrent && File.Exists(live))
                 File.Replace(temporary, live, Backup(directory));

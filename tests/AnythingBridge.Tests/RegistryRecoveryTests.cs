@@ -70,8 +70,214 @@ internal static class RegistryRecoveryTests
         check((await Registry.LoadAsync(recoverable)).SequenceEqual([previous]),
             "durable backup restores inventory after live catalog corruption");
 
+        await VerifySaveAsyncStagePromotionAsync(check, root, executableName);
+        await VerifyInterruptedSaveAsyncStageAsync(check, root, executableName);
         await VerifyTwoProcessGenerationsAsync(check, root, executableName);
         await VerifyOrphanedStagingRecoveryAsync(check, root, executableName);
+    }
+
+    private static async Task VerifySaveAsyncStagePromotionAsync(
+        Action<bool, string> check,
+        string root,
+        string executableName)
+    {
+        var directory = Path.Combine(root, "save-stage-promotion-registry");
+        var generationA = new Integration("gh", Path.Combine(directory, "generation-a", executableName), new string('a', 64));
+        var generationB = new Integration("gh", Path.Combine(directory, "generation-b", executableName), new string('b', 64));
+        var generationC = new Integration("gh", Path.Combine(directory, "generation-c", executableName), new string('c', 64));
+        await Registry.SaveAsync(directory, generationA);
+        await Registry.SaveAsync(directory, generationB);
+
+        var rendezvous = Path.Combine(root, "save-stage-promotion-rendezvous");
+        Directory.CreateDirectory(rendezvous);
+        var readyPath = Path.Combine(rendezvous, "ready");
+        var releasePath = Path.Combine(rendezvous, "release");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var process = StartSaveStageWriter(directory, readyPath, releasePath, generationC);
+        var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+        var error = process.StandardError.ReadToEndAsync(deadline.Token);
+        string pendingPath;
+        try
+        {
+            await WaitForSignalAsync(readyPath, deadline.Token);
+            pendingPath = (await File.ReadAllTextAsync(readyPath, deadline.Token)).Trim();
+            var pendingIsC = await VerifyPendingCatalogAsync(check, directory, pendingPath, generationC, deadline.Token);
+            var live = (await Registry.LoadAsync(directory)).SingleOrDefault();
+            var backup = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+            var backupIntegration = backup.GetProperty("integrations").EnumerateArray()
+                .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+                .SingleOrDefault();
+            check(pendingIsC && live == generationB && backupIntegration == generationA,
+                "actual SaveAsync pauses after closed C stage while promoted B and backup A remain visible");
+
+            await WriteSignalAsync(releasePath, "release", deadline.Token);
+            await process.WaitForExitAsync(deadline.Token);
+            await Task.WhenAll(output, error);
+        }
+        catch
+        {
+            TryStop(process);
+            throw;
+        }
+
+        check(process.ExitCode == 0 && string.IsNullOrWhiteSpace(await error),
+            "released child SaveAsync completes without fixture errors");
+        var liveAfterRelease = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        var backupAfterRelease = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+        var backupAfterReleaseIntegration = backupAfterRelease.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        check(liveAfterRelease == generationC && backupAfterReleaseIntegration == generationB,
+            "released actual SaveAsync promotes C and preserves B as its backup");
+    }
+
+    private static async Task VerifyInterruptedSaveAsyncStageAsync(
+        Action<bool, string> check,
+        string root,
+        string executableName)
+    {
+        var directory = Path.Combine(root, "interrupted-save-stage-registry");
+        var generationA = new Integration("gh", Path.Combine(directory, "generation-a", executableName), new string('a', 64));
+        var generationB = new Integration("gh", Path.Combine(directory, "generation-b", executableName), new string('b', 64));
+        var generationC = new Integration("gh", Path.Combine(directory, "generation-c", executableName), new string('c', 64));
+        var generationD = new Integration("gh", Path.Combine(directory, "generation-d", executableName), new string('d', 64));
+        await Registry.SaveAsync(directory, generationA);
+        await Registry.SaveAsync(directory, generationB);
+
+        var rendezvous = Path.Combine(root, "interrupted-save-stage-rendezvous");
+        Directory.CreateDirectory(rendezvous);
+        var readyPath = Path.Combine(rendezvous, "ready");
+        var releasePath = Path.Combine(rendezvous, "release");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var process = StartSaveStageWriter(directory, readyPath, releasePath, generationC);
+        var output = process.StandardOutput.ReadToEndAsync(deadline.Token);
+        var error = process.StandardError.ReadToEndAsync(deadline.Token);
+        string pendingPath;
+        try
+        {
+            await WaitForSignalAsync(readyPath, deadline.Token);
+            pendingPath = (await File.ReadAllTextAsync(readyPath, deadline.Token)).Trim();
+            var pendingIsC = await VerifyPendingCatalogAsync(check, directory, pendingPath, generationC, deadline.Token);
+            var live = (await Registry.LoadAsync(directory)).SingleOrDefault();
+            var backup = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+            var backupIntegration = backup.GetProperty("integrations").EnumerateArray()
+                .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+                .SingleOrDefault();
+            check(pendingIsC && live == generationB && backupIntegration == generationA,
+                "paused actual SaveAsync has staged C while promoted B and backup A remain readable");
+
+            TryStop(process);
+            await process.WaitForExitAsync(deadline.Token);
+            await Task.WhenAll(output, error);
+        }
+        catch
+        {
+            TryStop(process);
+            await process.WaitForExitAsync(deadline.Token);
+            throw;
+        }
+
+        check(process.ExitCode != 0, "the paused test-owned child SaveAsync is terminated before promotion");
+        var pendingAfterExit = await VerifyPendingCatalogAsync(check, directory, pendingPath, generationC, deadline.Token);
+        var liveAfterExit = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        var backupAfterExit = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+        var backupAfterExitIntegration = backupAfterExit.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        check(pendingAfterExit && liveAfterExit == generationB && backupAfterExitIntegration == generationA,
+            "interrupted C remains unpromoted while live B and backup A survive child exit");
+
+        await Registry.SaveAsync(directory, generationD).WaitAsync(deadline.Token);
+        var liveAfterFreshWrite = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        var backupAfterFreshWrite = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
+        var backupAfterFreshWriteIntegration = backupAfterFreshWrite.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        check(liveAfterFreshWrite == generationD && backupAfterFreshWriteIntegration == generationB,
+            "fresh SaveAsync proceeds after interrupted child and promotes D over B");
+
+        await Registry.RestoreAsync(directory);
+        var restored = (await Registry.LoadAsync(directory)).SingleOrDefault();
+        check(restored == generationB && restored != generationC && File.Exists(pendingPath),
+            "rollback selects promoted B, never unpromoted C, and leaves orphaned stage evidence");
+    }
+
+    internal static async Task PauseAfterStageAsync(
+        string pendingPath,
+        string readyPath,
+        string releasePath,
+        CancellationToken cancellationToken)
+    {
+        await WriteSignalAsync(readyPath, pendingPath, cancellationToken);
+        await WaitForSignalAsync(releasePath, cancellationToken);
+    }
+
+    private static async Task<bool> VerifyPendingCatalogAsync(
+        Action<bool, string> check,
+        string directory,
+        string pendingPath,
+        Integration expected,
+        CancellationToken cancellationToken)
+    {
+        var fullDirectory = Path.GetFullPath(directory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullPendingPath = Path.GetFullPath(pendingPath);
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var safePendingPath = string.Equals(Path.GetDirectoryName(fullPendingPath), fullDirectory, pathComparison) &&
+                              Path.GetFileName(fullPendingPath).StartsWith(".registry-", StringComparison.Ordinal) &&
+                              Path.GetFileName(fullPendingPath).EndsWith(".tmp", StringComparison.Ordinal) &&
+                              File.Exists(fullPendingPath);
+        check(safePendingPath, "SaveAsync callback identifies a closed stage inside the disposable registry");
+        if (!safePendingPath)
+            return false;
+
+        using var pending = JsonDocument.Parse(await File.ReadAllTextAsync(fullPendingPath, cancellationToken));
+        var catalog = pending.RootElement;
+        var integration = catalog.GetProperty("integrations").EnumerateArray()
+            .Select(item => item.Deserialize<Integration>(new JsonSerializerOptions(JsonSerializerDefaults.Web)))
+            .SingleOrDefault();
+        var validPending = catalog.GetProperty("version").GetInt32() == 2 &&
+                           catalog.GetProperty("trust").GetString() == "inventory-only" &&
+                           catalog.GetProperty("source").GetString() == "local-discovery" &&
+                           integration == expected;
+        check(validPending, "actual SaveAsync stage contains C with inventory-only local-discovery metadata");
+        return validPending;
+    }
+
+    private static async Task WriteSignalAsync(string path, string contents, CancellationToken cancellationToken)
+    {
+        var temporary = path + ".pending";
+        await File.WriteAllTextAsync(temporary, contents, cancellationToken);
+        File.Move(temporary, path);
+    }
+
+    private static async Task WaitForSignalAsync(string path, CancellationToken cancellationToken)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))
+            ?? throw new InvalidOperationException("Signal directory is unavailable.");
+        var fileName = Path.GetFileName(path);
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watcher = new FileSystemWatcher(directory, fileName)
+        {
+            NotifyFilter = NotifyFilters.FileName,
+            IncludeSubdirectories = false
+        };
+        FileSystemEventHandler onFile = (_, eventArgs) =>
+        {
+            if (string.Equals(eventArgs.Name, fileName, StringComparison.Ordinal))
+                arrived.TrySetResult();
+        };
+        RenamedEventHandler onRename = (_, eventArgs) =>
+        {
+            if (string.Equals(eventArgs.Name, fileName, StringComparison.Ordinal))
+                arrived.TrySetResult();
+        };
+        watcher.Created += onFile;
+        watcher.Renamed += onRename;
+        watcher.EnableRaisingEvents = true;
+        if (File.Exists(path))
+            return;
+        await arrived.Task.WaitAsync(cancellationToken);
     }
 
     private static async Task VerifyTwoProcessGenerationsAsync(
@@ -274,6 +480,32 @@ internal static class RegistryRecoveryTests
         start.ArgumentList.Add(directory);
 
         return Process.Start(start) ?? throw new InvalidOperationException("Could not start registry staging fixture process.");
+    }
+
+    private static Process StartSaveStageWriter(
+        string directory,
+        string readyPath,
+        string releasePath,
+        Integration integration)
+    {
+        var processPath = Environment.ProcessPath ?? throw new InvalidOperationException("Test host path is unavailable.");
+        var start = new ProcessStartInfo(processPath)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        if (string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        foreach (var argument in new[]
+                 {
+                     "--registry-save-stage-fixture", directory, readyPath, releasePath,
+                     integration.ExecutablePath, integration.Sha256
+                 })
+            start.ArgumentList.Add(argument);
+
+        return Process.Start(start) ?? throw new InvalidOperationException("Could not start registry SaveAsync fixture process.");
     }
 
     private static Process StartWriter(string directory, string readyPath, string releasePath, Integration integration)
