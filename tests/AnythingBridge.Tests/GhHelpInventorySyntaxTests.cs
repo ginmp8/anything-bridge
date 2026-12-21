@@ -59,6 +59,13 @@ internal static class GhHelpInventorySyntaxTests
             FLAGS
               --branch string  Select a branch
             """;
+        const string topicHelp = """
+            USAGE
+              gh repo topic [flags]
+
+            FLAGS
+              --format string  Select a format
+            """;
         const string changedRepoHelp = """
             USAGE
               gh repo <command> [flags]
@@ -90,10 +97,23 @@ internal static class GhHelpInventorySyntaxTests
               matchedInventory[2].Arguments.Single() == new GhHelpArgument("repository", false) &&
               matchedInventory[2].Flags.Single().ValueType == "string",
             "captured parent and nested child agree and retain the child's explicit syntax");
+        var missingTopic = matched.Diagnostics.Single(issue => issue.Code == "help_child_help_not_captured");
         check(matchedInventory[1].Commands.Any(command => command.Name == "topic") &&
-              matched.Diagnostics.Single().Code == "manual_review_required" &&
+              matched.Diagnostics.Any(issue => issue.Code == "manual_review_required") &&
+              missingTopic.Field == "inventory[1].commands[1].name" &&
+              missingTopic.Message.Contains("repo topic", StringComparison.Ordinal) &&
+              matchedInventory[2] == child &&
               matched.ReviewOnly && !matched.GrantsExecution,
-            "a listed but uncaptured child remains inventory only and grants no execution");
+            "a listed but uncaptured nested child is reported without changing the captured view or granting execution");
+
+        var capturedTopic = GhHelpInventory.Parse("repo topic", topicHelp);
+        var fullyCaptured = Review("gh version fixture-A", root, parent, child, capturedTopic);
+        check(fullyCaptured.Inventory!.Select(entry => entry.Path)
+                  .SequenceEqual(["", "repo", "repo view", "repo topic"]) &&
+              fullyCaptured.Inventory![2] == child &&
+              fullyCaptured.Diagnostics.Any(issue => issue.Code == "manual_review_required") &&
+              fullyCaptured.Diagnostics.All(issue => issue.Code != "help_child_help_not_captured"),
+            "capturing the advertised nested child removes the notice and leaves the view unchanged");
 
         var changedParent = GhHelpInventory.Parse("repo", changedRepoHelp);
         var mismatch = Review("gh version fixture-B", root, changedParent, child);
@@ -112,24 +132,57 @@ internal static class GhHelpInventorySyntaxTests
         var duplicatedCommand = GhHelpInventory.Parse("repo", repoHelp + "\n  view: A duplicate command");
         var duplicatedLink = Review("gh version fixture-A", root, duplicatedCommand, child);
         check(duplicatedCommand.NeedsReview && duplicatedLink.Inventory![2].NeedsReview &&
-              duplicatedLink.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous"),
-            "a duplicated command name cannot establish an unambiguous child link");
+              duplicatedLink.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous") &&
+              duplicatedLink.Diagnostics.All(issue => issue.Code != "help_child_help_not_captured"),
+            "a duplicated parent command makes its advertised-child evidence uncertain");
 
         var competingParents = Review("gh version fixture-A", root, parent, changedParent, child);
         check(competingParents.Inventory![3].NeedsReview &&
               competingParents.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous" &&
-                  issue.Field == "inventory[3].path"),
-            "multiple captures for the same parent cannot silently select one parent");
+                  issue.Field == "inventory[3].path") &&
+              competingParents.Diagnostics.All(issue => issue.Code != "help_child_help_not_captured"),
+            "multiple captures for the same parent cannot establish an advertised-child link");
 
         var localized = Review("gh version fixture-A", root, GhHelpInventory.Parse("repo", localizedRepoHelp), child);
         check(localized.Inventory![1].NeedsReview && localized.Inventory[2].NeedsReview &&
-              localized.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous"),
-            "unrecognized parent syntax does not resolve the advertised child");
+              localized.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous") &&
+              localized.Diagnostics.All(issue => issue.Code != "help_child_help_not_captured"),
+            "unrecognized parent syntax does not resolve or advertise an inferred child link");
+
+        var manyCommandsHelp = """
+            USAGE
+              gh repo <command> [flags]
+
+            AVAILABLE COMMANDS
+            """ + Environment.NewLine + string.Join(Environment.NewLine,
+                Enumerable.Range(0, 40).Select(index => $"  child{index:D2}: Synthetic command {index}"));
+        var manyCommandsParent = GhHelpInventory.Parse("repo", manyCommandsHelp);
+        var bounded = Review("gh version fixture-A", root, manyCommandsParent);
+        var childDiagnostics = bounded.Diagnostics
+            .Where(issue => issue.Code == "help_child_help_not_captured").ToArray();
+        var repeatedBounded = Review("gh version fixture-A", root, manyCommandsParent);
+        var repeatedChildDiagnostics = repeatedBounded.Diagnostics
+            .Where(issue => issue.Code == "help_child_help_not_captured").ToArray();
+        var expectedChildPaths = Enumerable.Range(0, 32)
+            .Select(index => $"repo child{index:D2}").ToArray();
+        var truncation = bounded.Diagnostics.Single(issue =>
+            issue.Code == "help_child_diagnostics_truncated" && issue.Field == "inventory");
+        check(childDiagnostics.Length == expectedChildPaths.Length &&
+              childDiagnostics.Select((issue, index) =>
+                  issue.Message.Contains(expectedChildPaths[index], StringComparison.Ordinal)).All(found => found) &&
+              childDiagnostics.Select(issue => (issue.Code, issue.Field, issue.Message)).SequenceEqual(
+                  repeatedChildDiagnostics.Select(issue => (issue.Code, issue.Field, issue.Message))) &&
+              truncation.Message.Length <= 256 &&
+              bounded.Diagnostics.Count(issue => issue.Code == "help_child_diagnostics_truncated" &&
+                  issue.Field == "inventory") == 1,
+            "many advertised children produce a stable ordinal list capped at 32 with one bounded truncation notice");
 
         var unknownType = GhHelpInventory.Parse("repo view", viewHelp.Replace("string", "widget"));
         var uncertain = Review("gh version fixture-A", root, parent, unknownType);
         check(uncertain.Inventory![2].NeedsReview && uncertain.Inventory[2].Flags.Single().ValueType is null &&
-              uncertain.Diagnostics.Single().Code == "manual_review_required" && !uncertain.GrantsExecution,
-            "a valid parent link neither resolves an uncertain flag type nor grants execution");
+              uncertain.Diagnostics.Any(issue => issue.Code == "manual_review_required") &&
+              uncertain.Diagnostics.Any(issue => issue.Code == "help_child_help_not_captured" &&
+                  issue.Message.Contains("repo topic", StringComparison.Ordinal)) && !uncertain.GrantsExecution,
+            "an uncertain child flag retains manual review and does not grant execution");
     }
 }

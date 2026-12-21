@@ -88,7 +88,8 @@ public static class GhCommandInspector
         string versionOutput,
         string helpText, IReadOnlyList<GhHelpInventory>? inventory = null)
     {
-        var reviewedInventory = (inventory ?? [GhHelpInventory.Parse("", helpText)]).ToArray();
+        var capturedInventory = (inventory ?? [GhHelpInventory.Parse("", helpText)]).ToArray();
+        var reviewedInventory = capturedInventory.ToArray();
         var diagnostics = new List<ValidationIssue>
         {
             new("manual_review_required", "helpText",
@@ -96,7 +97,7 @@ public static class GhCommandInspector
         };
 
         // Compare only captured documents. An advertised child is not a request to inspect it.
-        var capturedByPath = reviewedInventory.ToLookup(entry => entry.Path, StringComparer.Ordinal);
+        var capturedByPath = capturedInventory.ToLookup(entry => entry.Path, StringComparer.Ordinal);
         for (var i = 0; i < reviewedInventory.Length; i++)
         {
             var entry = reviewedInventory[i];
@@ -121,6 +122,44 @@ public static class GhCommandInspector
             reviewedInventory[i] = entry with { NeedsReview = true };
         }
 
+        var advertisedChildren = new List<(string Path, int ParentIndex, int CommandIndex)>();
+        var seenChildPaths = new HashSet<string>(StringComparer.Ordinal);
+        for (var parentIndex = 0; parentIndex < capturedInventory.Length; parentIndex++)
+        {
+            var parent = capturedInventory[parentIndex];
+            var parentEntries = capturedByPath[parent.Path];
+            if (parent.NeedsReview || reviewedInventory[parentIndex].NeedsReview || parentEntries.Skip(1).Any())
+                continue;
+
+            var commandsByName = parent.Commands.ToLookup(command => command.Name, StringComparer.Ordinal);
+            for (var commandIndex = 0; commandIndex < parent.Commands.Count; commandIndex++)
+            {
+                var commandName = parent.Commands[commandIndex].Name;
+                if (!IsCommandName(commandName) || commandsByName[commandName].Skip(1).Any())
+                    continue;
+
+                var childPath = parent.Path.Length == 0 ? commandName : $"{parent.Path} {commandName}";
+                if (capturedByPath.Contains(childPath) || !seenChildPaths.Add(childPath))
+                    continue;
+
+                advertisedChildren.Add((childPath, parentIndex, commandIndex));
+            }
+        }
+
+        var orderedAdvertisedChildren = advertisedChildren
+            .OrderBy(child => child.Path, StringComparer.Ordinal)
+            .ToArray();
+        foreach (var child in orderedAdvertisedChildren.Take(32))
+        {
+            diagnostics.Add(new(
+                "help_child_help_not_captured",
+                $"inventory[{child.ParentIndex}].commands[{child.CommandIndex}].name",
+                $"The captured parent advertises child help that was not captured: '{child.Path}'."));
+        }
+        if (orderedAdvertisedChildren.Length > 32)
+            diagnostics.Add(new("help_child_diagnostics_truncated", "inventory",
+                "Additional child help diagnostics were omitted."));
+
         return new(
             2,
             ReviewOnly: true,
@@ -131,6 +170,21 @@ public static class GhCommandInspector
             diagnostics,
             Failure: null,
             reviewedInventory);
+    }
+
+    private static bool IsCommandName(string name)
+    {
+        if (name.Length == 0 || name[0] is < 'a' or > 'z')
+            return false;
+
+        for (var i = 1; i < name.Length; i++)
+        {
+            var character = name[i];
+            if (!(character is >= 'a' and <= 'z' or >= '0' and <= '9' or '-'))
+                return false;
+        }
+
+        return true;
     }
 
     private static ProcessStartInfo CreateBaseStartInfo(GhExecutableIdentity executable)
