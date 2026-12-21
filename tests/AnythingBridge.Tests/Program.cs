@@ -376,6 +376,31 @@ try
           revokedBeforeProcessStart.Failure?.Code == RepositoryMetadataFailureCode.Unauthorized && backend.CallCount == 1,
         "revocation between authorization and process start prevents dispatch");
 
+    var replacementPolicy = new RepositoryMetadataPolicy();
+    var replacementGrant = replacementPolicy.GrantRepositoryMetadata(clientResult.Value!, repositoryResult.Value!, identity);
+    var replacementStarterCalls = 0;
+    string? replacementStartedPath = null;
+    string? replacementProfilePath = null;
+    string[]? replacementArguments = null;
+    var replacementBackend = new GhRepositoryMetadataBackend(trustedProfile, process =>
+    {
+        replacementStarterCalls++;
+        replacementStartedPath = process.StartInfo.FileName;
+        replacementProfilePath = process.StartInfo.Environment["GH_CONFIG_DIR"];
+        replacementArguments = process.StartInfo.ArgumentList.ToArray();
+        return false;
+    });
+    var replacementDispatcher = new RepositoryMetadataDispatcher(replacementPolicy, identity, replacementBackend);
+    var originalIdentityControl = await replacementDispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(originalIdentityControl.Failure?.Code == RepositoryMetadataFailureCode.CommandFailed &&
+          originalIdentityControl.Authorization.Allowed &&
+          originalIdentityControl.Authorization.Reason == RepositoryMetadataAuthorizationReason.Authorized &&
+          originalIdentityControl.Authorization.Grant == replacementGrant && replacementStarterCalls == 1 &&
+          replacementStartedPath == executable && replacementProfilePath == trustedProfile.ConfigDirectory &&
+          replacementArguments?.SequenceEqual(
+              ["repo", "view", "github.com/acme/widgets", "--json", "name,description,url,visibility,isPrivate,defaultBranchRef"]) == true,
+        "production backend reaches the no-start test starter once with the pinned path, profile, and explicit grant");
+
     // The fixture is deliberately read/execute-only during discovery. Replace it as a new file.
     File.Delete(executable);
     await File.WriteAllBytesAsync(executable, Encoding.UTF8.GetBytes("replacement binary contents"));
@@ -385,6 +410,12 @@ try
     var replacedIdentity = GhExecutableIdentity.TryCreate(replacedExecutable);
     Check(replacedIdentity.IsValid && !identity.Matches(replacedIdentity.Value),
         "executable replacement changes the inventory fingerprint");
+    var staleIdentityDispatch = await replacementDispatcher.DispatchAsync("desktop-client", "acme", "widgets");
+    Check(staleIdentityDispatch.Failure?.Code == RepositoryMetadataFailureCode.ExecutableChanged &&
+          staleIdentityDispatch.Authorization.Allowed &&
+          staleIdentityDispatch.Authorization.Reason == RepositoryMetadataAuthorizationReason.Authorized &&
+          staleIdentityDispatch.Authorization.Grant == replacementGrant && replacementStarterCalls == 1,
+        "production backend rejects the replaced executable while the original grant remains valid and does not call the starter again");
 
     var output = new StringWriter();
     var error = new StringWriter();

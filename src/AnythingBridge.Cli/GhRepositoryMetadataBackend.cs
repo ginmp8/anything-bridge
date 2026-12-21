@@ -36,9 +36,18 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
     private const int MaximumOutputCharacters = 256 * 1024;
     private const string JsonFields = "name,description,url,visibility,isPrivate,defaultBranchRef";
     private readonly TrustedGhProfile _trustedProfile;
+    private readonly Func<Process, bool> _processStarter;
 
-    public GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile) =>
+    public GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile)
+        : this(trustedProfile, static process => process.Start())
+    {
+    }
+
+    internal GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile, Func<Process, bool> processStarter)
+    {
         _trustedProfile = trustedProfile ?? throw new ArgumentNullException(nameof(trustedProfile));
+        _processStarter = processStarter ?? throw new ArgumentNullException(nameof(processStarter));
+    }
 
     public async Task<RepositoryMetadataBackendResult> FetchAsync(
         RepositoryMetadataRequest request,
@@ -85,7 +94,7 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
             dispatchAuthorization = policy.AuthorizeAtDispatch(
                 request,
                 executable,
-                () => started = process.Start());
+                () => started = _processStarter(process));
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
                                           IOException or UnauthorizedAccessException or System.Security.SecurityException)
