@@ -608,6 +608,7 @@ try
     await RegistryRecoveryTests.RunAsync(Check, root);
 
     ToolDescriptorInventoryTests.Run(Check);
+    SyntheticCliExampleInventoryTests.Run(Check);
     using (var descriptorOutput = new StringWriter())
     {
         Check(await BridgeCommand.RunAsync(["inventory", "github-metadata-descriptor"], descriptorOutput, TextWriter.Null) == 0 &&
