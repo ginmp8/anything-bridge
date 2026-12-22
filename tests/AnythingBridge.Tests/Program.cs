@@ -609,6 +609,7 @@ try
 
     ToolDescriptorInventoryTests.Run(Check);
     SyntheticCliExampleInventoryTests.Run(Check);
+    DotnetSlnHelpInventoryTests.Run(Check);
     using (var descriptorOutput = new StringWriter())
     {
         Check(await BridgeCommand.RunAsync(["inventory", "github-metadata-descriptor"], descriptorOutput, TextWriter.Null) == 0 &&
