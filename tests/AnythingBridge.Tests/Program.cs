@@ -3,6 +3,16 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--process-tree-parent-fixture", var treeNonce, var treeParentPipe, var treeChildPipe])
+    return await AnythingBridge.Tests.ProcessTreeCancellationTests.RunParentFixtureAsync(
+        treeNonce, treeParentPipe, treeChildPipe);
+
+if (args is ["--process-tree-leaf-fixture", var treeLeafPipe])
+    return await AnythingBridge.Tests.ProcessTreeCancellationTests.RunLeafFixtureAsync(treeLeafPipe);
+
+if (args is ["--process-tree-control-fixture", var treeControlNonce])
+    return AnythingBridge.Tests.ProcessTreeCancellationTests.RunControlFixture(treeControlNonce);
+
 if (args is ["--registry-write-fixture", var directory, var readyPath, var releasePath,
         var executablePath, var sha256])
 {
@@ -591,6 +601,7 @@ try
     Check(true, "bounded authenticated HTTP admission and recovery");
     await ScopedHttpAdmissionTests.VerifyInFlightCancellationAsync();
     Check(true, "in-flight HTTP backend cancellation and client isolation");
+    await AnythingBridge.Tests.ProcessTreeCancellationTests.RunAsync(Check);
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
