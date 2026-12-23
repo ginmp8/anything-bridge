@@ -91,6 +91,234 @@ internal static class ScopedHttpAdmissionTests
         }
     }
 
+    internal static async Task VerifyInFlightCancellationAsync()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = deadline.Token;
+        var clientAToken = new string('A', 64);
+        var clientBToken = new string('B', 64);
+        var clientADigest = ScopedHttp.TokenDigest(clientAToken)!;
+        var clientBDigest = ScopedHttp.TokenDigest(clientBToken)!;
+        var calls = 0;
+        var clientAStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clientACancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBackend = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        const string controlMarker = "fixture-control-a";
+        const string canceledMarker = "fixture-canceled-a";
+        const string recoveryMarker = "fixture-client-b";
+        const string busyError = "Another repository metadata request is already running.";
+
+        Task<bool> AuthorizeAsync(byte[] digest, CancellationToken _) =>
+            Task.FromResult(digest.SequenceEqual(clientADigest) || digest.SequenceEqual(clientBDigest));
+
+        async Task<int> ReadAsync(TextWriter output, CancellationToken cancellation)
+        {
+            var call = Interlocked.Increment(ref calls);
+            if (call == 1)
+            {
+                await output.WriteAsync(JsonSerializer.Serialize(new { client = controlMarker }));
+                return 0;
+            }
+
+            if (call == 2)
+            {
+                clientAStarted.TrySetResult();
+                try
+                {
+                    await releaseBackend.Task.WaitAsync(cancellation);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    clientACancellationObserved.TrySetResult();
+                    throw;
+                }
+
+                // This branch is only reachable during cleanup of a failed fixture.
+                await output.WriteAsync(JsonSerializer.Serialize(new { client = canceledMarker }));
+                return 0;
+            }
+
+            if (call == 3)
+            {
+                await output.WriteAsync(JsonSerializer.Serialize(new { client = recoveryMarker }));
+                return 0;
+            }
+
+            throw new Exception("Unexpected extra backend dispatch.");
+        }
+
+        var server = ScopedHttp.RunAsync(port, AuthorizeAsync, ReadAsync, token);
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        async Task<(int Status, string Body)> CallAsync(string bearer, int id, CancellationToken requestCancellation)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{port}/mcp");
+            request.Headers.Authorization = new("Bearer", bearer);
+            request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+            request.Headers.Add("MCP-Protocol-Version", "2025-06-18");
+            request.Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0",
+                id,
+                method = "tools/call",
+                @params = new { name = "github_repository_metadata", arguments = new Dictionary<string, object>() }
+            }), Encoding.UTF8, "application/json");
+            using var response = await http.SendAsync(request, requestCancellation);
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync(requestCancellation));
+        }
+
+        using var clientCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<(int Status, string Body)>? disconnectedRequest = null;
+        try
+        {
+            var control = await CallAsync(clientAToken, 1, token);
+            if (!IsExpectedToolResult(control, 1, expectedError: false, controlMarker) ||
+                Volatile.Read(ref calls) != 1)
+                throw new Exception("The positive-control request must complete with client A's own result.");
+
+            disconnectedRequest = CallAsync(clientAToken, 2, clientCancellation.Token);
+            await clientAStarted.Task.WaitAsync(token);
+            if (Volatile.Read(ref calls) != 2)
+                throw new Exception("Client A must reach the backend before cancellation.");
+
+            var busy = await CallAsync(clientBToken, 3, token);
+            if (!IsExpectedToolResult(busy, 3, expectedError: true, busyError) ||
+                Volatile.Read(ref calls) != 2)
+                throw new Exception("Client B must encounter the existing busy error while A is running.");
+
+            clientCancellation.Cancel();
+            try
+            {
+                var response = await disconnectedRequest.WaitAsync(token);
+                var message = FindResponse(response.Body, 2);
+                if (response.Body.Contains(controlMarker, StringComparison.Ordinal) ||
+                    response.Body.Contains(canceledMarker, StringComparison.Ordinal) ||
+                    response.Body.Contains(recoveryMarker, StringComparison.Ordinal) ||
+                    (message is { } completed && completed.TryGetProperty("result", out var completedResult) &&
+                        (completedResult.ValueKind != JsonValueKind.Object ||
+                            !completedResult.TryGetProperty("isError", out var flag) ||
+                            flag.ValueKind != JsonValueKind.True)))
+                    throw new Exception("A disconnected request must not produce a successful backend result.");
+            }
+            catch (OperationCanceledException) when (clientCancellation.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+            }
+            catch (HttpRequestException) when (clientCancellation.IsCancellationRequested && !token.IsCancellationRequested)
+            {
+            }
+
+            await clientACancellationObserved.Task.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref calls) != 2 || releaseBackend.Task.IsCompleted)
+                throw new Exception("Client A must observe cancellation without normal completion or another dispatch.");
+
+            // The backend observes cancellation before its caller releases the dispatch slot.
+            // Retry only the existing busy error while that caller unwinds, bounded by the fixture deadline.
+            var recoveryId = 4;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var response = await CallAsync(clientBToken, recoveryId, token);
+                if (IsExpectedToolResult(response, recoveryId, expectedError: true, busyError))
+                {
+                    if (Volatile.Read(ref calls) != 2)
+                        throw new Exception("A busy-gate response must not dispatch another backend operation.");
+                    recoveryId++;
+                    await Task.Yield();
+                    continue;
+                }
+
+                if (!IsExpectedToolResult(response, recoveryId, expectedError: false, recoveryMarker) ||
+                    Volatile.Read(ref calls) != 3)
+                    throw new Exception("Client B must receive solely its own result after A's cancellation.");
+                break;
+            }
+        }
+        finally
+        {
+            clientCancellation.Cancel();
+            releaseBackend.TrySetResult();
+            await deadline.CancelAsync();
+            if (disconnectedRequest is not null)
+            {
+                try { await disconnectedRequest; }
+                catch (OperationCanceledException) { }
+                catch (HttpRequestException) { }
+            }
+            await server;
+        }
+    }
+
+    private static JsonElement? FindResponse(string body, int requestId)
+    {
+        string trimmed = body.Trim();
+        var messages = trimmed.StartsWith("{", StringComparison.Ordinal)
+            ? new[] { trimmed }
+            : trimmed.Split('\n')
+                .Where(line => line.StartsWith("data:", StringComparison.Ordinal))
+                .Select(line => line["data:".Length..].Trim())
+                .Where(line => line.Length != 0);
+
+        JsonElement? matchingResponse = null;
+        foreach (var message in messages)
+        {
+            using var document = JsonDocument.Parse(message);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.Number ||
+                !id.TryGetInt32(out var actualId) || actualId != requestId)
+                continue;
+            if (matchingResponse.HasValue ||
+                !root.TryGetProperty("jsonrpc", out var version) || version.ValueKind != JsonValueKind.String ||
+                version.GetString() != "2.0")
+                throw new Exception("Invalid or duplicate JSON-RPC response for the fixture request.");
+            matchingResponse = root.Clone();
+        }
+        return matchingResponse;
+    }
+
+    private static bool IsExpectedToolResult(
+        (int Status, string Body) response, int requestId, bool expectedError, string expected)
+    {
+        if (response.Status != 200 || FindResponse(response.Body, requestId) is not { } message ||
+            !message.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object)
+            return false;
+
+        var hasErrorFlag = result.TryGetProperty("isError", out var errorFlag);
+        if (expectedError
+                ? !hasErrorFlag || errorFlag.ValueKind != JsonValueKind.True
+                : hasErrorFlag && errorFlag.ValueKind is not (JsonValueKind.False or JsonValueKind.Null))
+            return false;
+
+        if (!result.TryGetProperty("content", out var content) ||
+            content.ValueKind != JsonValueKind.Array || content.GetArrayLength() != 1)
+            return false;
+
+        var block = content[0];
+        if (block.ValueKind != JsonValueKind.Object ||
+            !block.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String ||
+            type.GetString() != "text" || !block.TryGetProperty("text", out var text) ||
+            text.ValueKind != JsonValueKind.String)
+            return false;
+
+        var hasStructuredContent = result.TryGetProperty("structuredContent", out var structured);
+        if (expectedError)
+            return (!hasStructuredContent || structured.ValueKind == JsonValueKind.Null) && text.GetString() == expected;
+
+        using var textDocument = JsonDocument.Parse(text.GetString()!);
+        return hasStructuredContent && HasClientMarker(structured, expected) &&
+            HasClientMarker(textDocument.RootElement, expected);
+    }
+
+    private static bool HasClientMarker(JsonElement value, string marker) =>
+        value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Count() == 1 &&
+        value.TryGetProperty("client", out var client) && client.ValueKind == JsonValueKind.String &&
+        client.GetString() == marker;
+
     private static async Task VerifyExpiryBeforeDispatchAsync()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

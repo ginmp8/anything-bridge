@@ -589,6 +589,8 @@ try
 
     await ScopedHttpAdmissionTests.RunAsync();
     Check(true, "bounded authenticated HTTP admission and recovery");
+    await ScopedHttpAdmissionTests.VerifyInFlightCancellationAsync();
+    Check(true, "in-flight HTTP backend cancellation and client isolation");
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
