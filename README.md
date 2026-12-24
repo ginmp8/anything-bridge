@@ -133,6 +133,15 @@ Clients that need receipt protection supply the explicit
 [execution receipt contract, capacity, and limitations](docs/execution-receipts.md).
 The server does not automatically initialize, reset, or replay journal state.
 
+## Scoped integration catalog (operator-only)
+
+The [separate scoped catalog and grant binding](docs/scoped-gateway-catalog.md)
+provides local operator registration, list, enable/disable and removal of
+known pinned read-only integrations. Registration starts disabled and is
+inventory only. The legacy registry and HTTP grants are unchanged; no new
+multi-integration MCP endpoint or execution authority is exposed in this
+catalog slice.
+
 ## Separate local HTTP client grants
 
 Alternatively, set `ANYTHING_BRIDGE_HTTP_USE_GRANTS=1` and omit
