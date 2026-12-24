@@ -3,6 +3,9 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--gh-http-output-fixture", var outputFixtureStream, var outputFixturePipe])
+    return await AnythingBridge.Tests.GhHttpOutputLimitTests.RunOutputFixtureAsync(outputFixtureStream, outputFixturePipe);
+
 if (args is ["--gh-http-metadata-fixture", var ghMarker])
     return AnythingBridge.Tests.GhHttpBackendTests.RunMetadataFixture(ghMarker);
 
@@ -617,6 +620,9 @@ try
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.VerifyGrantRotationAsync(Check, root);
     await AnythingBridge.Tests.GhHttpBackendTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.HttpReceiptGrantRevocationTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.GhHttpDeadlineTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);

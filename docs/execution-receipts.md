@@ -102,7 +102,17 @@ metadata dispatcher and gh backend with an inert, hash-pinned gh identity;
 the test-only process-start seam substitutes the pinned .NET test host, never
 the actual GitHub CLI. Private readiness signals and endpoint closure test
 parent/descendant interruption and an isolated positive control, not arbitrary
-OS process reaping. No live GitHub account, credentials or external network
-are used. Record actual CI outcomes separately; the recipe alone is not evidence
+OS process reaping. Additional bounded fixtures exercise the current zero-wait
+backend gate, per-credential HTTP admission and the real grant-file recheck
+when a second client's opening authorization is held at a private test barrier
+during another execution. This is not a persistent backend execution queue.
+The deadline fixture keeps an inert parent and descendant live until the
+production gh backend's own fixed deadline yields a timed-out result; it
+checks endpoint closure, generic failure without partial output, and recovery.
+Separate standard-output and standard-error cases hold an inert process at the
+existing 256 Ki-character limit, test concurrent busy denial, exceed the cap
+and verify output-limit failure, interruption receipts and positive controls
+using previously unadmitted keys. No live GitHub account, credentials or external
+network are used. Record actual CI outcomes separately; the recipe alone is not evidence
 of a passing test. Real authenticated GitHub CLI execution, Windows pairing,
 and unrelated runtime restart paths remain separate acceptance work.

@@ -10,15 +10,15 @@ namespace AnythingBridge.Tests;
 
 internal static class GhHttpBackendTests
 {
-    private const byte ParentReady = (byte)'P';
-    private const byte ChildReady = (byte)'C';
+    internal const byte ParentReady = (byte)'P';
+    internal const byte ChildReady = (byte)'C';
     private const byte Release = (byte)'X';
-    private const string BusyError = "Another repository metadata request is already running.";
-    private const string FailedError =
+    internal const string BusyError = "Another repository metadata request is already running.";
+    internal const string FailedError =
         "The configured GitHub repository metadata operation was denied or failed.";
-    private const string MarkerA = "http-control-a";
-    private const string MarkerB = "http-recovery-b";
-    private static readonly PipeOptions PrivatePipeOptions =
+    internal const string MarkerA = "http-control-a";
+    internal const string MarkerB = "http-recovery-b";
+    internal static readonly PipeOptions PrivatePipeOptions =
         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
 
     internal static async Task RunAsync(Action<bool, string> check, string root)
@@ -293,7 +293,7 @@ internal static class GhHttpBackendTests
         return 0;
     }
 
-    private static bool HasExactGhStartInfo(ProcessStartInfo info, GhExecutableIdentity executable,
+    internal static bool HasExactGhStartInfo(ProcessStartInfo info, GhExecutableIdentity executable,
         TrustedGhProfile profile)
     {
         string[] expectedArgs = ["repo", "view", "github.com/acme/widgets", "--json",
@@ -321,7 +321,7 @@ internal static class GhHttpBackendTests
                    string.Equals(value, pair.Value, StringComparison.Ordinal));
     }
 
-    private static bool IsMetadataSuccess((int Status, string Body) reply, int id, string marker)
+    internal static bool IsMetadataSuccess((int Status, string Body) reply, int id, string marker)
     {
         if (!TryGetToolText(reply, id, out var isError, out var text) || isError)
             return false;
@@ -336,22 +336,22 @@ internal static class GhHttpBackendTests
                metadata.GetProperty("DefaultBranch").GetString() == "main";
     }
 
-    private static bool IsToolError((int Status, string Body) reply, int id, string expected) =>
+    internal static bool IsToolError((int Status, string Body) reply, int id, string expected) =>
         TryGetToolText(reply, id, out var isError, out var text) && isError && text == expected;
 
-    private static async Task<bool> ReadExpectedByteAsync(Stream stream, byte expected, CancellationToken token)
+    internal static async Task<bool> ReadExpectedByteAsync(Stream stream, byte expected, CancellationToken token)
     {
         var buffer = new byte[1];
         return await stream.ReadAsync(buffer.AsMemory(), token) == 1 && buffer[0] == expected;
     }
 
-    private static async Task<bool> VerifyEofAsync(Stream stream, CancellationToken token)
+    internal static async Task<bool> VerifyEofAsync(Stream stream, CancellationToken token)
     {
         var buffer = new byte[1];
         return await stream.ReadAsync(buffer.AsMemory(), token) == 0;
     }
 
-    private static async Task ReleaseFixturePipeAsync(NamedPipeServerStream pipe)
+    internal static async Task ReleaseFixturePipeAsync(NamedPipeServerStream pipe)
     {
         using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         try
