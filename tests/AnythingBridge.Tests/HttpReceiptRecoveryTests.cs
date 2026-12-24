@@ -498,6 +498,9 @@ internal static class HttpReceiptRecoveryTests
         startInfo.RedirectStandardInput = false;
         startInfo.RedirectStandardOutput = false;
         startInfo.RedirectStandardError = false;
+        // Inherited diagnostics do not permit ProcessStartInfo stream encodings.
+        startInfo.StandardOutputEncoding = null;
+        startInfo.StandardErrorEncoding = null;
         var process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         try
         {
