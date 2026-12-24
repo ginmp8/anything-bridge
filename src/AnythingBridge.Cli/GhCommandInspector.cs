@@ -27,45 +27,46 @@ public sealed record GhCommandReview(
 public static class GhCommandInspector
 {
     private static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ExecutableRevalidationTimeout = TimeSpan.FromSeconds(10);
     private const int MaximumOutputCharacters = 64 * 1024;
 
-    public static async Task<GhCommandReview> InspectAsync(
+    public static Task<GhCommandReview> InspectAsync(
         GhExecutableIdentity executable,
+        CancellationToken cancellationToken = default) =>
+        InspectAsync(executable, static process => process.Start(), null, cancellationToken);
+
+    // Per-invocation test-only seams. The public path has no custom start or
+    // mutation callback and always uses the fixed commands below.
+    internal static async Task<GhCommandReview> InspectAsync(
+        GhExecutableIdentity executable,
+        Func<Process, bool> processStarter,
+        Action<int>? beforeValidation,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(executable);
+        ArgumentNullException.ThrowIfNull(processStarter);
 
-        Integration? current;
-        try
-        {
-            current = await GhDiscovery.InspectAsync(executable.ExecutablePath, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            return Failure("cancelled");
-        }
-
-        var currentIdentity = GhExecutableIdentity.TryCreate(current);
-        if (!currentIdentity.IsValid || !executable.Matches(currentIdentity.Value))
-            return Failure(current is null ? "executable_unavailable" : "executable_changed");
-
-        var version = await RunVersionAsync(executable, cancellationToken);
+        var version = await RunVersionAsync(executable, 0, processStarter, beforeValidation, cancellationToken);
         if (version.Failure is not null)
             return Failure(version.Failure);
 
-        var help = await RunHelpAsync(executable, cancellationToken);
+        var help = await RunHelpAsync(executable, 1, processStarter, beforeValidation, cancellationToken);
         if (help.Failure is not null)
             return Failure(help.Failure);
 
         var inventory = new List<GhHelpInventory> { GhHelpInventory.Parse("", help.Output!) };
+        var stepIndex = 2;
         foreach (var path in new[] { "repo", "repo view" })
         {
             // Never execute a name taken from help, an alias, an extension or the caller.
-            var target = await RunFixedHelpAsync(executable, path, cancellationToken);
+            var target = await RunFixedHelpAsync(executable, path, stepIndex++, processStarter, beforeValidation, cancellationToken);
             if (target.Failure is not null)
                 return Failure(target.Failure);
             inventory.Add(GhHelpInventory.Parse(path, target.Output!));
         }
+
+        if (cancellationToken.IsCancellationRequested)
+            return Failure("cancelled");
         return CreateReview(executable, version.Output!, help.Output!, inventory);
     }
 
@@ -216,45 +217,73 @@ public static class GhCommandInspector
     }
 
     private static Task<InspectionCapture> RunVersionAsync(
-        GhExecutableIdentity executable,
-        CancellationToken cancellationToken)
+        GhExecutableIdentity executable, int stepIndex, Func<Process, bool> processStarter,
+        Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
         var process = new Process { StartInfo = CreateVersionStartInfo(executable) };
-        return StartAndCaptureAsync(process, cancellationToken);
+        return StartAndCaptureAsync(process, executable, stepIndex, processStarter, beforeValidation, cancellationToken);
     }
 
     private static Task<InspectionCapture> RunHelpAsync(
-        GhExecutableIdentity executable,
-        CancellationToken cancellationToken)
+        GhExecutableIdentity executable, int stepIndex, Func<Process, bool> processStarter,
+        Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
         var process = new Process { StartInfo = CreateHelpStartInfo(executable) };
-        return StartAndCaptureAsync(process, cancellationToken);
+        return StartAndCaptureAsync(process, executable, stepIndex, processStarter, beforeValidation, cancellationToken);
     }
 
     private static Task<InspectionCapture> RunFixedHelpAsync(
-        GhExecutableIdentity executable, string path, CancellationToken cancellationToken)
+        GhExecutableIdentity executable, string path, int stepIndex, Func<Process, bool> processStarter,
+        Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
         var startInfo = CreateBaseStartInfo(executable);
         startInfo.ArgumentList.Add("repo");
         if (path == "repo view")
             startInfo.ArgumentList.Add("view");
         startInfo.ArgumentList.Add("--help");
-        return StartAndCaptureAsync(new Process { StartInfo = startInfo }, cancellationToken);
+        return StartAndCaptureAsync(new Process { StartInfo = startInfo }, executable, stepIndex,
+            processStarter, beforeValidation, cancellationToken);
     }
 
-    private static async Task<InspectionCapture> StartAndCaptureAsync(Process process, CancellationToken cancellationToken)
+    private static async Task<InspectionCapture> StartAndCaptureAsync(
+        Process process, GhExecutableIdentity executable, int stepIndex,
+        Func<Process, bool> processStarter, Action<int>? beforeValidation,
+        CancellationToken cancellationToken)
     {
         using (process)
         {
-            try
+            // Verify the original pin afresh for *each* fixed subprocess,
+            // including the first. A successful earlier capture never
+            // authorizes starting a replaced executable. The deadline remains
+            // cooperative, and this is not an atomic pathname-to-process pin.
+            using (var revalidation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                if (!process.Start())
-                    return InspectionCapture.Failed("command_failed");
-            }
-            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
-                                              IOException or UnauthorizedAccessException or System.Security.SecurityException)
-            {
-                return InspectionCapture.Failed("executable_unavailable");
+                revalidation.CancelAfter(ExecutableRevalidationTimeout);
+                var validationToken = revalidation.Token;
+                try
+                {
+                    validationToken.ThrowIfCancellationRequested();
+                    beforeValidation?.Invoke(stepIndex);
+                    validationToken.ThrowIfCancellationRequested();
+                    var current = await GhDiscovery.InspectAsync(executable.ExecutablePath, validationToken);
+                    validationToken.ThrowIfCancellationRequested();
+                    var currentIdentity = GhExecutableIdentity.TryCreate(current);
+                    if (!currentIdentity.IsValid || !executable.Matches(currentIdentity.Value))
+                        return InspectionCapture.Failed(current is null ? "executable_unavailable" : "executable_changed");
+                    validationToken.ThrowIfCancellationRequested();
+                    if (!processStarter(process))
+                        return InspectionCapture.Failed("command_failed");
+                }
+                catch (OperationCanceledException)
+                {
+                    return InspectionCapture.Failed(cancellationToken.IsCancellationRequested ? "cancelled" :
+                        revalidation.IsCancellationRequested ? "timed_out" : "command_failed");
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
+                                                  IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    return InspectionCapture.Failed("executable_unavailable");
+                }
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -284,6 +313,8 @@ public static class GhCommandInspector
                 return InspectionCapture.Failed("command_failed");
             }
 
+            if (cancellationToken.IsCancellationRequested)
+                return InspectionCapture.Failed("cancelled");
             return process.ExitCode == 0
                 ? InspectionCapture.Succeeded(await stdout)
                 : InspectionCapture.Failed("command_failed");

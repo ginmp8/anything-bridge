@@ -5,8 +5,8 @@ This is a local prototype. Do not use it as a production security boundary.
 | Boundary | Implemented control | Remaining limitation |
 | --- | --- | --- |
 | Executable discovery | Bounded search and hash; rejects incomplete identity; metadata backend revalidates before the final grant/start handoff | Hashes do not prove publisher trust or bind a verified file handle atomically to process launch; executable replacement before OS process start is still possible |
-| Inventory | Validated bounded JSON, serialized cooperative writes, explicit recovery, no grants | Registry directory is not tamper-proof; other local processes with the same access are outside the model |
-| Help | Fixed read-only inspection commands, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
+| Inventory | Validated bounded JSON, serialized cooperative writes, explicit recovery, no grants; metadata preflight propagates request cancellation through reads | Registry directory is not tamper-proof; other local processes with the same access are outside the model |
+| Help | Fixed read-only inspection commands, fresh bounded fingerprint validation and cancellation check before each start, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
 | Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime; final profile/identity and cancellation checks | The trusted local GitHub CLI profile is operated by the user; profile and executable checks cannot prevent a local pathname/content race; interoperability with every credential store or OS is not proven |
 | Stdio | Explicit scope and trusted local launcher; one tool without caller parameters | No independent client pairing; do not put a proxy in front of the process |
 | HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | An operator may use one token or a file of expiring client digests; revocation is checked before dispatch, does not cancel in-flight work, and does not prevent replay of a stolen active bearer token |
@@ -20,9 +20,19 @@ the starter is not invoked; a revoked grant also does not start it.
 An expired validation budget is reported as a timeout, not as observed
 executable drift. The synchronous policy monitor and OS filesystem/process
 operations are not guaranteed to be interruptible or hard-real-time; a stalled
-monitor cannot be forced to return by this budget, but an expired validation is rejected by the token check after the monitor
-becomes available. Running-process
-timeout and output limits are unchanged.
+monitor cannot be forced to return by this budget, but an expired validation
+is rejected by the token check after the monitor becomes available.
+Running-process timeout and output limits are unchanged.
+
+The inspection path launches only four fixed commands. A new cooperative
+identity-validation budget is used before each subprocess, including later
+help subprocesses after an earlier version/help capture succeeds. A changed or
+unavailable executable, expired validation budget or cancelled request aborts
+the review instead of returning partial inventory. The metadata CLI/HTTP
+preflight also propagates the caller token through registry reads, executable
+inspection and active-profile reads before dispatch. These are cooperative
+cancellation checks, not guarantees that every underlying filesystem call
+returns immediately.
 
 The final check narrows the check-to-launch window; it does not eliminate it.
 The inspected stream is closed before the OS launches the executable by its

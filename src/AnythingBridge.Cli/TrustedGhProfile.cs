@@ -64,10 +64,13 @@ public sealed class TrustedGhProfile
 
     public async Task<bool> IsActiveAccountAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var hostsPath = Path.Combine(ConfigDirectory, "hosts.yml");
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var file = new FileInfo(hostsPath);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!file.Exists || file.Length <= 0 || file.Length > MaximumHostsFileBytes)
                 return false;
 
@@ -78,6 +81,7 @@ public sealed class TrustedGhProfile
                 FileShare.Read,
                 bufferSize: 4096,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
+            cancellationToken.ThrowIfCancellationRequested();
             if (stream.Length <= 0 || stream.Length > MaximumHostsFileBytes)
                 return false;
 
@@ -94,11 +98,15 @@ public sealed class TrustedGhProfile
                 contents.Append(buffer, 0, read);
             }
 
-            return HasActiveGithubAccount(contents.ToString(), Account);
+            cancellationToken.ThrowIfCancellationRequested();
+            var matches = HasActiveGithubAccount(contents.ToString(), Account);
+            cancellationToken.ThrowIfCancellationRequested();
+            return matches;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                                           ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return false;
         }
     }

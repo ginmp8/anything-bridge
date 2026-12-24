@@ -58,7 +58,9 @@ Protect the registry directory with normal OS user permissions. See the
 
 `inspect-gh` requires the local operator to supply the registered SHA-256 and
 `--confirm`. It runs fixed help/version commands for the root, `repo`, and
-`repo view` with a cleared credential environment. The version-2 inventory
+`repo view` with a cleared credential environment. The executable identity and
+cancellation are rechecked before each fixed subprocess; drift or cancellation
+aborts the review rather than exposing partial inventory. The version-2 inventory
 includes executable provenance, commands, usage, positional arguments, and
 flags when their syntax is recognized. Aliases and extensions are not expanded.
 Unrecognized syntax is marked for review; `grantsExecution` is always false.
@@ -76,7 +78,9 @@ account, then sets `GH_CONFIG_DIR` to that profile after clearing inherited
 environment variables. The request pins `github.com`, and returned URLs must
 be HTTPS GitHub.com URLs for the exact requested repository. Stdout contains
 only structured results; child stderr and process details are discarded, and
-the ephemeral grant is revoked in a `finally` block. No live account was used
+the ephemeral grant is revoked in a `finally` block. The metadata preflight
+passes request cancellation through registry, executable and profile reads.
+No live account was used
 for fixture validation.
 
 ## Local MCP over stdio

@@ -12,6 +12,7 @@ public static class GhDiscovery
 
     public static async Task<Integration?> FindAsync(string? path, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrEmpty(path) || path.Length > MaximumPathLength)
             return null;
 
@@ -27,40 +28,49 @@ public static class GhDiscovery
             {
                 var candidate = Path.GetFullPath(Path.Combine(directory, executableName));
                 var integration = await FingerprintAsync(candidate, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (integration is not null)
                     return integration;
             }
             catch (Exception ex) when (IsDiscoveryFailure(ex))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 // An inaccessible or hostile PATH entry does not prevent searching later entries.
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return null;
     }
 
     public static async Task<Integration?> InspectAsync(string executablePath, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(executablePath) || !Path.IsPathFullyQualified(executablePath))
             return null;
 
         try
         {
-            return await FingerprintAsync(Path.GetFullPath(executablePath), cancellationToken);
+            var integration = await FingerprintAsync(Path.GetFullPath(executablePath), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return integration;
         }
         catch (Exception ex) when (IsDiscoveryFailure(ex))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return null;
         }
     }
 
     private static async Task<Integration?> FingerprintAsync(string candidatePath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var candidate = new FileInfo(candidatePath);
         if (!candidate.Exists)
             return null;
 
         var resolvedLink = candidate.ResolveLinkTarget(returnFinalTarget: true);
+        cancellationToken.ThrowIfCancellationRequested();
         var executablePath = Path.GetFullPath(resolvedLink?.FullName ?? candidate.FullName);
         var executable = new FileInfo(executablePath);
         executable.Refresh();
@@ -71,6 +81,7 @@ public static class GhDiscovery
             (File.GetUnixFileMode(executablePath) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
             return null;
 
+        cancellationToken.ThrowIfCancellationRequested();
         var initialLength = executable.Length;
         await using var stream = new FileStream(
             executablePath,
@@ -79,6 +90,7 @@ public static class GhDiscovery
             FileShare.Read,
             bufferSize: 64 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
+        cancellationToken.ThrowIfCancellationRequested();
         if (stream.Length != initialLength)
             return null;
 
@@ -86,6 +98,7 @@ public static class GhDiscovery
         cancellationToken.ThrowIfCancellationRequested();
 
         executable.Refresh();
+        cancellationToken.ThrowIfCancellationRequested();
         if (!executable.Exists || executable.Length != initialLength)
             return null;
 

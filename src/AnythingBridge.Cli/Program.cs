@@ -360,12 +360,18 @@ namespace AnythingBridge
             }
         }
 
+        internal static Task<int> RunRepositoryMetadataAsync(
+            string expectedSha256, string account, string owner, string repository,
+            TextWriter output, CancellationToken cancellationToken = default) =>
+            RunRepositoryMetadataAsync(expectedSha256, account, owner, repository, output,
+                Registry.DefaultDirectory, null, null, null, cancellationToken);
+
+        // Internal fixture overload: the public command never accepts a
+        // caller-supplied registry/profile path or backend.
         internal static async Task<int> RunRepositoryMetadataAsync(
-            string expectedSha256,
-            string account,
-            string owner,
-            string repository,
-            TextWriter output,
+            string expectedSha256, string account, string owner, string repository,
+            TextWriter output, string registryDirectory, string? profileConfigDirectory,
+            IGitHubRepositoryMetadataBackend? metadataBackend, Action<CancellationToken>? afterRegistryBoundedRead,
             CancellationToken cancellationToken = default)
         {
             var validation = RepositoryMetadataRequest.TryCreate(LocalOperatorClient, owner, repository);
@@ -393,18 +399,24 @@ namespace AnythingBridge
                 return 2;
             }
 
-            var profileValidation = TrustedGhProfile.TryCreate(account);
-            if (!profileValidation.IsValid)
-            {
-                await WriteRepositoryMetadataResponseAsync(
-                    output,
-                    FailedResponse(validation.Value!.Repository.FullName, "credential_profile_mismatch"));
-                return 1;
-            }
-
             try
             {
-                var integrations = await Registry.LoadAsync(Registry.DefaultDirectory);
+                cancellationToken.ThrowIfCancellationRequested();
+                var profileValidation = profileConfigDirectory is null
+                    ? TrustedGhProfile.TryCreate(account)
+                    : TrustedGhProfile.TryCreate(account, profileConfigDirectory);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!profileValidation.IsValid)
+                {
+                    await WriteRepositoryMetadataResponseAsync(
+                        output,
+                        FailedResponse(validation.Value!.Repository.FullName, "credential_profile_mismatch"));
+                    return 1;
+                }
+
+                var integrations = await Registry.LoadAsync(
+                    registryDirectory, cancellationToken, afterRegistryBoundedRead);
+                cancellationToken.ThrowIfCancellationRequested();
                 var registeredGh = integrations.SingleOrDefault(integration => integration.Name == "gh");
                 var registeredIdentity = GhExecutableIdentity.TryCreate(registeredGh);
                 if (!registeredIdentity.IsValid ||
@@ -416,7 +428,8 @@ namespace AnythingBridge
                     return 1;
                 }
 
-                var current = await GhDiscovery.InspectAsync(registeredIdentity.Value.ExecutablePath);
+                var current = await GhDiscovery.InspectAsync(registeredIdentity.Value.ExecutablePath, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 var currentIdentity = GhExecutableIdentity.TryCreate(current);
                 if (!currentIdentity.IsValid || !registeredIdentity.Value.Matches(currentIdentity.Value))
                 {
@@ -427,7 +440,9 @@ namespace AnythingBridge
                 }
 
                 var profile = profileValidation.Value!;
-                if (!await profile.IsActiveAccountAsync())
+                var activeAccount = await profile.IsActiveAccountAsync(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!activeAccount)
                 {
                     await WriteRepositoryMetadataResponseAsync(
                         output,
@@ -435,12 +450,15 @@ namespace AnythingBridge
                     return 1;
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 var policy = new RepositoryMetadataPolicy();
                 var grant = policy.GrantRepositoryMetadata(
                     validation.Value!.Client,
                     validation.Value.Repository,
                     currentIdentity.Value!);
-                var dispatcher = new RepositoryMetadataDispatcher(policy, currentIdentity.Value!, profile);
+                var dispatcher = metadataBackend is null
+                    ? new RepositoryMetadataDispatcher(policy, currentIdentity.Value!, profile)
+                    : new RepositoryMetadataDispatcher(policy, currentIdentity.Value!, metadataBackend);
                 try
                 {
                     var result = await dispatcher.DispatchAsync(validation.Value, cancellationToken);
@@ -460,6 +478,13 @@ namespace AnythingBridge
                 {
                     policy.Revoke(grant);
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                await WriteRepositoryMetadataResponseAsync(output,
+                    FailedResponse(validation.Value!.Repository.FullName,
+                        cancellationToken.IsCancellationRequested ? "cancelled" : "operation_failed"));
+                return 1;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
                                               ArgumentException or NotSupportedException or InvalidOperationException or

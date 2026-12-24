@@ -3,6 +3,9 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--gh-command-inspector-output-fixture", var inspectorFixtureKind])
+    return AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunOutputFixture(inspectorFixtureKind);
+
 if (args is ["--gh-http-output-fixture", var outputFixtureStream, var outputFixturePipe])
     return await AnythingBridge.Tests.GhHttpOutputLimitTests.RunOutputFixtureAsync(outputFixtureStream, outputFixturePipe);
 
@@ -441,6 +444,7 @@ try
           staleIdentityDispatch.Authorization.Grant == replacementGrant && replacementStarterCalls == 1,
         "production backend rejects the replaced executable while the original grant remains valid and does not call the starter again");
     await AnythingBridge.Tests.PreStartDispatchAdversarialTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.RepositoryMetadataPreflightCancellationTests.RunAsync(Check, root);
 
     var output = new StringWriter();
     var error = new StringWriter();
@@ -609,6 +613,7 @@ try
     }
 
     GhHelpInventorySyntaxTests.Run(Check);
+    await AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunAsync(Check, root);
     await HttpClientGrantsTests.RunAsync(root, Check);
     await HttpClientGrantManagerTests.RunAsync(root, Check);
 

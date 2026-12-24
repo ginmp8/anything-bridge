@@ -16,8 +16,17 @@ public static class Registry
     private static string Live(string directory) => Path.Combine(directory, "registry.json");
     private static string Backup(string directory) => Path.Combine(directory, "registry.previous.json");
 
-    public static async Task<IReadOnlyList<Integration>> LoadAsync(string directory) =>
-        (await ReadCurrentAsync(directory)).Integrations;
+    public static Task<IReadOnlyList<Integration>> LoadAsync(string directory) =>
+        LoadAsync(directory, CancellationToken.None);
+
+    public static async Task<IReadOnlyList<Integration>> LoadAsync(string directory, CancellationToken cancellationToken) =>
+        (await ReadCurrentAsync(directory, cancellationToken)).Integrations;
+
+    // The callback is internal fixture instrumentation only, after a real
+    // bounded registry read and before validation/deserialization.
+    internal static async Task<IReadOnlyList<Integration>> LoadAsync(string directory,
+        CancellationToken cancellationToken, Action<CancellationToken>? afterBoundedRead) =>
+        (await ReadCurrentAsync(directory, cancellationToken, afterBoundedRead)).Integrations;
 
     public static async Task<string> ExportAsync(string directory)
     {
@@ -63,35 +72,49 @@ public static class Registry
     private static Catalog MakeCatalog(List<Integration> entries, string source) =>
         new(SchemaVersion, entries, InventoryTrust, source);
 
-    private static async Task<Catalog> ReadCurrentAsync(string directory)
+    private static async Task<Catalog> ReadCurrentAsync(string directory,
+        CancellationToken cancellationToken = default, Action<CancellationToken>? afterBoundedRead = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return await ReadAsync(Live(directory));
+            var current = await ReadAsync(Live(directory), cancellationToken, afterBoundedRead);
+            cancellationToken.ThrowIfCancellationRequested();
+            return current;
         }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return MakeCatalog([], "empty");
         }
     }
 
-    private static async Task<Catalog> ReadAsync(string path)
+    private static async Task<Catalog> ReadAsync(string path,
+        CancellationToken cancellationToken = default, Action<CancellationToken>? afterBoundedRead = null)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.Read | FileShare.Delete, bufferSize: 4096,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        cancellationToken.ThrowIfCancellationRequested();
         if (stream.Length > MaximumBytes)
             throw new JsonException("Registry exceeds the size limit.");
         var bytes = new byte[MaximumBytes + 1];
-        var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, false);
+        var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, cancellationToken);
+        afterBoundedRead?.Invoke(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (count > MaximumBytes)
             throw new JsonException("Registry exceeds the size limit.");
         var catalog = JsonSerializer.Deserialize<Catalog>(bytes.AsSpan(0, count), Options)
             ?? throw new JsonException("Registry is empty.");
+        cancellationToken.ThrowIfCancellationRequested();
         if (catalog.Version is not (1 or SchemaVersion) ||
             (catalog.Version == SchemaVersion && (catalog.Trust != InventoryTrust ||
                 catalog.Source is not ("local-discovery" or "local-removal" or "import" or "restore" or "legacy" or "empty"))) ||
             catalog.Integrations is null || catalog.Integrations.Count > 1 ||
             catalog.Integrations.Any(i => i is null || !GhExecutableIdentity.TryCreate(i).IsValid))
             throw new JsonException("Invalid or unsupported registry.");
+        cancellationToken.ThrowIfCancellationRequested();
         return catalog;
     }
 
