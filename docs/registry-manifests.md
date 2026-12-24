@@ -1,0 +1,114 @@
+# Versioned legacy registry manifests and recovery (#5)
+
+The legacy Registry is an inventory of at most one GitHub CLI executable.
+It is separate from the scoped gateway catalog, the HTTP client grant files,
+and the repository metadata authorization policy. Registration, discovery,
+import and restoration do not authenticate an account or grant execution.
+
+## Supported formats
+
+Each document is bounded to 32 KiB and must be valid UTF-8 JSON without a byte-order mark. Property
+names are case-sensitive and must be unique. Unknown fields (including any
+attempt to embed grants, commands, capabilities or policy references) and
+unsupported versions are rejected rather than carried into live inventory.
+
+A legacy version 1 document contains exactly `version` and `integrations`
+and can additionally contain legacy `source` or `trust` string/null
+fields. Their values are **ignored** during ordinary import/export; they
+cannot authorize execution. An empty inventory or a single entry is valid.
+
+A version 2 document explicitly carries `version`, `integrations`, `trust`
+and `source`. Its trust must be `inventory-only`; its source is one of
+`local-discovery`, `local-removal`, `import`, `restore`, `legacy` or
+`empty`. An integration contains only `name`, `executablePath` and
+`sha256`; normal executable-identity validation requires the canonical
+absolute platform-specific gh path and a 64-hex fingerprint. The stored
+fingerprint is a descriptor, not a publisher signature, permission or
+verification of the current executable bytes.
+
+For example, a version 2 empty registry is:
+
+```json
+{"version":2,"integrations":[],"trust":"inventory-only","source":"empty"}
+```
+
+The SDK gateway's separate typed catalog and independently scoped grants
+are documented in [scoped gateway catalog](scoped-gateway-catalog.md).
+Read-only metadata tool descriptions can be inspected using the existing
+`inventory github-metadata-descriptor` command; that output is not a
+registry document and cannot be imported as one or used as a policy
+reference. The legacy format does not yet carry general capability or
+policy-reference metadata; this lot deliberately preserves its original
+closed contract.
+
+## Operator commands
+
+```text
+anything discover gh
+anything register gh
+anything list
+anything manifest export
+anything manifest import <manifest-file> --confirm
+anything unregister gh --confirm
+anything manifest restore --confirm
+anything manifest restore-exact --confirm
+```
+
+These commands operate on the current user's Registry. Use a disposable
+test registry for experiments; do not import or unregister against the
+operator's real registry just to demonstrate recovery. Exporting a
+validated catalog is passive. Import accepts only valid inventory and
+normalizes it to version 2 with `source: import`; legacy v1 export
+normalizes to `source: legacy`. Normal mutations refuse to overwrite
+a corrupt or unsupported current file. They preserve the prior promoted
+catalog at `registry.previous.json`, not an arbitrary stage file.
+
+There are two explicit recovery modes, both using the same cooperative
+local writer lock and a validated bounded backup snapshot:
+
+- `restore --confirm` writes normalized version 2 inventory with
+  `source: restore`, regardless of the validated backup's original
+  formatting and version.
+- `restore-exact --confirm` stages the exact validated backup bytes and
+  atomically promotes them as the current file, preserving the original
+  formatting, version and provenance bytes without modifying or rotating
+  the backup. If the original is v1 and contains ignored legacy
+  trust/source fields, those raw bytes can be recovered, but read/export
+  still treats the document as legacy inventory. No execution grant is
+  obtained.
+
+Both modes can recover a corrupt live file when the backup is valid. A
+missing, malformed, unsupported, oversized or semantically invalid backup
+is rejected before modifying the live or backup contents. A restored file
+is parsed again on subsequent reads. Neither mode imports, changes, or
+restores grant state.
+
+The bounded writer creates an exclusive stage file in the same directory,
+sets owner-only creation permissions on Unix (Windows inherits the
+directory ACL), flushes it and promotes it with a filesystem rename or
+replace. It only cleans up a stage it created. Cooperative writers serialize
+under the same lock; readers can observe a complete promoted snapshot
+rather than a partially written stage. This is not a power-loss journal,
+a cross-file transaction with grants, a defense against privileged
+same-user editors, or proof against hostile filesystem aliases. The
+operator must protect the registry directory.
+
+## Reproducible validation
+
+Run the exact-revision Release suite:
+
+```text
+dotnet restore AnythingBridge.slnx --locked-mode
+dotnet build AnythingBridge.slnx --no-restore --configuration Release
+dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
+```
+
+Registry fixtures use disposable local files, synthetic identities and
+actual Registry operations. They check v1/v2 compatibility, incompatible
+and corrupt documents, duplicate/unknown/case-spoofed properties, backup
+preservation, normalized and exact restoration, and grant denial.
+Existing independent writer/process interruption fixtures demonstrate
+cooperative serialization, orphan stage behavior and recovery. Verify
+the exact hosted CI results before claiming execution or a platform pass;
+the tests do not invoke a live authenticated gh account, establish a
+production security boundary, or close the roadmap on their own.

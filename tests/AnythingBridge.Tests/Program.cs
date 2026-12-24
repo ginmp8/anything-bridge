@@ -175,7 +175,7 @@ try
     Check((await Registry.LoadAsync(legacy)).Single() == found &&
           (await Registry.ExportAsync(legacy)).Contains("\"version\": 2", StringComparison.Ordinal),
         "version 1 remains readable and exports as version 2");
-    foreach (var unconfirmed in new[] { new[] { "manifest", "restore" }, new[] { "unregister", "gh" }, new[] { "manifest", "import", "not-read" } })
+    foreach (var unconfirmed in new[] { new[] { "manifest", "restore" }, new[] { "manifest", "restore-exact" }, new[] { "unregister", "gh" }, new[] { "manifest", "import", "not-read" } })
         Check(await BridgeCommand.RunAsync(unconfirmed, TextWriter.Null, TextWriter.Null) == 2,
             "manifest mutation requires explicit operator confirmation");
 
@@ -650,6 +650,7 @@ try
     }
 
     await RegistryRecoveryTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.RegistryManifestStrictTests.RunAsync(Check, root);
 
     ToolDescriptorInventoryTests.Run(Check);
     SyntheticCliExampleInventoryTests.Run(Check);

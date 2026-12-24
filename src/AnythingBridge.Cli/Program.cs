@@ -265,6 +265,46 @@ namespace AnythingBridge
             }
         }
 
+        // The public CLI selects the operator's standard registry. The internal
+        // directory parameter lets fixtures exercise the same command parser on
+        // a disposable registry without touching the operator's real files.
+        internal static async Task<int> RunManifestAsync(
+            string[] args, string directory, TextWriter output, TextWriter error)
+        {
+            try
+            {
+                if (args is ["manifest", "export"])
+                {
+                    await output.WriteLineAsync(await Registry.ExportAsync(directory));
+                    return 0;
+                }
+                if (args is ["manifest", "import", var path, "--confirm"])
+                {
+                    await Registry.ImportAsync(directory, path);
+                    return 0;
+                }
+                if (args is ["manifest", "restore", "--confirm"])
+                {
+                    await Registry.RestoreAsync(directory);
+                    return 0;
+                }
+                if (args is ["manifest", "restore-exact", "--confirm"])
+                {
+                    await Registry.RestoreExactAsync(directory);
+                    return 0;
+                }
+
+                await error.WriteLineAsync("Usage: anything manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm");
+                return 2;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
+                ArgumentException or NotSupportedException or System.Security.SecurityException)
+            {
+                await error.WriteLineAsync("Operation failed.");
+                return 1;
+            }
+        }
+
         public static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error) =>
             RunAsync(args, Console.In, Console.IsInputRedirected, output, error);
 
@@ -278,7 +318,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 0;
             }
 
@@ -322,27 +362,12 @@ namespace AnythingBridge
                     return 0;
                 }
 
-                if (args is ["manifest", "export"])
-                {
-                    await output.WriteLineAsync(await Registry.ExportAsync(Registry.DefaultDirectory));
-                    return 0;
-                }
-
-                if (args is ["manifest", "import", var path, "--confirm"])
-                {
-                    await Registry.ImportAsync(Registry.DefaultDirectory, path);
-                    return 0;
-                }
+                if (args.Length > 0 && args[0] == "manifest")
+                    return await RunManifestAsync(args, Registry.DefaultDirectory, output, error);
 
                 if (args is ["unregister", "gh", "--confirm"])
                 {
                     await Registry.UnregisterAsync(Registry.DefaultDirectory);
-                    return 0;
-                }
-
-                if (args is ["manifest", "restore", "--confirm"])
-                {
-                    await Registry.RestoreAsync(Registry.DefaultDirectory);
                     return 0;
                 }
 
@@ -369,7 +394,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

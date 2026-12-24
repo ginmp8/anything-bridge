@@ -5,7 +5,7 @@ namespace AnythingBridge;
 public static class Registry
 {
     private const int SchemaVersion = 2;
-    private const int MaximumBytes = 32 * 1024;
+    private const int MaximumBytes = RegistryManifestValidator.MaximumBytes;
     private const string InventoryTrust = "inventory-only";
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private sealed record Catalog(int Version, List<Integration> Integrations, string? Trust = null, string? Source = null);
@@ -69,6 +69,21 @@ public static class Registry
         await WriteAsync(directory, MakeCatalog(backup.Integrations, "restore"), preserveCurrent: false);
     }
 
+    /// <summary>
+    /// Restores the validated backup's exact bytes without rotating or rewriting
+    /// the backup. This is an explicit rollback mode; the ordinary RestoreAsync
+    /// continues to normalize the catalog to the current schema and provenance.
+    /// </summary>
+    public static async Task RestoreExactAsync(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        await using var fileLock = await AcquireLockAsync(Path.Combine(directory, ".registry.lock"));
+        var snapshot = await ReadSnapshotAsync(Backup(directory));
+        // Validate and promote the same bounded snapshot so path replacement or
+        // a later read cannot change what is installed after validation.
+        await WriteExactAsync(directory, snapshot.Bytes);
+    }
+
     private static Catalog MakeCatalog(List<Integration> entries, string source) =>
         new(SchemaVersion, entries, InventoryTrust, source);
 
@@ -90,6 +105,10 @@ public static class Registry
     }
 
     private static async Task<Catalog> ReadAsync(string path,
+        CancellationToken cancellationToken = default, Action<CancellationToken>? afterBoundedRead = null) =>
+        (await ReadSnapshotAsync(path, cancellationToken, afterBoundedRead)).Catalog;
+
+    private static async Task<(Catalog Catalog, byte[] Bytes)> ReadSnapshotAsync(string path,
         CancellationToken cancellationToken = default, Action<CancellationToken>? afterBoundedRead = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -99,13 +118,17 @@ public static class Registry
         cancellationToken.ThrowIfCancellationRequested();
         if (stream.Length > MaximumBytes)
             throw new JsonException("Registry exceeds the size limit.");
-        var bytes = new byte[MaximumBytes + 1];
-        var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, cancellationToken);
+        var buffer = new byte[MaximumBytes + 1];
+        var count = await stream.ReadAtLeastAsync(buffer, buffer.Length, false, cancellationToken);
         afterBoundedRead?.Invoke(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         if (count > MaximumBytes)
             throw new JsonException("Registry exceeds the size limit.");
-        var catalog = JsonSerializer.Deserialize<Catalog>(bytes.AsSpan(0, count), Options)
+
+        var bytes = buffer.AsMemory(0, count).ToArray();
+        RegistryManifestValidator.Validate(bytes);
+        cancellationToken.ThrowIfCancellationRequested();
+        var catalog = JsonSerializer.Deserialize<Catalog>(bytes, Options)
             ?? throw new JsonException("Registry is empty.");
         cancellationToken.ThrowIfCancellationRequested();
         if (catalog.Version is not (1 or SchemaVersion) ||
@@ -115,8 +138,11 @@ public static class Registry
             catalog.Integrations.Any(i => i is null || !GhExecutableIdentity.TryCreate(i).IsValid))
             throw new JsonException("Invalid or unsupported registry.");
         cancellationToken.ThrowIfCancellationRequested();
-        return catalog;
+        return (catalog, bytes);
     }
+
+    private static Task WriteExactAsync(string directory, ReadOnlyMemory<byte> bytes) =>
+        WriteSnapshotAsync(directory, bytes, preserveCurrent: false, ".registry-exact-", null);
 
     private static async Task ReplaceAsync(
         string directory,
@@ -129,22 +155,42 @@ public static class Registry
         await WriteAsync(directory, replacement, preserveCurrent: true, afterStageClosed: afterStageClosed);
     }
 
-    private static async Task WriteAsync(
+    private static Task WriteAsync(
         string directory,
         Catalog catalog,
         bool preserveCurrent,
-        Func<string, Task>? afterStageClosed = null)
+        Func<string, Task>? afterStageClosed = null) =>
+        WriteSnapshotAsync(directory, JsonSerializer.SerializeToUtf8Bytes(catalog, Options),
+            preserveCurrent, ".registry-", afterStageClosed);
+
+    // The ordinary writer and exact rollback share the same owned, bounded
+    // staging discipline. Neither ever publishes a partially written stage.
+    private static async Task WriteSnapshotAsync(string directory, ReadOnlyMemory<byte> bytes,
+        bool preserveCurrent, string stagePrefix, Func<string, Task>? afterStageClosed)
     {
-        var temporary = Path.Combine(directory, $".registry-{Guid.NewGuid():N}.tmp");
+        if (bytes.Length is <= 0 or > MaximumBytes)
+            throw new JsonException("Registry is empty or exceeds the size limit.");
+        var temporary = Path.Combine(directory, $"{stagePrefix}{Guid.NewGuid():N}.tmp");
         var live = Live(directory);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(catalog, Options);
-        if (bytes.Length > MaximumBytes)
-            throw new JsonException("Registry exceeds the size limit.");
+        var ownsTemporary = false;
         try
         {
-            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            var options = new FileStreamOptions
             {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 4096,
+                Options = FileOptions.Asynchronous
+            };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+            await using (var stream = new FileStream(temporary, options))
+            {
+                ownsTemporary = true;
                 await stream.WriteAsync(bytes);
+                await stream.FlushAsync();
                 stream.Flush(flushToDisk: true);
             }
 
@@ -155,10 +201,16 @@ public static class Registry
                 File.Replace(temporary, live, Backup(directory));
             else
                 File.Move(temporary, live, overwrite: !preserveCurrent);
+            ownsTemporary = false;
         }
         finally
         {
-            File.Delete(temporary);
+            if (ownsTemporary)
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 

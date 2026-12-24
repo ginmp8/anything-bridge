@@ -40,10 +40,19 @@ prints the supported syntax.
 Use `manifest export` to print the versioned inventory JSON, and
 `manifest import <file> --confirm` to replace inventory from a validated file.
 `unregister gh --confirm` clears the inventory. `manifest restore --confirm`
-restores the last valid backup, even if the current catalog is corrupt.
-Version 1 catalogs remain readable; exports and writes use version 2.
-Mutations are serialized, the current catalog is replaced atomically, and
-normal writes refuse to overwrite invalid data. The manifest carries no grants.
+restores the last valid backup, even if the current catalog is corrupt,
+normalizing it to version 2 with restore provenance. Use the explicit
+`manifest restore-exact --confirm` mode to reinstall the previously promoted,
+validated backup byte for byte without rewriting the backup. Version 1 catalogs
+remain readable; exports and ordinary writes use version 2. Exact restore
+preserves the original version, formatting and provenance, including ignored
+legacy v1 metadata; subsequent export still normalizes v1 to inventory-only.
+Both format versions require strict, bounded JSON with exact property names
+and no unknown or duplicate properties. Mutations are serialized by the local
+cooperative lock, stage and flush before atomically promoting, and normal
+writes refuse to overwrite invalid data. The manifest carries no grants.
+See [manifest validation and recovery](docs/registry-manifests.md) for commands,
+compatibility, recovery checks and limitations.
 
 The fingerprint is untrusted inventory metadata, not publisher trust or an
 authorization grant. The registry is untrusted local data and registration
