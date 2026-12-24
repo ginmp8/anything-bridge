@@ -630,6 +630,7 @@ try
     await AnythingBridge.Tests.StreamableHttpSdkIntegrationTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogCommandTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpDeadlineTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);
 

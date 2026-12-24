@@ -40,6 +40,22 @@ if (args.Length > 0 && args[0] == "init-http-receipts")
     }
 }
 
+if (args.Length > 0 && args[0] == "serve-http-scoped")
+{
+    if (args is not ["serve-http-scoped", var portText, var catalogPath, var grantsPath, "--confirm"] ||
+        !int.TryParse(portText, out var port) ||
+        !ScopedIntegrationHttp.IsValidConfiguration(port, catalogPath, grantsPath))
+    {
+        Console.Error.WriteLine("Usage: anything serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+        return 2;
+    }
+
+    // This entry point never consults the legacy global/token/grant/receipt environment
+    // variables. Only the two explicitly selected operator files confer scoped access.
+    await ScopedIntegrationHttp.RunAsync(port, catalogPath, grantsPath, new ScopedIntegrationDispatcher());
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == "serve-http")
 {
     if (args is not ["serve-http", var portText, var sha, var account, var owner, var repository, "--confirm"] ||
@@ -262,7 +278,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 0;
             }
 
@@ -353,7 +369,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

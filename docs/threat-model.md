@@ -8,7 +8,7 @@ This is a local prototype. Do not use it as a production security boundary.
 | Inventory | Validated bounded JSON, serialized cooperative writes, explicit recovery, no grants; metadata preflight propagates request cancellation through reads | Registry directory is not tamper-proof; other local processes with the same access are outside the model |
 | Help | Fixed read-only inspection commands, fresh bounded fingerprint validation and cancellation check before each start, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
 | Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime; final profile/identity and cancellation checks | The trusted local GitHub CLI profile is operated by the user; profile and executable checks cannot prevent a local pathname/content race; interoperability with every credential store or OS is not proven |
-| Scoped gateway catalog/policy | Separate bounded typed catalog and digest grants bound to an exact ID, generation and configuration fingerprint; fresh snapshots on policy use, explicit registration starts disabled | Operator files are not a cross-file transaction or tamper-proof audit/rollback anchor; catalog listing is not execution authority, and the SDK multi-adapter HTTP handler is a separate slice |
+| Scoped gateway catalog/policy | Separate bounded typed catalog and digest grants bound to an exact ID, generation and configuration fingerprint; fresh snapshots on policy use, explicit registration starts disabled | Operator files are not a cross-file transaction or tamper-proof audit/rollback anchor; catalog listing is not execution authority; final scoped check and subsequent typed adapter preflight are not atomic with external file replacement |
 | Stdio | Explicit scope and trusted local launcher; one tool without caller parameters | No independent client pairing; do not put a proxy in front of the process |
 | HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | An operator may use one token or a file of expiring client digests; revocation is checked before dispatch, does not cancel in-flight work, and does not prevent replay of a stolen active bearer token |
 
@@ -60,7 +60,13 @@ snapshots before returning a candidate or reauthorizing a prior candidate.
 Treat these as cooperative local operator files: no global tool disclosure,
 arbitrary command authority, process execution, or guarantee against a
 privileged editor racing or rolling back state follows from the catalog alone.
-Actual SDK gateway dispatch requires its own final recheck and test evidence.
+The separate opt-in scoped gateway uses dynamic SDK list/call handlers (no
+static global tool collection), request-derived authenticated bearer digests,
+exact reauthorization immediately before typed adapter dispatch, and verifies
+actual executable pins at the adapter. The original single-tool endpoint is
+unchanged. File revocation during later adapter preflight or after admission
+is not atomic with execution, and the scoped endpoint does not implement the
+legacy receipt journal or a new external pairing protocol.
 
 Never bind or forward the service outside loopback. Protect the registry,
 credential profile and token using normal OS user permissions. Do not log the

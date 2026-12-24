@@ -1,9 +1,9 @@
 # Scoped integration catalog and grant binding (#18)
 
-This opt-in operator catalog is independent of the legacy one-entry
-`Registry`. It does **not** create a new MCP endpoint or grant execution.
-The next gateway slice must call the typed adapters through a per-client
-list/call handler; discovering an entry is not proof that it ran.
+This opt-in operator catalog and scoped HTTP gateway are independent of the
+legacy one-entry `Registry` and single-tool HTTP endpoint. Catalog registration
+and discovery alone do **not** grant execution; a separate exact per-client
+binding and request-time reauthorization are required.
 
 ## Local operator commands
 
@@ -39,9 +39,9 @@ The catalog file has exactly `version` and `integrations`; each row has `id`,
 `account`, `owner`, and `repository` only for `github_repository_metadata`.
 The other recognized kind is `dotnet_sdk_inventory`. No caller argument mapping
 or additional fields are recognized. File parsing validates descriptor shape,
-not executable bytes or publisher trust. A future adapter must revalidate the
+not executable bytes or publisher trust. The typed runtime adapters revalidate
 actual executable identity and, for .NET, the supported standard host before
-any execution.
+execution.
 
 The versioned canonical fingerprint includes the ID, generation, integration kind, pinned path
 and hash, and typed scope fields; enabled state is intentionally excluded.
@@ -107,12 +107,38 @@ admitted operations are not guaranteed to be stopped by external file
 replacement; same-user/administrator tampering and filesystem races remain
 outside the trust model.
 
-For the future HTTP gateway, list and call must be filtered dynamically by
-the authenticated principal and current binding. Do not register the entire
-catalog through a global MCP `ToolCollection`, because that collection can
-augment list results and take precedence over the scoped call handler.
-No generic shell, caller-selected commands, raw stored tokens or automatic
-execution authority is added here.
+## Opt-in local scoped gateway
+
+After explicitly enabling intended integrations and provisioning the separate
+scoped grants, launch the endpoint using two different protected local files:
+
+```text
+anything serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+```
+
+Connect to `http://127.0.0.1:<port>/mcp` using MCP Streamable HTTP and the
+client's independent 64-hex bearer token. Do not forward or expose the service
+outside literal loopback. The server accepts at most one authenticated POST
+per bearer and two in total; simultaneous backend calls fail busy rather than
+queue. Requests carrying the legacy `Anything-Bridge-Operation-Id` receipt
+header are rejected because receipt semantics are not supported here. The SDK
+handlers list only tools matching current bindings; their names are exact catalog IDs, accept no arguments, and are not
+registered in a global `ToolCollection`. Calls select the current exact
+integration and reauthorize immediately before typed adapter dispatch. The
+repository metadata adapter targets only its operator-pinned CLI, profile,
+account and repository; the .NET adapter targets only the standard Windows
+host and its fixed `--list-sdks` operation. Unknown or unauthorized tool IDs
+and invalid arguments fail closed. No generic shell, caller-selected commands,
+raw stored tokens, or automatic execution authority is added here.
+
+This does not convert the legacy receipt journal or grant manager into a
+scoped-gateway implementation. The new gateway is stateless; it provides no
+external interactive pairing, OAuth, write operation, replay/receipt guarantee
+or cancellation of admitted operations on later grant-file replacement. A
+revocation or altered binding observed at the final scoped check prevents that
+dispatch; a file replacement during subsequent adapter preflight or after
+admission is not an atomic revocation/start boundary. The adapter's original
+pin/account and process-start validation remain separate safeguards.
 
 ## Verification
 
@@ -121,5 +147,19 @@ The catalog and scope fixtures use private temporary operator files,
 synthetic digests, inert identities, and catalog/grant mutations. The
 operator CLI check uses a fingerprint-only gh fixture (and checks standard
 Windows host registration where available), not a live authenticated command.
-Actual multi-integration HTTP calls through two typed adapters require their
-own tests and evidence; this lot alone does not complete #18.
+The scoped HTTP fixture creates two independent official SDK clients and
+separate exact bearer grants. Both call the production repository-metadata
+adapter with distinct pinned inert test files and a credential-free profile;
+its test-only starter checks the exact real invocation before substituting
+an inert local fixture process, and the real backend captures and parses
+its output. On Windows, B additionally calls the actual standard pinned
+.NET host through the real bounded runner; the fixture checks the fixed
+`--list-sdks` invocation and the parsed inventory. On non-Windows an inert
+.NET descriptor is discoverable to its explicitly authorized client, but
+its call is denied before launch. SDK discovery, guessed IDs, malformed
+arguments, hot changes to scope and generation, revocation, disabled/removed
+items, the no-wait backend gate, the bearer POST limit, and receipt-header
+rejection are exercised. These are local/hosted fixture tests, not evidence
+of an authenticated external gh account or clean-machine pairing; consult
+exact-revision CI before claiming a pass. #18 dependencies and release
+acceptance remain open.
