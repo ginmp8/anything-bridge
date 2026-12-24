@@ -1,0 +1,107 @@
+# Generate a reviewed MCP tool and serve it over stdio (#15/#10)
+
+The generator supports two deliberately closed reviewed operations from
+already installed CLIs. It does not transpile, regenerate, install, run,
+or grant authority to an arbitrary CLI.
+
+```text
+anything generate mcp gh
+anything generate mcp dotnet
+```
+
+The output is versioned inventory-only JSON with the canonical tool name,
+description, annotations, closed MCP input schema, fixed adapter argv
+mapping, and structured result/error contract. It is a passive contract,
+not an executable manifest or an authorization grant. The same reviewed
+contract supplies the stdio tool descriptor; the server does not read an
+arbitrary generated file and turn it into commands.
+
+| Generator | MCP tool | Adapter |
+| --- | --- | --- |
+| `gh` | `github_repository_metadata` | Fixed `gh repo view github.com/<owner>/<repo> --json name,description,url,visibility,isPrivate,defaultBranchRef`; the executable, account and repository are exact operator-selected pins. |
+| `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard administrator-managed Windows host. The schema may be generated on other systems, but the actual adapter refuses a non-Windows launch. |
+
+Both operations take **no caller arguments**. Nested flags like `repo`
+or `owner`, unexpected properties, arbitrary command names, unsupported
+CLIs, and resource/argv overrides are not part of the contract. Fixed
+nested CLI command and flags are wired into the typed adapter; no shell,
+arbitrary execution or discovered-but-unreviewed command is accepted.
+
+## Bind a particular local client
+
+Follow [scoped gateway catalog and grant binding](scoped-gateway-catalog.md)
+to register the intended typed integration with its actual pin, explicitly
+enable it, and configure a separate versioned local grant file with that
+integration's ID, generation and scope fingerprint. Use two distinct
+absolute local paths in protected directories. Registration and generation
+do not grant access. A valid grant may contain zero scopes.
+
+Configure a trusted local MCP launcher to set a **process-only** environment
+variable `ANYTHING_BRIDGE_STDIO_TOKEN` to that client's own 32-byte
+random bearer credential represented as 64 hex characters. Store only its
+digest in the explicit scoped grant file. Do not type the bearer into
+argv, expose it in configuration screenshots, print it, persist it in
+generated files, or use a legacy HTTP token as a fallback. Use the trusted
+launcher's protected secret environment configuration rather than a shell
+command embedding it.
+
+Configure the launcher to run this command (replace the placeholders, but
+never put the token on the command line):
+
+```text
+anything serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+```
+
+The launcher starts one local SDK stdio process. The CLI consumes its
+credential into a request-authority digest, clears the environment variable
+before server and adapter execution, and does not print the credential.
+The same generated descriptor is exposed only while the chosen exact
+catalog scope is enabled and bound to that digest. An authenticated client
+without the exact binding receives no listed tool and cannot invoke it.
+The server has no global/static tool collection. It reloads the current
+catalog/grant binding for discovery and checks it again immediately before
+typed adapter dispatch; an operator may revoke the scope or remove the
+credential without restarting a still-connected process. A call cannot
+choose an integration ID, executable path, repo, directory or flags.
+A denied call yields a generic MCP error and does not launch an adapter.
+There is one immediate backend admission slot, with no queue.
+
+The production adapters independently verify the exact executable identity
+and scope and use their existing fixed, scrubbed process start contract,
+bounded capture, cancellation and timeout. Stdout is reserved for SDK
+protocol messages. Stderr and tool errors do not echo raw local command
+output or the bearer. The original `serve-stdio`, scoped HTTP endpoint,
+and fixed .NET and Git tools are unchanged.
+
+## Verification and remaining boundaries
+
+Use the exact-revision Release suite:
+
+```text
+dotnet restore AnythingBridge.slnx --locked-mode
+dotnet build AnythingBridge.slnx --no-restore --configuration Release
+dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
+```
+
+The generated stdio fixtures launch real independent official C# MCP SDK
+clients over a child's stdio. The GitHub typed-adapter fixture verifies its
+actual fixed pinned process invocation and synthetic profile, substituting
+only an inert local metadata-producing subprocess at the start seam; it
+uses no live account. On Windows the actual standard .NET host can be
+called through its bounded runner, and on other platforms that adapter
+must fail before launch. The tests exercise the exact closed contract and
+scope/authorization negatives, including a grant change between list and
+call; consult exact CI results before claiming execution/pass.
+
+This demo maps two explicitly reviewed fixed operations, not arbitrary CLIs
+or dynamically generated command execution. The local launcher remains a
+trusted actor and must not proxy stdio outside the local machine. Process
+environment and memory are not a tamper-proof secret store; the environment
+variable is cleared but erasure of immutable managed strings is not
+guaranteed. Grant and catalog files are independently validated snapshots;
+a revocation observed before dispatch denies the call, but a file
+replacement during subsequent adapter preflight or in-flight execution is
+not an atomic revocation/OS-start boundary. External client pairing, live
+authenticated gh, broader CLI coverage and clean Windows acceptance remain
+separate. No merge, release, or completion of #15/#10 is claimed by merely
+generating a schema.

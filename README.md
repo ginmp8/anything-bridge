@@ -109,6 +109,30 @@ rejected request-time repository changes, and retrieved public metadata from
 `ginmp8/anything-bridge` using the installed GitHub CLI. The automated suite uses
 a fixture and does not need credentials.
 
+## Generate a reviewed MCP tool and run it over local stdio
+
+```text
+anything generate mcp gh
+anything generate mcp dotnet
+anything serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+```
+
+Generation returns a versioned inventory-only schema for the reviewed
+GitHub repository metadata or standard Windows .NET SDK inventory adapter.
+It does not run a CLI, select an executable, store a credential or grant
+permission. To serve it, the trusted local launcher uses an enabled entry in
+the separate scoped catalog, an exact client grant, and passes its own secret
+only through the protected child-process environment variable
+`ANYTHING_BRIDGE_STDIO_TOKEN`. The server consumes and clears that variable
+before dispatch and checks the current binding for discovery and every call.
+The generated tool has a closed argument-free schema; all executable paths,
+repository/account and command arguments remain operator-owned.
+
+See [generated MCP over stdio](docs/generated-mcp-stdio.md) for the contracts,
+setup, version/platform boundaries, reproducible checks and limitations.
+This optional mode does not change the older `serve-stdio` or other MCP
+entry points.
+
 ## Single-client MCP over loopback HTTP
 
 An operator can configure an independent machine-generated token of 32 random

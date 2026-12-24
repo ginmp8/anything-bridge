@@ -1,5 +1,41 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 using AnythingBridge;
+
+if (args.Length > 0 && args[0] == "serve-stdio-generated")
+{
+    if (args is not ["serve-stdio-generated", var cli, var integrationId, var catalogPath, var grantsPath, "--confirm"] ||
+        !GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null ||
+        !GeneratedMcpStdio.IsValidConfiguration(cli, integrationId, catalogPath, grantsPath))
+    {
+        Console.Error.WriteLine("Usage: anything serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+        return 2;
+    }
+
+    var digest = GeneratedMcpStdioLauncher.TryTakeTokenDigest();
+    if (digest is null)
+    {
+        Console.Error.WriteLine("The generated stdio launcher requires a valid scoped credential.");
+        return 2;
+    }
+
+    try
+    {
+        await GeneratedMcpStdio.RunAsync(contract, integrationId, catalogPath, grantsPath, digest,
+            new ScopedIntegrationDispatcher());
+        return 0;
+    }
+    catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or
+        JsonException or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+    {
+        Console.Error.WriteLine("The generated stdio server could not run.");
+        return 1;
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(digest);
+    }
+}
 
 if (args.Length > 0 && args[0] == "serve-stdio")
 {
@@ -318,7 +354,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 0;
             }
 
@@ -346,6 +382,18 @@ namespace AnythingBridge
                     }
 
                     await output.WriteLineAsync(JsonSerializer.Serialize(integration, JsonOptions));
+                    return 0;
+                }
+
+                if (args is ["generate", "mcp", var cli])
+                {
+                    if (!GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null)
+                    {
+                        await error.WriteLineAsync("Usage: anything generate mcp <gh|dotnet>");
+                        return 2;
+                    }
+
+                    await output.WriteLineAsync(contract.ToJson());
                     return 0;
                 }
 
@@ -394,7 +442,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

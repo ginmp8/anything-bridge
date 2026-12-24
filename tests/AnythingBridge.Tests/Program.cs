@@ -9,6 +9,11 @@ if (args is ["--gh-command-inspector-output-fixture", var inspectorFixtureKind])
 if (args is ["--gh-http-output-fixture", var outputFixtureStream, var outputFixturePipe])
     return await AnythingBridge.Tests.GhHttpOutputLimitTests.RunOutputFixtureAsync(outputFixtureStream, outputFixturePipe);
 
+if (args is ["--generated-mcp-stdio-fixture", var generatedCli, var generatedId,
+    var generatedCatalog, var generatedGrants, var generatedFixtureRoot])
+    return await AnythingBridge.Tests.GeneratedMcpStdioTests.RunChildAsync(
+        generatedCli, generatedId, generatedCatalog, generatedGrants, generatedFixtureRoot);
+
 if (args is ["--gh-http-metadata-fixture", var ghMarker])
     return AnythingBridge.Tests.GhHttpBackendTests.RunMetadataFixture(ghMarker);
 
@@ -631,6 +636,8 @@ try
     await AnythingBridge.Tests.ScopedIntegrationCatalogTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogCommandTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.GeneratedMcpContractTests.RunAsync(Check);
+    await AnythingBridge.Tests.GeneratedMcpStdioTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpDeadlineTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);
 

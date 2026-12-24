@@ -9,7 +9,7 @@ This is a local prototype. Do not use it as a production security boundary.
 | Help | Fixed read-only inspection commands, fresh bounded fingerprint validation and cancellation check before each start, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
 | Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime; final profile/identity and cancellation checks | The trusted local GitHub CLI profile is operated by the user; profile and executable checks cannot prevent a local pathname/content race; interoperability with every credential store or OS is not proven |
 | Scoped gateway catalog/policy | Separate bounded typed catalog and digest grants bound to an exact ID, generation and configuration fingerprint; fresh snapshots on policy use, explicit registration starts disabled | Operator files are not a cross-file transaction or tamper-proof audit/rollback anchor; catalog listing is not execution authority; final scoped check and subsequent typed adapter preflight are not atomic with external file replacement |
-| Stdio | Explicit scope and trusted local launcher; one tool without caller parameters | No independent client pairing; do not put a proxy in front of the process |
+| Stdio | Legacy explicit scope and trusted local launcher; optional generated mode consumes a separate launcher credential and freshly checks exact scoped grants for a single typed tool with no caller arguments | The launcher process environment and OS user remain trusted; local stdio is not remote pairing and must not be proxied |
 | HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | An operator may use one token or a file of expiring client digests; revocation is checked before dispatch, does not cancel in-flight work, and does not prevent replay of a stolen active bearer token |
 
 For the fixed repository metadata backend, the final active-profile and
@@ -67,6 +67,20 @@ actual executable pins at the adapter. The original single-tool endpoint is
 unchanged. File revocation during later adapter preflight or after admission
 is not atomic with execution, and the scoped endpoint does not implement the
 legacy receipt journal or a new external pairing protocol.
+
+The generated stdio mode uses the same closed adapter contract for the
+inventory-only generator and dynamic SDK handlers. The separate local
+launcher credential is consumed into a digest and cleared from this process's
+environment before adapter construction; it is never an argument, schema
+field, generated artifact or reported diagnostic. The child adapters
+construct their own scrubbed process environments. Disclosure to a privileged
+same-user process that can read the launcher environment or memory is outside
+the model; clearing an environment variable does not prove erasure of an
+immutable managed string. List/call authorization reloads the exact scoped
+binding; revocation observed at the final scoped check denies dispatch, not
+an operation admitted before a later external file change. There is no
+general CLI-to-shell execution, implicit grant, external pairing, or
+receipt/replay guarantee from generation.
 
 Never bind or forward the service outside loopback. Protect the registry,
 credential profile and token using normal OS user permissions. Do not log the
