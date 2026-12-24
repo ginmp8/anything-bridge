@@ -4,12 +4,33 @@ This is a local prototype. Do not use it as a production security boundary.
 
 | Boundary | Implemented control | Remaining limitation |
 | --- | --- | --- |
-| Executable discovery | Bounded search and hash; rejects incomplete identity | Hashes do not prove publisher trust; executable replacement before OS process start is still possible |
+| Executable discovery | Bounded search and hash; rejects incomplete identity; metadata backend revalidates before the final grant/start handoff | Hashes do not prove publisher trust or bind a verified file handle atomically to process launch; executable replacement before OS process start is still possible |
 | Inventory | Validated bounded JSON, serialized cooperative writes, explicit recovery, no grants | Registry directory is not tamper-proof; other local processes with the same access are outside the model |
 | Help | Fixed read-only inspection commands, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
-| Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime | The trusted local GitHub CLI profile is operated by the user; interoperability with every credential store or OS is not proven |
+| Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime; final profile/identity and cancellation checks | The trusted local GitHub CLI profile is operated by the user; profile and executable checks cannot prevent a local pathname/content race; interoperability with every credential store or OS is not proven |
 | Stdio | Explicit scope and trusted local launcher; one tool without caller parameters | No independent client pairing; do not put a proxy in front of the process |
 | HTTP | Literal `127.0.0.1`, exact Host and port, no browser Origin, constant-time token digest comparison | An operator may use one token or a file of expiring client digests; revocation is checked before dispatch, does not cancel in-flight work, and does not prevent replay of a stolen active bearer token |
+
+For the fixed repository metadata backend, the final active-profile and
+executable fingerprint rechecks run outside the policy lock with a separate
+cooperative 10-second validation budget. That budget and request cancellation
+are checked again under the same in-memory lock that orders grant revocation
+and synchronous process startup. If either has expired at the last token check,
+the starter is not invoked; a revoked grant also does not start it.
+An expired validation budget is reported as a timeout, not as observed
+executable drift. The synchronous policy monitor and OS filesystem/process
+operations are not guaranteed to be interruptible or hard-real-time; a stalled
+monitor cannot be forced to return by this budget, but an expired validation is rejected by the token check after the monitor
+becomes available. Running-process
+timeout and output limits are unchanged.
+
+The final check narrows the check-to-launch window; it does not eliminate it.
+The inspected stream is closed before the OS launches the executable by its
+pathname. A same-user or privileged process may change the file, parent
+directory, links or local `hosts.yml` after validation, and request cancellation
+may arrive after the final token check. A matching SHA-256 is not a publisher
+signature or proof of account ownership. The local profile is trusted operator
+configuration, not an immutable authentication snapshot.
 
 Never bind or forward the service outside loopback. Protect the registry,
 credential profile and token using normal OS user permissions. Do not log the

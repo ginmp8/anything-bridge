@@ -48,8 +48,13 @@ normal writes refuse to overwrite invalid data. The manifest carries no grants.
 The fingerprint is untrusted inventory metadata, not publisher trust or an
 authorization grant. The registry is untrusted local data and registration
 **does not authorize execution**. Dispatch rechecks the executable fingerprint
-before starting it, with a remaining filesystem race between that check and
-process start. Protect the registry directory with normal OS user permissions.
+before starting it. The repository metadata backend repeats the profile and
+fingerprint checks with a cooperative 10-second final validation budget,
+then checks cancellation and that budget in the grant-locked dispatch callback
+before invoking the process starter. The final path-based check and launch are
+not atomic; file, directory and profile changes can still race the OS launch.
+Protect the registry directory with normal OS user permissions. See the
+[threat model](docs/threat-model.md) for the residual boundaries.
 
 `inspect-gh` requires the local operator to supply the registered SHA-256 and
 `--confirm`. It runs fixed help/version commands for the root, `repo`, and

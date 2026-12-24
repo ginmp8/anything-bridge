@@ -33,20 +33,28 @@ internal sealed record RepositoryMetadataBackendResult(
 internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBackend
 {
     private static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan FinalValidationTimeout = TimeSpan.FromSeconds(10);
     private const int MaximumOutputCharacters = 256 * 1024;
     private const string JsonFields = "name,description,url,visibility,isPrivate,defaultBranchRef";
     private readonly TrustedGhProfile _trustedProfile;
     private readonly Func<Process, bool> _processStarter;
+    private readonly Action? _beforeFinalValidation;
+    private readonly Action<CancellationToken>? _beforeDispatch;
 
     public GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile)
         : this(trustedProfile, static process => process.Start())
     {
     }
 
-    internal GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile, Func<Process, bool> processStarter)
+    // Internal seams allow deterministic tests of changes in the pre-start window.
+    // Production construction supplies no hooks.
+    internal GhRepositoryMetadataBackend(TrustedGhProfile trustedProfile, Func<Process, bool> processStarter,
+        Action? beforeFinalValidation = null, Action<CancellationToken>? beforeDispatch = null)
     {
         _trustedProfile = trustedProfile ?? throw new ArgumentNullException(nameof(trustedProfile));
         _processStarter = processStarter ?? throw new ArgumentNullException(nameof(processStarter));
+        _beforeFinalValidation = beforeFinalValidation;
+        _beforeDispatch = beforeDispatch;
     }
 
     public async Task<RepositoryMetadataBackendResult> FetchAsync(
@@ -61,7 +69,10 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
 
         try
         {
-            if (!await _trustedProfile.IsActiveAccountAsync(cancellationToken))
+            cancellationToken.ThrowIfCancellationRequested();
+            var activeAccount = await _trustedProfile.IsActiveAccountAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!activeAccount)
                 return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CredentialProfileMismatch);
         }
         catch (OperationCanceledException)
@@ -73,6 +84,7 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         try
         {
             current = await GhDiscovery.InspectAsync(executable.ExecutablePath, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException)
         {
@@ -89,17 +101,60 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         using var process = new Process { StartInfo = CreateStartInfo(executable, request.Repository, _trustedProfile) };
         RepositoryMetadataAuthorizationDecision? dispatchAuthorization = null;
         var started = false;
-        try
+        // Keep the final validation budget alive until the start handoff,
+        // including time waiting for the policy gate. Do not hold the grant
+        // lock during profile I/O or hashing. The deadline is cooperative;
+        // neither this nor the fingerprint makes path-based OS launch atomic.
+        using (var validationDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
         {
-            dispatchAuthorization = policy.AuthorizeAtDispatch(
-                request,
-                executable,
-                () => started = _processStarter(process));
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
-                                          IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.ExecutableUnavailable, dispatchAuthorization);
+            validationDeadline.CancelAfter(FinalValidationTimeout);
+            var validationToken = validationDeadline.Token;
+            try
+            {
+                _beforeFinalValidation?.Invoke();
+                validationToken.ThrowIfCancellationRequested();
+
+                var activeAccount = await _trustedProfile.IsActiveAccountAsync(validationToken);
+                validationToken.ThrowIfCancellationRequested();
+                if (!activeAccount)
+                    return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CredentialProfileMismatch);
+
+                var finalInventory = await GhDiscovery.InspectAsync(executable.ExecutablePath, validationToken);
+                validationToken.ThrowIfCancellationRequested();
+                var finalIdentity = GhExecutableIdentity.TryCreate(finalInventory);
+                if (!finalIdentity.IsValid || !executable.Matches(finalIdentity.Value))
+                    return RepositoryMetadataBackendResult.Failed(finalInventory is null
+                        ? RepositoryMetadataFailureCode.ExecutableUnavailable
+                        : RepositoryMetadataFailureCode.ExecutableChanged);
+
+                _beforeDispatch?.Invoke(validationToken);
+                validationToken.ThrowIfCancellationRequested();
+                dispatchAuthorization = policy.AuthorizeAtDispatch(
+                    request,
+                    executable,
+                    () =>
+                    {
+                        // The policy lock keeps revocation and start ordered;
+                        // check both request cancellation and validation age
+                        // again in case the handoff waited for the gate.
+                        validationToken.ThrowIfCancellationRequested();
+                        started = _processStarter(process);
+                    });
+            }
+            catch (OperationCanceledException)
+            {
+                var code = cancellationToken.IsCancellationRequested
+                    ? RepositoryMetadataFailureCode.Cancelled
+                    : validationDeadline.IsCancellationRequested
+                        ? RepositoryMetadataFailureCode.TimedOut
+                        : RepositoryMetadataFailureCode.CommandFailed;
+                return RepositoryMetadataBackendResult.Failed(code, dispatchAuthorization);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
+                                              IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.ExecutableUnavailable, dispatchAuthorization);
+            }
         }
 
         if (!dispatchAuthorization.Allowed)

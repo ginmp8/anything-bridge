@@ -440,6 +440,7 @@ try
           staleIdentityDispatch.Authorization.Reason == RepositoryMetadataAuthorizationReason.Authorized &&
           staleIdentityDispatch.Authorization.Grant == replacementGrant && replacementStarterCalls == 1,
         "production backend rejects the replaced executable while the original grant remains valid and does not call the starter again");
+    await AnythingBridge.Tests.PreStartDispatchAdversarialTests.RunAsync(Check, root);
 
     var output = new StringWriter();
     var error = new StringWriter();
