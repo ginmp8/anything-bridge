@@ -13,6 +13,10 @@ if (args is ["--process-tree-leaf-fixture", var treeLeafPipe])
 if (args is ["--process-tree-control-fixture", var treeControlNonce])
     return AnythingBridge.Tests.ProcessTreeCancellationTests.RunControlFixture(treeControlNonce);
 
+var receiptFixtureExitCode = AnythingBridge.Tests.ExecutionReceiptJournalTests.TryRunFixture(args);
+if (receiptFixtureExitCode is not null)
+    return receiptFixtureExitCode.Value;
+
 if (args is ["--registry-write-fixture", var directory, var readyPath, var releasePath,
         var executablePath, var sha256])
 {
@@ -602,6 +606,7 @@ try
     await ScopedHttpAdmissionTests.VerifyInFlightCancellationAsync();
     Check(true, "in-flight HTTP backend cancellation and client isolation");
     await AnythingBridge.Tests.ProcessTreeCancellationTests.RunAsync(Check);
+    await AnythingBridge.Tests.ExecutionReceiptJournalTests.RunAsync(Check, root);
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
