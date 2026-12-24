@@ -113,6 +113,17 @@ cases, and fetched real public GitHub metadata. The automated suite runs
 credential-free denial checks. Interactive pairing and live checks on other
 platforms are not covered.
 
+### Optional execution receipts
+
+HTTP receipts are opt-in. Existing unkeyed requests retain their behavior. To
+initialize a protected local journal, use
+`anything init-http-receipts <absolute-directory> --confirm` and set
+`ANYTHING_BRIDGE_HTTP_RECEIPT_DIRECTORY` before starting `serve-http`.
+Clients that need receipt protection supply the explicit
+`Anything-Bridge-Operation-Id` header; see the
+[execution receipt contract, capacity, and limitations](docs/execution-receipts.md).
+The server does not automatically initialize, reset, or replay journal state.
+
 ## Separate local HTTP client grants
 
 Alternatively, set `ANYTHING_BRIDGE_HTTP_USE_GRANTS=1` and omit

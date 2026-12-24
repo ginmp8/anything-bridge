@@ -131,6 +131,23 @@ internal sealed class ExecutionReceiptJournal : IDisposable
         }
     }
 
+    /// <summary>Durably marks this client's currently pending receipt interrupted.</summary>
+    internal bool TryInterrupt(Guid clientId, Guid operationId)
+    {
+        ValidateIds(clientId, operationId);
+        lock (_gate)
+        {
+            EnsureUsable();
+            if (!_receipts.TryGetValue(operationId, out var receipt) ||
+                receipt.ClientId != clientId || receipt.State != ExecutionReceiptState.Pending)
+                return false;
+
+            _receipts[operationId] = receipt with { State = ExecutionReceiptState.Interrupted };
+            AppendRecord(ExecutionReceiptState.Interrupted, clientId, operationId);
+            return true;
+        }
+    }
+
     /// <summary>Unknown operations and operations belonging to other clients both return null.</summary>
     internal ExecutionReceiptState? GetState(Guid clientId, Guid operationId)
     {

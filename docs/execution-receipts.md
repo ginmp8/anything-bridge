@@ -1,56 +1,91 @@
-# Internal execution receipts
+# Opt-in HTTP execution receipts
 
-This is an internal building block for conservative interruption recovery (roadmap
-issue #27). It is not an HTTP integration or a new public command.
+This implements conservative interruption recovery for the existing authenticated
+loopback HTTP metadata tool (roadmap issue #27). It does not expose another
+command executor or grant permission to execute anything.
 
-## Contract
+## Operator setup
 
-- The trusted caller supplies a non-empty opaque operation ID and a non-empty
-  opaque identifier for the already-authorized client. An operation ID is not an
-  authorization credential. The caller must authenticate and authorize the
-  operation independently; this component makes no grant decision.
-- Initialize a new journal explicitly. Opening an existing journal must not
-  silently initialize, repair, or replace missing or invalid storage.
-- Admission persists and flushes a pending receipt before returning success to
-  the caller. The caller must not dispatch unless admission succeeds.
-- Finishing transitions only the same client's pending operation to a terminal
-  receipt. Admission of the same operation is denied even after completion.
-- Reopening an exclusive session marks surviving pending receipts interrupted
-  before admitting any work. Interrupted means the outcome is unknown, not that
-  the external action definitely did not happen. No pending or interrupted
-  execution is replayed automatically.
-- A different client must not read or change another client's receipt. The
-  journal stores only opaque identifiers and state, not request parameters,
-  credentials, captured output, or error text.
-- Bounds and storage failure are denial conditions, not reasons to discard
-  existing receipts. The first version has no compaction or automatic repair.
+Choose an absolute, local, operator-controlled directory. Its parent must already
+exist and must not traverse symlinks/reparse points. Initialize once with:
 
-## Trust and durability boundaries
+```text
+anything init-http-receipts <absolute-directory> --confirm
+```
 
-Use only a local directory provisioned and controlled by the operator, with
-appropriate owner-only access controls. Unix requires mode 0700 on the directory
-and 0600 on the journal; the future Windows caller must provision and verify an
-appropriate private ACL. The exclusive file handle is held for
-the journal's lifetime. Do not share the journal over a network or synchronize it
-with a cloud-drive service. The format checks record sequences and hashes and detects partial records.
-Without an independent trusted anchor it cannot detect a rollback to an earlier
-valid complete-record prefix. It cannot protect against a malicious administrator or another process
-with authorized write access to the same directory. File flushing and recovery
-from process exit are not a guarantee of directory-entry persistence across
-power loss or storage failure.
+The command creates a new receipt journal only; it must not overwrite existing
+storage. Before starting the existing `serve-http` command, the operator can set
+`ANYTHING_BRIDGE_HTTP_RECEIPT_DIRECTORY` to that directory. Startup opens existing
+state exclusively, checks storage and permissions, and durably marks surviving
+pending operations interrupted. Missing, invalid, inaccessible or locked state
+must fail closed; starting the service must not recreate it.
 
-The stateless HTTP transport currently has no trusted stable per-operation
-identity for retries. JSON-RPC request IDs may be reused and are not persistent
-idempotency keys. The receipt primitive is therefore not wired into the HTTP
-handler yet. Integrating it requires a stable opaque operation identity, the
-verified client identity, storage provisioning, and admission/terminal ordering
-at the actual dispatch boundary. Do not claim duplicate prevention for arbitrary
-new IDs or end-to-end exactly-once effects. This work does not change the
-existing HTTP tool inventory, grants, command policy, or executable selection.
+Unset the environment variable to retain the existing unkeyed HTTP behavior. An
+operator must deliberately initialize and select the same local directory across
+restarts; do not delete or replace it to clear an interrupted receipt.
+
+## Client contract
+
+- Authenticate exactly as before. On a POST invoking the fixed metadata tool,
+  optionally include exactly one `Anything-Bridge-Operation-Id` HTTP header with
+  a nonempty GUID in 32-hex-digit "N" format (upper or lower case). Generate a fresh high-entropy ID for
+  each new intended operation and reuse that ID only when referring to that same
+  operation. JSON-RPC request IDs are not persistent operation keys; they may
+  be reused independent of the receipt key.
+- Requests without the header retain the legacy contract and do not get receipt
+  protection, even when the journal is configured. A malformed, repeated, empty
+  or inappropriate method header is rejected (HTTP 400 after authentication).
+  Requesting receipt protection without a journal is rejected (HTTP 503), not
+  silently downgraded.
+- The server derives an opaque, deterministic client identifier from the
+  authenticated credential with a domain-separated hash. No caller-provided
+  client ID is authority. The token or token digest itself is not recorded.
+  Equivalent hex encodings of the same token identify the same credential;
+  rotating a credential changes the pseudonym. The operation key is globally
+  reserved in the journal, including after rotation.
+- The tool rechecks the existing authorization at dispatch, then durably admits
+  the receipt before calling the backend. Duplicate operation IDs (whether
+  completed, pending, interrupted or belonging to another authenticated
+  credential) get the same existing generic denied/failed tool result without
+  redispatch when admitted to the tool. Existing per-client and overall POST
+  limits and the backend busy gate still apply first. Pre-admission denials (such
+  as invalid tool arguments or a busy executor) do not consume a key; only an
+  admitted authenticated tool dispatch creates a receipt. No receipt contents,
+  status lookup or saved result is exposed.
+- Completion is persisted before returning success. An unsuccessful or
+  interrupted operation is not replayed, and a failing journal write cannot
+  result in a successful keyed response. After restart a previously pending
+  operation is interrupted, meaning its external outcome may be unknown.
+  A fresh operation ID requests a new operation, not recovery of the old one.
+
+## Boundaries
+
+The journal holds an exclusive handle on a local file throughout the service's
+lifetime. It stores opaque client and operation identifiers and states, not
+credentials, command parameters, captured stdout/stderr or result bodies. The
+existing command, executable identity, grants, loopback/Host/Origin validation,
+concurrency bounds and public MCP tool inventory remain unchanged.
+
+Use private operator-owned local storage. Unix requires mode 0700 on the directory
+and 0600 on the journal; Windows requires a protected owner-only ACL for both.
+Do not place the journal on a network or cloud-synchronized filesystem. The
+current maximum is 64 distinct operations with terminal record space reserved.
+At capacity new keyed attempts receive a generic MCP denial, as do journal
+errors discovered during a tool invocation. There is no automatic compaction,
+deletion, reset or repair. Existing unkeyed calls remain outside this protection.
+
+The format detects partial records and checks sequences and hashes. Without an
+independent trusted anchor it cannot detect rollback to a valid earlier
+complete-record prefix, or malicious modification by an administrator or process
+with authorized access to the directory. File flushing and process-restart
+recovery do not prove storage persistence across power loss. This is
+at-most-once *admission for an operation ID*, not end-to-end exactly-once effects.
+If an external side effect succeeds just before process loss, its receipt may
+be interrupted and the result unknown; no automatic replay is attempted.
 
 ## Verification recipe
 
-Run the existing Release test harness on the exact reviewed revision:
+Run the Release suite on the exact revision:
 
 ```sh
 dotnet restore AnythingBridge.slnx --locked-mode
@@ -58,9 +93,9 @@ dotnet build AnythingBridge.slnx --no-restore --configuration Release
 dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
 ```
 
-The inert fixture uses separate test processes and a disposable journal. It is
-intended to check persisted interrupted/completed receipts, client isolation,
-duplicate denial for the same operation, and a distinct operation's admission.
-The actual CI run and test results must be recorded separately. This recipe
-does not demonstrate a live GitHub CLI request, real HTTP client restart, or real
-Windows pairing.
+Separate inert test processes exercise the receipt primitive and the actual
+loopback HTTP dispatch path. The fixture uses synthetic authorization and
+backend markers, not a live GitHub account or executable command. Record the
+actual CI outcomes separately; the recipe alone is not evidence of a passing
+test. Real authenticated GitHub CLI execution, Windows pairing, and unrelated
+runtime restart paths remain separate acceptance work.

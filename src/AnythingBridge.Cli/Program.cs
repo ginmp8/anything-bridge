@@ -17,6 +17,29 @@ if (args.Length > 0 && args[0] == "serve-stdio")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "init-http-receipts")
+{
+    if (args is not ["init-http-receipts", var directory, "--confirm"])
+    {
+        Console.Error.WriteLine("Usage: anything init-http-receipts <absolute-directory> --confirm");
+        return 2;
+    }
+
+    try
+    {
+        HttpReceiptStorage.Initialize(directory);
+        Console.WriteLine("HTTP receipt storage initialized.");
+        return 0;
+    }
+    catch (Exception exception) when (
+        exception is ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException or
+            System.Security.SecurityException or NotSupportedException or InvalidOperationException)
+    {
+        Console.Error.WriteLine("HTTP receipt storage could not be initialized.");
+        return 2;
+    }
+}
+
 if (args.Length > 0 && args[0] == "serve-http")
 {
     if (args is not ["serve-http", var portText, var sha, var account, var owner, var repository, "--confirm"] ||
@@ -33,6 +56,8 @@ if (args.Length > 0 && args[0] == "serve-http")
         BridgeCommand.RunRepositoryMetadataAsync(sha, account, owner, repository, output, token);
 
     var grantMode = Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_USE_GRANTS");
+    byte[]? digest = null;
+
     if (grantMode is "1" or "managed")
     {
         if (Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN") is not null)
@@ -40,33 +65,59 @@ if (args.Length > 0 && args[0] == "serve-http")
             Console.Error.WriteLine("Choose either the local grants file or a single token, not both.");
             return 2;
         }
-        if (grantMode == "managed")
+        if (grantMode == "managed" && !OperatingSystem.IsWindows())
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                Console.Error.WriteLine("Managed grant storage is available only on Windows.");
-                return 2;
-            }
-
-            var store = new HttpClientGrantStore(HttpClientGrantStore.DefaultDirectory, TimeProvider.System);
-            await ScopedHttp.RunAsync(port, store.AllowsAsync, ReadAsync);
-        }
-        else
-        {
-            var grants = new HttpClientGrants(Path.Combine(Registry.DefaultDirectory, "http-clients.json"), TimeProvider.System);
-            await ScopedHttp.RunAsync(port, grants.AllowsAsync, ReadAsync);
+            Console.Error.WriteLine("Managed grant storage is available only on Windows.");
+            return 2;
         }
     }
     else
     {
-        var digest = ScopedHttp.TokenDigest(Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN"));
+        digest = ScopedHttp.TokenDigest(Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_TOKEN"));
         if (digest is null)
         {
             Console.Error.WriteLine("An operator-provisioned 64-hex-character bearer token is required.");
             return 2;
         }
+    }
 
-        await ScopedHttp.RunAsync(port, digest, ReadAsync);
+    ExecutionReceiptJournal? receipts = null;
+    var receiptDirectory = Environment.GetEnvironmentVariable("ANYTHING_BRIDGE_HTTP_RECEIPT_DIRECTORY");
+    if (receiptDirectory is not null)
+    {
+        try
+        {
+            receipts = HttpReceiptStorage.Open(receiptDirectory);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or IOException or InvalidDataException or UnauthorizedAccessException or
+                System.Security.SecurityException or NotSupportedException or InvalidOperationException)
+        {
+            Console.Error.WriteLine("Configured HTTP receipt storage is unavailable or invalid.");
+            return 2;
+        }
+    }
+
+    using (receipts)
+    {
+        if (grantMode is "1" or "managed")
+        {
+            if (grantMode == "managed")
+            {
+                var store = new HttpClientGrantStore(HttpClientGrantStore.DefaultDirectory, TimeProvider.System);
+                await ScopedHttp.RunAsync(port, store.AllowsAsync, ReadAsync, receipts: receipts);
+            }
+            else
+            {
+                var grants = new HttpClientGrants(
+                    Path.Combine(Registry.DefaultDirectory, "http-clients.json"), TimeProvider.System);
+                await ScopedHttp.RunAsync(port, grants.AllowsAsync, ReadAsync, receipts: receipts);
+            }
+        }
+        else
+        {
+            await ScopedHttp.RunAsync(port, digest!, ReadAsync, receipts: receipts);
+        }
     }
     return 0;
 }
@@ -211,7 +262,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm");
                 return 0;
             }
 
@@ -299,7 +350,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage);
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

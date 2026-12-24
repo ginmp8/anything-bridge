@@ -278,7 +278,7 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
         }
     }
 
-    private static void EnsureNoReparseDirectoryChain(string path, bool allowFinalMissing)
+    internal static void EnsureNoReparseDirectoryChain(string path, bool allowFinalMissing)
     {
         var fullPath = Path.GetFullPath(path);
         var root = Path.GetPathRoot(fullPath) ?? throw new IOException("Grant path is not rooted.");
@@ -302,7 +302,7 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
         }
     }
 
-    private static FileAttributes? TryGetAttributes(string path)
+    internal static FileAttributes? TryGetAttributes(string path)
     {
         try
         {
@@ -319,7 +319,7 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
     }
 
     [SupportedOSPlatform("windows")]
-    private static DirectorySecurity CreatePrivateDirectorySecurity()
+    internal static DirectorySecurity CreatePrivateDirectorySecurity()
     {
         var user = CurrentUserSid();
         var security = new DirectorySecurity();
@@ -335,7 +335,7 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
     }
 
     [SupportedOSPlatform("windows")]
-    private static FileSecurity CreatePrivateFileSecurity()
+    internal static FileSecurity CreatePrivateFileSecurity()
     {
         var user = CurrentUserSid();
         var security = new FileSecurity();
@@ -353,7 +353,7 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool HasPrivateDirectoryAcl(string path)
+    internal static bool HasPrivateDirectoryAcl(string path)
     {
         var expectedUser = CurrentUserSid();
         var security = FileSystemAclExtensions.GetAccessControl(
@@ -370,7 +370,7 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool HasPrivateFileAcl(string path)
+    internal static bool HasPrivateFileAcl(string path)
     {
         var expectedUser = CurrentUserSid();
         var security = FileSystemAclExtensions.GetAccessControl(

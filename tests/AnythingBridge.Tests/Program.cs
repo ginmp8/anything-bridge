@@ -13,6 +13,10 @@ if (args is ["--process-tree-leaf-fixture", var treeLeafPipe])
 if (args is ["--process-tree-control-fixture", var treeControlNonce])
     return AnythingBridge.Tests.ProcessTreeCancellationTests.RunControlFixture(treeControlNonce);
 
+var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryTests.TryRunFixtureAsync(args);
+if (httpReceiptFixtureExitCode is not null)
+    return httpReceiptFixtureExitCode.Value;
+
 var receiptFixtureExitCode = AnythingBridge.Tests.ExecutionReceiptJournalTests.TryRunFixture(args);
 if (receiptFixtureExitCode is not null)
     return receiptFixtureExitCode.Value;
@@ -607,6 +611,7 @@ try
     Check(true, "in-flight HTTP backend cancellation and client isolation");
     await AnythingBridge.Tests.ProcessTreeCancellationTests.RunAsync(Check);
     await AnythingBridge.Tests.ExecutionReceiptJournalTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.HttpReceiptRecoveryTests.RunAsync(Check, root);
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
