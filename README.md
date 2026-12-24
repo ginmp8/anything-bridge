@@ -157,6 +157,15 @@ ambiguous file denies access. This is operator-managed provisioning, not an
 interactive pairing protocol, and bearer tokens must be kept private.
 
 
+The Release suite includes two independent official MCP C# SDK Streamable HTTP
+clients (v2.4.1) against the real loopback server with synthetic operator grants
+and an inert metadata backend. It exercises negotiation, the exact existing tool
+contract, calls and concurrent admission, and a real grant-file replacement with
+HTTP denial of the revoked client while the other remains authorized. This is
+SDK transport interoperability evidence, not a live authenticated GitHub CLI
+call, third-party client pairing, stateful session recovery, or different
+repository/integration grants per client.
+
 ### Managed grants on Windows
 
 For an owner-only grant store managed by the CLI, set

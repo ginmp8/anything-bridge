@@ -42,6 +42,15 @@ may arrive after the final token check. A matching SHA-256 is not a publisher
 signature or proof of account ownership. The local profile is trusted operator
 configuration, not an immutable authentication snapshot.
 
+The official SDK Streamable HTTP fixture uses two independently created client
+objects, separate synthetic bearer tokens, the production local HTTP server
+and a synthetic grant file. The backend is inert; both credentials authorize
+the same operator-pinned tool, not independent per-integration scopes. No
+standalone event stream, remote interactive pairing, or live gh credential is
+required. A revoked client's next request is denied by HTTP authentication,
+not by cancellation of already-started work or a claim of stateful session
+isolation.
+
 Never bind or forward the service outside loopback. Protect the registry,
 credential profile and token using normal OS user permissions. Do not log the
 token or use it as a command-line argument. Treat MCP results and discovered

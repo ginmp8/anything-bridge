@@ -627,6 +627,7 @@ try
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.VerifyGrantRotationAsync(Check, root);
     await AnythingBridge.Tests.GhHttpBackendTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptGrantRevocationTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.StreamableHttpSdkIntegrationTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpDeadlineTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);
 
