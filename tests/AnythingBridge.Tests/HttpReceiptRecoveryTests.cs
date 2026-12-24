@@ -220,6 +220,135 @@ internal static class HttpReceiptRecoveryTests
         return null;
     }
 
+    internal static async Task VerifyGrantRotationAsync(Action<bool, string> check, string testRoot)
+    {
+        var fixtureRoot = ResolvePhysicalPath(CreatePrivateDirectory(
+            Path.Combine(testRoot, "http-receipt-grant-rotation")));
+        var grantsPath = Path.Combine(fixtureRoot, "http-clients.json");
+        var journalDirectory = Path.Combine(fixtureRoot, "journal");
+        var oldToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var newToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var oldDigest = ScopedHttp.TokenDigest(oldToken)!;
+        var newDigest = ScopedHttp.TokenDigest(newToken)!;
+        var firstOperation = Guid.NewGuid().ToString("N");
+        var newOperation = Guid.NewGuid().ToString("N");
+
+        async Task WriteGrantAsync(byte[] digest)
+        {
+            // The same logical grant ID is retained while its credential changes.
+            // This is a synthetic operator-owned inventory; no real tokens are used.
+            var temporary = grantsPath + ".tmp";
+            await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(new
+            {
+                version = 1,
+                clients = new[] { new
+                {
+                    id = "rotating-client",
+                    tokenDigest = Convert.ToHexString(digest),
+                    expiresUtc = DateTimeOffset.UtcNow.AddMinutes(10)
+                } }
+            }));
+            File.Move(temporary, grantsPath, overwrite: true);
+        }
+
+        await WriteGrantAsync(oldDigest);
+        HttpReceiptStorage.Initialize(journalDirectory);
+        using (var receipts = HttpReceiptStorage.Open(journalDirectory))
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+        {
+            var token = deadline.Token;
+            var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var port = GetFreePort();
+            var dispatches = 0;
+            async Task<int> ReadAsync(TextWriter output, CancellationToken _)
+            {
+                var marker = Interlocked.Increment(ref dispatches) switch
+                {
+                    1 => "old-credential-keyed",
+                    2 => "legacy-before-rotation",
+                    3 => "new-credential-keyed",
+                    4 => "legacy-after-rotation",
+                    _ => "unexpected-extra-dispatch"
+                };
+                await output.WriteAsync(JsonSerializer.Serialize(new { marker }));
+                return 0;
+            }
+
+            var grants = new HttpClientGrants(grantsPath, TimeProvider.System);
+            var server = ScopedHttp.RunAsync(port, grants.AllowsAsync, ReadAsync, token, receipts,
+                () => { started.TrySetResult(true); return Task.CompletedTask; });
+            try
+            {
+                await started.Task.WaitAsync(token);
+                using var http = CreateClient();
+                var oldKeyed = await CallAsync(http, port, oldToken, JsonRpcId, [firstOperation], token);
+                check(IsToolSuccess(oldKeyed, JsonRpcId, "old-credential-keyed") &&
+                      Volatile.Read(ref dispatches) == 1, "the original grant completes a keyed receipt");
+                var legacyBefore = await CallAsync(http, port, oldToken, JsonRpcId, null, token);
+                check(IsToolSuccess(legacyBefore, JsonRpcId, "legacy-before-rotation") &&
+                      Volatile.Read(ref dispatches) == 2, "legacy unkeyed calls work before rotation");
+
+                await WriteGrantAsync(newDigest);
+                // Use a never-admitted operation for the revoked credential too: denial
+                // must arise before the receipt/backend rather than from duplicate detection.
+                var revoked = await CallAsync(http, port, oldToken, JsonRpcId, [newOperation], token);
+                check(revoked.Status == 401 && Volatile.Read(ref dispatches) == 2,
+                    "a revoked credential is rejected at HTTP authentication after rotation");
+
+                var replay = await CallAsync(http, port, newToken, JsonRpcId, [firstOperation], token);
+                check(GetToolError(replay, JsonRpcId) == Denied && Volatile.Read(ref dispatches) == 2,
+                    "the rotated credential cannot replay an operation ID admitted under its predecessor");
+
+                var fresh = await CallAsync(http, port, newToken, JsonRpcId, [newOperation], token);
+                check(IsToolSuccess(fresh, JsonRpcId, "new-credential-keyed") &&
+                      Volatile.Read(ref dispatches) == 3, "the rotated credential admits a fresh key once");
+                var duplicate = await CallAsync(http, port, newToken, JsonRpcId, [newOperation], token);
+                check(GetToolError(duplicate, JsonRpcId) == Denied && Volatile.Read(ref dispatches) == 3,
+                    "the rotated credential cannot redispatch its own completed operation");
+                var legacyAfter = await CallAsync(http, port, newToken, JsonRpcId, null, token);
+                check(IsToolSuccess(legacyAfter, JsonRpcId, "legacy-after-rotation") &&
+                      Volatile.Read(ref dispatches) == 4, "legacy unkeyed calls work after rotation");
+            }
+            finally
+            {
+                await deadline.CancelAsync();
+                await server.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+
+        var journalBytes = await File.ReadAllBytesAsync(Path.Combine(journalDirectory, "execution-receipts.bin"));
+        // Version 1's fixed layout: the two keyed calls consume four records in total.
+        // Revoked/duplicate and legacy requests must not consume the lifetime capacity.
+        const int headerLength = 40;
+        const int recordLength = 80;
+        const int clientOffset = 16;
+        var expectedLength = headerLength + 4 * recordLength;
+        check(journalBytes.Length == expectedLength, "only two keyed operations consume journal capacity");
+        if (journalBytes.Length == expectedLength)
+        {
+            var oldClient = new Guid(journalBytes.AsSpan(headerLength + clientOffset, 16));
+            var newClient = new Guid(journalBytes.AsSpan(headerLength + 2 * recordLength + clientOffset, 16));
+            using var reopened = HttpReceiptStorage.Open(journalDirectory);
+            var firstId = Guid.ParseExact(firstOperation, "N");
+            var newId = Guid.ParseExact(newOperation, "N");
+            check(oldClient != Guid.Empty && newClient != Guid.Empty && oldClient != newClient &&
+                  reopened.GetState(oldClient, firstId) == ExecutionReceiptState.Completed &&
+                  reopened.GetState(newClient, newId) == ExecutionReceiptState.Completed &&
+                  reopened.GetState(oldClient, newId) is null && reopened.GetState(newClient, firstId) is null,
+                "credential rotation produces distinct durable principals without transferring receipts");
+        }
+
+        bool HasCredentialMaterial(string tokenText, byte[] digest) =>
+            journalBytes.AsSpan().IndexOf(Convert.FromHexString(tokenText)) >= 0 ||
+            journalBytes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(tokenText)) >= 0 ||
+            journalBytes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(tokenText.ToLowerInvariant())) >= 0 ||
+            journalBytes.AsSpan().IndexOf(digest) >= 0 ||
+            journalBytes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(Convert.ToHexString(digest))) >= 0 ||
+            journalBytes.AsSpan().IndexOf(Encoding.ASCII.GetBytes(Convert.ToHexString(digest).ToLowerInvariant())) >= 0;
+        check(!HasCredentialMaterial(oldToken, oldDigest) && !HasCredentialMaterial(newToken, newDigest),
+            "the receipt journal contains neither synthetic raw tokens nor direct credential digests");
+    }
+
     private static async Task VerifyCliInitializationAsync(Action<bool, string> check, DotnetSdkHostPin pin,
         string directory, CancellationToken parentToken)
     {
@@ -389,10 +518,10 @@ internal static class HttpReceiptRecoveryTests
         Task.FromResult(CryptographicOperations.FixedTimeEquals(digest, FakeDigestA) ||
             CryptographicOperations.FixedTimeEquals(digest, FakeDigestB));
 
-    private static HttpClient CreateClient() =>
+    internal static HttpClient CreateClient() =>
         new(new HttpClientHandler { UseProxy = false }) { Timeout = Timeout.InfiniteTimeSpan };
 
-    private static async Task<(int Status, string Body)> CallAsync(HttpClient http,
+    internal static async Task<(int Status, string Body)> CallAsync(HttpClient http,
         int port, string bearer, int requestId, IReadOnlyList<string>? values, CancellationToken token,
         Dictionary<string, object>? arguments = null)
     {
@@ -428,7 +557,7 @@ internal static class HttpReceiptRecoveryTests
     private static string? GetToolError((int Status, string Body) response, int requestId) =>
         TryGetToolText(response, requestId, out var isError, out var text) && isError ? text : null;
 
-    private static bool TryGetToolText((int Status, string Body) response, int requestId, out bool isError, out string text)
+    internal static bool TryGetToolText((int Status, string Body) response, int requestId, out bool isError, out string text)
     {
         isError = false;
         text = string.Empty;
@@ -597,14 +726,14 @@ internal static class HttpReceiptRecoveryTests
     private static string[] ReadMarkers(string markerPath) =>
         File.Exists(markerPath) ? File.ReadAllLines(markerPath, Encoding.ASCII) : [];
 
-    private static int GetFreePort()
+    internal static int GetFreePort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private static async Task<DotnetSdkHostPin> ResolveRuntimeHostPinAsync()
+    internal static async Task<DotnetSdkHostPin> ResolveRuntimeHostPinAsync()
     {
         var runtimeDirectory = ResolvePhysicalPath(RuntimeEnvironment.GetRuntimeDirectory());
         var dotnetRoot = new DirectoryInfo(runtimeDirectory).Parent?.Parent?.Parent
@@ -618,7 +747,7 @@ internal static class HttpReceiptRecoveryTests
             ?? throw new InvalidOperationException("The active runtime dotnet host could not be pinned.");
     }
 
-    private static string CreatePrivateDirectory(string path)
+    internal static string CreatePrivateDirectory(string path)
     {
         Directory.CreateDirectory(path);
         if (!OperatingSystem.IsWindows())
@@ -626,7 +755,7 @@ internal static class HttpReceiptRecoveryTests
         return Path.GetFullPath(path);
     }
 
-    private static string ResolvePhysicalPath(string path)
+    internal static string ResolvePhysicalPath(string path)
     {
         if (!Path.IsPathFullyQualified(path))
             throw new IOException("Fixture path is not absolute.");

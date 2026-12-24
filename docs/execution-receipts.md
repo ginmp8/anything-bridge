@@ -94,8 +94,15 @@ dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Relea
 ```
 
 Separate inert test processes exercise the receipt primitive and the actual
-loopback HTTP dispatch path. The fixture uses synthetic authorization and
-backend markers, not a live GitHub account or executable command. Record the
-actual CI outcomes separately; the recipe alone is not evidence of a passing
-test. Real authenticated GitHub CLI execution, Windows pairing, and unrelated
-runtime restart paths remain separate acceptance work.
+loopback HTTP dispatch path. The grant-rotation fixture uses a synthetic grant
+file with the same logical client ID and replaced credential, verifying old-key
+rejection, distinct persisted principals, bounded receipt consumption and legacy
+compatibility. A separate cancellation fixture runs the production repository
+metadata dispatcher and gh backend with an inert, hash-pinned gh identity;
+the test-only process-start seam substitutes the pinned .NET test host, never
+the actual GitHub CLI. Private readiness signals and endpoint closure test
+parent/descendant interruption and an isolated positive control, not arbitrary
+OS process reaping. No live GitHub account, credentials or external network
+are used. Record actual CI outcomes separately; the recipe alone is not evidence
+of a passing test. Real authenticated GitHub CLI execution, Windows pairing,
+and unrelated runtime restart paths remain separate acceptance work.

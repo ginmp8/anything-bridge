@@ -3,6 +3,9 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--gh-http-metadata-fixture", var ghMarker])
+    return AnythingBridge.Tests.GhHttpBackendTests.RunMetadataFixture(ghMarker);
+
 if (args is ["--process-tree-parent-fixture", var treeNonce, var treeParentPipe, var treeChildPipe])
     return await AnythingBridge.Tests.ProcessTreeCancellationTests.RunParentFixtureAsync(
         treeNonce, treeParentPipe, treeChildPipe);
@@ -612,6 +615,8 @@ try
     await AnythingBridge.Tests.ProcessTreeCancellationTests.RunAsync(Check);
     await AnythingBridge.Tests.ExecutionReceiptJournalTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.HttpReceiptRecoveryTests.VerifyGrantRotationAsync(Check, root);
+    await AnythingBridge.Tests.GhHttpBackendTests.RunAsync(Check, root);
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
