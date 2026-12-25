@@ -12,7 +12,7 @@ internal static class PortableInventoryManifestTests
         var root = HttpReceiptRecoveryTests.ResolvePhysicalPath(HttpReceiptRecoveryTests.CreatePrivateDirectory(
             Path.Combine(testRoot, "portable-inventory-" + Guid.NewGuid().ToString("N"))));
         var path = Path.Combine(root, "portable.json");
-        var executable = Path.GetFullPath(Path.Combine(root, "tools", "gh"));
+        var executable = Path.GetFullPath(Path.Combine(root, "tools", OperatingSystem.IsWindows() ? "gh.exe" : "gh"));
         var entry = new PortableInventoryEntry("gh-inventory", executable, new string('a', 64),
             [PortableCapability.GithubRepositoryMetadata, PortableCapability.GithubCliHelpInventory],
             ["policy:read-only"], "local-registration");
@@ -78,7 +78,8 @@ internal static class PortableInventoryManifestTests
         for (var index = 0; index < invalid.Length; index++)
         {
             var input = Path.Combine(invalidDirectory, index + ".json");
-            await File.WriteAllTextAsync(input, invalid[index], new UTF8Encoding(false));
+            await File.WriteAllTextAsync(input, invalid[index].Replace("\"/bin/gh\"",
+                JsonSerializer.Serialize(executable), StringComparison.Ordinal), new UTF8Encoding(false));
             var rejected = false;
             try { await PortableInventoryManifest.ImportAsync(importedPath, input); }
             catch (JsonException) { rejected = true; }
