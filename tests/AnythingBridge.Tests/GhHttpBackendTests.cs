@@ -207,18 +207,21 @@ internal static class GhHttpBackendTests
             // The interrupted invocation may still be unwinding middleware. A
             // same-credential 429 or exact MCP busy result cannot dispatch and
             // does not consume a receipt. Retry only these known admission denials.
+            // Use the existing recovery deadline rather than burning a fixed number
+            // of immediate loopback requests while the server is unwinding.
             using var recoveryDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             recoveryDeadline.CancelAfter(TimeSpan.FromSeconds(10));
             var recoveryToken = recoveryDeadline.Token;
             var requestId = 3;
             var duplicateDenied = false;
-            for (var attempt = 0; attempt < 128; attempt++)
+            while (true)
             {
+                recoveryToken.ThrowIfCancellationRequested();
                 var id = requestId++;
                 var reply = await CallAsync(http, port, tokenA, id, [operationInterrupted], recoveryToken);
                 if (reply.Status == 429 || IsToolError(reply, id, BusyError))
                 {
-                    await Task.Yield();
+                    await Task.Delay(TimeSpan.FromMilliseconds(25), recoveryToken);
                     continue;
                 }
                 duplicateDenied = IsToolError(reply, id, FailedError);
@@ -229,13 +232,14 @@ internal static class GhHttpBackendTests
                 "the cancelled operation key is denied without another backend dispatch");
 
             var recovered = false;
-            for (var attempt = 0; attempt < 128; attempt++)
+            while (true)
             {
+                recoveryToken.ThrowIfCancellationRequested();
                 var id = requestId++;
                 var reply = await CallAsync(http, port, tokenB, id, [operationB], recoveryToken);
                 if (IsToolError(reply, id, BusyError))
                 {
-                    await Task.Yield();
+                    await Task.Delay(TimeSpan.FromMilliseconds(25), recoveryToken);
                     continue;
                 }
                 recovered = IsMetadataSuccess(reply, id, MarkerB) &&
