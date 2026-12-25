@@ -1,0 +1,258 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using AnythingBridge;
+using Microsoft.Win32.SafeHandles;
+
+namespace AnythingBridge.Tests;
+
+internal static class GhDiscoverySafetyTests
+{
+    private const string Account = "fixture-account";
+    private const string ClientId = "discovery-safety-client";
+    private const uint FsctlSetReparsePoint = 0x000900A4;
+    private const uint IoReparseTagMountPoint = 0xA0000003;
+
+    internal static async Task RunAsync(Action<bool, string> check, string testRoot)
+    {
+        var root = CreatePrivateDirectory(Path.Combine(testRoot, "gh-discovery-safety-" + Guid.NewGuid().ToString("N")));
+        var tools = CreatePrivateDirectory(Path.Combine(root, "tools"));
+        var executableName = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
+        var executablePath = Path.Combine(tools, executableName);
+        var fixtureBytes = Encoding.ASCII.GetBytes("synthetic inert gh discovery fixture\n");
+        await File.WriteAllBytesAsync(executablePath, fixtureBytes);
+        SetExecutableMode(executablePath);
+
+        var discovered = await GhDiscovery.FindAsync(tools);
+        check(await GhDiscovery.InspectAsync(Path.Combine(tools, "not-present", executableName)) is null,
+            "inspection reports missing executable paths as unavailable inventory");
+
+        var oversizedPath = Path.Combine(tools, "oversized", executableName);
+        Directory.CreateDirectory(Path.GetDirectoryName(oversizedPath)!);
+        await using (var oversized = new FileStream(oversizedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            oversized.SetLength(GhDiscovery.MaximumExecutableBytes + 1);
+        check(await GhDiscovery.InspectAsync(oversizedPath) is null,
+            "inspection rejects an executable larger than the byte limit");
+
+        var tooDeep = Path.Combine(
+            Path.GetPathRoot(root)!,
+            string.Join(Path.DirectorySeparatorChar,
+                Enumerable.Repeat("segment", GhDiscovery.MaximumPathSegments + 1)),
+            executableName);
+        check(await GhDiscovery.InspectAsync(tooDeep) is null,
+            "inspection rejects paths with too many components before probing them");
+        check(await GhDiscovery.InspectAsync(Path.GetPathRoot(root) + new string('x', GhDiscovery.MaximumPathLength)) is null,
+            "inspection rejects an oversized absolute path before filesystem access");
+
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var cancelDuringReadPath = Path.Combine(tools, "cancel-during-read", executableName);
+            Directory.CreateDirectory(Path.GetDirectoryName(cancelDuringReadPath)!);
+            await using (var large = new FileStream(cancelDuringReadPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                large.SetLength(GhDiscovery.MaximumExecutableBytes);
+            SetExecutableMode(cancelDuringReadPath);
+
+            var inspection = GhDiscovery.InspectAsync(cancelDuringReadPath, cancellation.Token);
+            var wasStillReading = !inspection.IsCompleted;
+            await cancellation.CancelAsync();
+            var callerCancellationObserved = false;
+            try
+            {
+                await inspection;
+            }
+            catch (OperationCanceledException exception) when (exception.CancellationToken == cancellation.Token)
+            {
+                callerCancellationObserved = true;
+            }
+
+            check(wasStillReading && callerCancellationObserved,
+                "caller cancellation interrupts asynchronous hashing and preserves its token");
+
+            check(await GhDiscovery.InspectWithTimeoutForTestsAsync(
+                      cancelDuringReadPath, TimeSpan.FromMilliseconds(1)) is null,
+                "the cooperative discovery deadline bounds a long asynchronous hash");
+        }
+
+        if (OperatingSystem.IsWindows())
+            check(await GhDiscovery.InspectAsync(@"\\invalid-host\never-read\gh.exe") is null,
+                "a UNC executable path is rejected before filesystem access");
+
+        var alias = Path.Combine(root, "tools-alias");
+        if (TryCreateDirectoryLink(alias, tools))
+        {
+            var throughAlias = await GhDiscovery.FindAsync(alias);
+            check(throughAlias is not null && discovered is not null &&
+                  throughAlias.ExecutablePath == discovered.ExecutablePath &&
+                  throughAlias.Sha256 == discovered.Sha256,
+                "a PATH directory link resolves to the target executable's physical identity");
+        }
+        else
+        {
+            Console.WriteLine("Directory-link discovery checks skipped because this host does not permit creating links.");
+        }
+
+        var loop = Path.Combine(root, "loop");
+        if (TryCreateDirectoryLink(loop, loop))
+        {
+            check(await GhDiscovery.FindAsync(loop) is null,
+                "a cyclic PATH directory link is rejected without escaping discovery");
+        }
+
+        await VerifyParentLinkDriftAsync(root, check);
+    }
+
+    private static async Task VerifyParentLinkDriftAsync(string root, Action<bool, string> check)
+    {
+        var scenario = CreatePrivateDirectory(Path.Combine(root, "prestart-parent-link"));
+        var profileDirectory = CreatePrivateDirectory(Path.Combine(scenario, "profile"));
+        await File.WriteAllTextAsync(Path.Combine(profileDirectory, "hosts.yml"),
+            "github.com:\n  user: " + Account + "\n", new UTF8Encoding(false));
+        var profile = TrustedGhProfile.TryCreate(Account, profileDirectory).Value
+            ?? throw new InvalidOperationException("Could not create the synthetic GitHub profile.");
+
+        var executableName = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
+        var pinnedDirectory = CreatePrivateDirectory(Path.Combine(scenario, "pinned-directory"));
+        var alternateDirectory = CreatePrivateDirectory(Path.Combine(scenario, "alternate-directory"));
+        var executablePath = Path.Combine(pinnedDirectory, executableName);
+        var alternatePath = Path.Combine(alternateDirectory, executableName);
+        var contents = Encoding.ASCII.GetBytes("same inert bytes through a different parent link\n");
+        await File.WriteAllBytesAsync(executablePath, contents);
+        await File.WriteAllBytesAsync(alternatePath, contents);
+        SetExecutableMode(executablePath);
+        SetExecutableMode(alternatePath);
+
+        var integration = await GhDiscovery.InspectAsync(executablePath)
+            ?? throw new InvalidOperationException("Could not inspect the inert pre-start fixture.");
+        var executable = GhExecutableIdentity.TryCreate(integration).Value
+            ?? throw new InvalidOperationException("Could not pin the inert pre-start fixture.");
+        var client = ClientIdentity.TryCreate(ClientId).Value!;
+        var repository = GitHubRepositoryScope.TryCreate("fixture-owner", "fixture-repository").Value!;
+        var policy = new RepositoryMetadataPolicy();
+        policy.GrantRepositoryMetadata(client, repository, executable);
+
+        var movedDirectory = Path.Combine(scenario, "pinned-directory-moved");
+        var linkCreated = false;
+        var starterCalls = 0;
+        var backend = new GhRepositoryMetadataBackend(profile, _ =>
+        {
+            Interlocked.Increment(ref starterCalls);
+            return false;
+        }, beforeFinalValidation: () =>
+        {
+            Directory.Move(pinnedDirectory, movedDirectory);
+            if (TryCreateDirectoryLink(pinnedDirectory, alternateDirectory))
+                linkCreated = true;
+            else
+                Directory.Move(movedDirectory, pinnedDirectory);
+        });
+        var dispatcher = new RepositoryMetadataDispatcher(policy, executable, backend);
+        var result = await dispatcher.DispatchAsync(ClientId, "fixture-owner", "fixture-repository");
+
+        if (!linkCreated)
+        {
+            Console.WriteLine("Parent-link drift check skipped because this host does not permit creating links.");
+            return;
+        }
+
+        check(result.Failure?.Code == RepositoryMetadataFailureCode.ExecutableChanged &&
+              result.Authorization.Allowed && starterCalls == 0,
+            "final pre-start validation detects a parent link redirected to an identical-byte executable");
+    }
+
+    private static string CreatePrivateDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return path;
+    }
+
+    private static void SetExecutableMode(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                CreateJunction(linkPath, targetPath);
+            else
+                Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch (Exception exception) when (IsLinkCreationFailure(exception))
+        {
+            return false;
+        }
+    }
+
+    private static bool IsLinkCreationFailure(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or NotSupportedException or Win32Exception;
+
+    private static void CreateJunction(string linkPath, string targetPath)
+    {
+        Directory.CreateDirectory(linkPath);
+        try
+        {
+            var fullTarget = Path.GetFullPath(targetPath);
+            var ntTarget = fullTarget.StartsWith("\\\\", StringComparison.Ordinal)
+                ? "\\??\\UNC\\" + fullTarget[2..]
+                : "\\??\\" + fullTarget;
+            var substitute = Encoding.Unicode.GetBytes(ntTarget);
+            var print = Encoding.Unicode.GetBytes(fullTarget);
+            var pathBufferLength = substitute.Length + sizeof(char) + print.Length + sizeof(char);
+            var dataLength = 8 + pathBufferLength;
+            var reparseData = new byte[8 + dataLength];
+            BinaryPrimitives.WriteUInt32LittleEndian(reparseData.AsSpan(0, 4), IoReparseTagMountPoint);
+            BinaryPrimitives.WriteUInt16LittleEndian(reparseData.AsSpan(4, 2), checked((ushort)dataLength));
+            BinaryPrimitives.WriteUInt16LittleEndian(reparseData.AsSpan(8, 2), 0);
+            BinaryPrimitives.WriteUInt16LittleEndian(reparseData.AsSpan(10, 2), checked((ushort)substitute.Length));
+            BinaryPrimitives.WriteUInt16LittleEndian(reparseData.AsSpan(12, 2), checked((ushort)(substitute.Length + sizeof(char))));
+            BinaryPrimitives.WriteUInt16LittleEndian(reparseData.AsSpan(14, 2), checked((ushort)print.Length));
+            substitute.CopyTo(reparseData, 16);
+            print.CopyTo(reparseData, 16 + substitute.Length + sizeof(char));
+
+            using var handle = CreateFileW(linkPath, 0x40000000,
+                FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3,
+                0x02000000 | 0x00200000, IntPtr.Zero);
+            if (handle.IsInvalid)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (!DeviceIoControl(handle, FsctlSetReparsePoint, reparseData, (uint)reparseData.Length,
+                    IntPtr.Zero, 0, out _, IntPtr.Zero))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        catch
+        {
+            try { Directory.Delete(linkPath); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string fileName,
+        uint desiredAccess,
+        FileShare shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(
+        SafeFileHandle device,
+        uint controlCode,
+        [In] byte[] inputBuffer,
+        uint inputBufferSize,
+        IntPtr outputBuffer,
+        uint outputBufferSize,
+        out uint bytesReturned,
+        IntPtr overlapped);
+}

@@ -27,11 +27,18 @@ dotnet run --project src/AnythingBridge.Cli --no-build -- repo-view "<sha256>" "
 dotnet run --project tests/AnythingBridge.Tests
 ```
 
-`discover gh` searches a bounded number of absolute directories on `PATH` for
-`gh` (`gh.exe` on Windows) and returns its resolved path and SHA-256 fingerprint
-as JSON. It reads but does not run the executable. Discovery ignores relative
-and inaccessible PATH entries and skips empty, oversized, or non-executable
-files. `register gh` saves that metadata; `list` reads it back. The registry is
+`discover gh` searches at most 128 absolute directories on `PATH` for `gh`
+(`gh.exe` on Windows) and returns its physically resolved path and SHA-256
+fingerprint as JSON. It reads but does not run the executable. Discovery
+ignores relative and inaccessible PATH entries, Windows network/device paths,
+paths with more than 256 components, and files that are empty, larger than
+128 MiB, or non-executable. Each discovery or pinned inspection has a
+cooperative 10-second deadline; asynchronous hashing observes cancellation and
+stops if the file grows beyond its initial bounded size. Symlink and junction
+components are resolved before inventory and later identity checks; an
+unresolvable or cyclic link is skipped. Synchronous filesystem metadata calls
+can still stall beyond the cooperative deadline. `register gh` saves that
+metadata; `list` reads it back. The registry is
 `AnythingBridge/registry.json` under the current user's .NET LocalApplicationData
 directory. Registration replaces the previous `gh` entry. Exit codes are 0
 for success, 1 for an operational error, and 2 for unsupported syntax. `--help`

@@ -5,9 +5,12 @@ Anything Bridge uses .NET 10 and the official C# Model Context Protocol SDK
 are checked in and CI restores in locked mode. No external database or remote
 gateway is required.
 
-1. **Discovery** fingerprints an installed `gh` without executing it. The
-   opt-in `inspect-gh` command separately runs fixed help/version commands and
-   produces a review-only inventory; it cannot add tools or grants.
+1. **Discovery** fingerprints an installed `gh` without executing it. PATH
+   search, path components, file size and elapsed cooperative time are bounded;
+   asynchronous hashing observes cancellation and link or junction components
+   are resolved before the path is inventoried. The opt-in `inspect-gh`
+   command separately runs fixed help/version commands and produces a
+   review-only inventory; it cannot add tools or grants.
 2. **Inventory** holds local executable metadata, not credentials or permissions.
    Schema 1 remains readable. Schema 2 records inventory trust and source.
    Updates share a writer lock and atomically replace the live file; a previous

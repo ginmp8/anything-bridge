@@ -109,6 +109,30 @@ if (args is ["--dotnet-sdk-e2e"])
     return 0;
 }
 
+if (args is ["--gh-discovery-safety"])
+{
+    var focusedRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-gh-discovery-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(focusedRoot);
+    var focusedChecks = 0;
+    void FocusedCheck(bool condition, string description)
+    {
+        focusedChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+
+    try
+    {
+        await AnythingBridge.Tests.GhDiscoverySafetyTests.RunAsync(FocusedCheck, focusedRoot);
+        Console.WriteLine($"Executable discovery safety checks completed: {focusedChecks}.");
+    }
+    finally
+    {
+        Directory.Delete(focusedRoot, recursive: true);
+    }
+    return 0;
+}
+
 
 var root = Path.Combine(Path.GetTempPath(), "anything-bridge-tests-" + Guid.NewGuid().ToString("N"));
 var checks = 0;
@@ -132,8 +156,9 @@ try
             .Select(index => Path.Combine(root, "missing-" + index))
             .Append(bin));
     Check(await GhDiscovery.FindAsync(overEntryLimit) is null, "PATH entry count is bounded");
+    var expectedExecutablePath = (await GhDiscovery.InspectAsync(executable))?.ExecutablePath;
     var found = await GhDiscovery.FindAsync(Path.Combine(root, "missing") + Path.PathSeparator + bin);
-    Check(found is not null && found.ExecutablePath == executable, "discover gh without launching it");
+    Check(found is not null && found.ExecutablePath == expectedExecutablePath, "discover gh without launching it");
     Check(found!.Sha256 == Convert.ToHexString(SHA256.HashData(contents)).ToLowerInvariant(), "SHA-256 inventory fingerprint");
 
     var identityValidation = GhExecutableIdentity.TryCreate(found);
@@ -160,12 +185,14 @@ try
     {
         File.CreateSymbolicLink(link, executable);
         var linked = await GhDiscovery.FindAsync(linkBin);
-        Check(linked is not null && linked.ExecutablePath == executable, "executable symlink resolves to its target");
+        Check(linked is not null && linked.ExecutablePath == expectedExecutablePath, "executable symlink resolves to its target");
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
     {
         Console.WriteLine("Symlink check skipped because this host does not permit creating test symlinks.");
     }
+
+    await AnythingBridge.Tests.GhDiscoverySafetyTests.RunAsync(Check, root);
 
     var registry = Path.Combine(root, "registry");
     Check((await Registry.LoadAsync(registry)).Count == 0, "missing registry");
