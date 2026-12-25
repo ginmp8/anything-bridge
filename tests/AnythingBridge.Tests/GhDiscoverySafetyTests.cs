@@ -81,11 +81,22 @@ internal static class GhDiscoverySafetyTests
         var alias = Path.Combine(root, "tools-alias");
         if (TryCreateDirectoryLink(alias, tools))
         {
-            var throughAlias = await GhDiscovery.FindAsync(alias);
+            Integration? throughAlias;
+            try
+            {
+                throughAlias = await GhDiscovery.FindAsync(alias);
+            }
+            finally
+            {
+                RemoveOwnedDirectoryLink(alias);
+            }
             check(throughAlias is not null && discovered is not null &&
                   throughAlias.ExecutablePath == discovered.ExecutablePath &&
                   throughAlias.Sha256 == discovered.Sha256,
                 "a PATH directory link resolves to the target executable's physical identity");
+            check(new DirectoryInfo(alias).LinkTarget is null && !Directory.Exists(alias) &&
+                  File.Exists(executablePath),
+                "removing the alias fixture preserves the original target executable");
         }
         else
         {
@@ -106,10 +117,7 @@ internal static class GhDiscoverySafetyTests
             }
             finally
             {
-                if (OperatingSystem.IsWindows())
-                    Directory.Delete(loop, recursive: false);
-                else
-                    File.Delete(loop); // unlink the directory symlink itself on Unix
+                RemoveOwnedDirectoryLink(loop);
             }
             check(cycleRejected, "a cyclic PATH directory link is rejected without escaping discovery");
             check(new DirectoryInfo(loop).LinkTarget is null && !Directory.Exists(loop) && !File.Exists(loop),
@@ -164,17 +172,27 @@ internal static class GhDiscoverySafetyTests
                 Directory.Move(movedDirectory, pinnedDirectory);
         });
         var dispatcher = new RepositoryMetadataDispatcher(policy, executable, backend);
-        var result = await dispatcher.DispatchAsync(ClientId, "fixture-owner", "fixture-repository");
-
-        if (!linkCreated)
+        try
         {
-            Console.WriteLine("Parent-link drift check skipped because this host does not permit creating links.");
-            return;
-        }
+            var result = await dispatcher.DispatchAsync(ClientId, "fixture-owner", "fixture-repository");
+            if (!linkCreated)
+            {
+                Console.WriteLine("Parent-link drift check skipped because this host does not permit creating links.");
+                return;
+            }
 
-        check(result.Failure?.Code == RepositoryMetadataFailureCode.ExecutableChanged &&
-              result.Authorization.Allowed && starterCalls == 0,
-            "final pre-start validation detects a parent link redirected to an identical-byte executable");
+            check(result.Failure?.Code == RepositoryMetadataFailureCode.ExecutableChanged &&
+                  result.Authorization.Allowed && starterCalls == 0,
+                "final pre-start validation detects a parent link redirected to an identical-byte executable");
+        }
+        finally
+        {
+            if (linkCreated)
+                RemoveOwnedDirectoryLink(pinnedDirectory);
+        }
+        check(new DirectoryInfo(pinnedDirectory).LinkTarget is null && !Directory.Exists(pinnedDirectory) &&
+              File.Exists(alternatePath) && File.Exists(Path.Combine(movedDirectory, executableName)),
+            "removing the drift fixture preserves both inert target executables");
     }
 
     private static string CreatePrivateDirectory(string path)
@@ -189,6 +207,15 @@ internal static class GhDiscoverySafetyTests
     {
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
+    // Only call after this fixture successfully created the link. Never walk its target.
+    private static void RemoveOwnedDirectoryLink(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            Directory.Delete(path, recursive: false);
+        else
+            File.Delete(path);
     }
 
     private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
