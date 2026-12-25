@@ -120,7 +120,7 @@ internal static class GeneratedMcpStdioTests
             var stderrA = new ConcurrentQueue<string>();
             stderr.Add(stderrA);
             {
-                await using var transportA = CreateTransport(runtimePin, assembly, "gh", GhA,
+                var transportA = CreateTransport(runtimePin, assembly, "gh", GhA,
                     catalogPath, grantsPath, root, tokenA, stderrA);
                 await using var clientA = await McpClient.CreateAsync(transportA, cancellationToken: ct);
                 check(clientA.ServerInfo is
@@ -167,7 +167,7 @@ internal static class GeneratedMcpStdioTests
             var stderrB = new ConcurrentQueue<string>();
             stderr.Add(stderrB);
             {
-                await using var transportB = CreateTransport(runtimePin, assembly, "gh", GhB,
+                var transportB = CreateTransport(runtimePin, assembly, "gh", GhB,
                     catalogPath, grantsPath, root, tokenB, stderrB);
                 await using var clientB = await McpClient.CreateAsync(transportB, cancellationToken: ct);
                 var toolsB = await clientB.ListToolsAsync(cancellationToken: ct);
@@ -183,7 +183,7 @@ internal static class GeneratedMcpStdioTests
             await WriteGrantsAsync(grantsPath,
                 [new ClientGrant("stdio-dotnet", dotnetToken, expiry, [Bind(sdk)])], ct);
             {
-                await using var transport = CreateTransport(runtimePin, assembly, "dotnet", DotnetId,
+                var transport = CreateTransport(runtimePin, assembly, "dotnet", DotnetId,
                     catalogPath, grantsPath, root, dotnetToken, stderrDotnet);
                 await using var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
                 var tools = await client.ListToolsAsync(cancellationToken: ct);
@@ -218,7 +218,7 @@ internal static class GeneratedMcpStdioTests
                 var cliAssembly = Path.GetFullPath(typeof(BridgeCommand).Assembly.Location);
                 var productionStderr = new ConcurrentQueue<string>();
                 stderr.Add(productionStderr);
-                await using var transport = CreateTransport(runtimePin, cliAssembly, "dotnet", DotnetId,
+                var transport = CreateTransport(runtimePin, cliAssembly, "dotnet", DotnetId,
                     catalogPath, grantsPath, root, dotnetToken, productionStderr, production: true);
                 await using var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
                 check(HasExactTool(await client.ListToolsAsync(cancellationToken: ct), dotnetContract) &&
@@ -227,7 +227,7 @@ internal static class GeneratedMcpStdioTests
                     "the actual generated production stdio CLI executes the standard Windows SDK inventory with a scoped grant");
             }
             check(stderr.All(lines => lines.All(line =>
-                    !tokens.Any(secret => line.Contains(secret, StringComparison.Ordinal))),
+                    !tokens.Any(secret => line.Contains(secret, StringComparison.Ordinal)))),
                 "stdio child stderr contains no raw bearer");
             check(!File.ReadAllText(grantsPath).Contains(tokenA, StringComparison.Ordinal) &&
                   !File.ReadAllText(grantsPath).Contains(tokenB, StringComparison.Ordinal) &&
