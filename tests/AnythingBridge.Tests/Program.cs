@@ -46,6 +46,14 @@ if (args is ["--registry-write-fixture", var directory, var readyPath, var relea
     return 0;
 }
 
+if (args is ["--portable-inventory-register-fixture", var inventoryPath, var inventoryId,
+        var inventoryExecutable, var inventoryHash])
+{
+    await PortableInventoryManifest.RegisterAsync(inventoryPath, new PortableInventoryEntry(inventoryId,
+        inventoryExecutable, inventoryHash, [PortableCapability.GithubCliHelpInventory], [], "local-registration"));
+    return 0;
+}
+
 if (args is ["--registry-save-stage-fixture", var stageDirectory, var stageReadyPath, var stageReleasePath,
         var stageExecutablePath, var stageSha256])
 {
@@ -692,6 +700,7 @@ try
 
     await RegistryRecoveryTests.RunAsync(Check, root);
     await AnythingBridge.Tests.RegistryManifestStrictTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.PortableInventoryManifestTests.RunAsync(Check, root);
 
     ToolDescriptorInventoryTests.Run(Check);
     SyntheticCliExampleInventoryTests.Run(Check);

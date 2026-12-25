@@ -37,9 +37,52 @@ are documented in [scoped gateway catalog](scoped-gateway-catalog.md).
 Read-only metadata tool descriptions can be inspected using the existing
 `inventory github-metadata-descriptor` command; that output is not a
 registry document and cannot be imported as one or used as a policy
-reference. The legacy format does not yet carry general capability or
-policy-reference metadata; this lot deliberately preserves its original
-closed contract.
+reference. The legacy Registry format remains closed to these fields. The
+separate portable inventory format below carries descriptors without changing
+Registry or the scoped gateway.
+
+## Portable inventory manifest v3
+
+Use an explicit file path for the independent portable inventory:
+
+```text
+anything inventory-manifest list <absolute-file>
+anything inventory-manifest inspect <absolute-file> <id>
+anything inventory-manifest register <absolute-file> <id> <absolute-executable> <sha256> <capabilities-csv|-> <policy-refs-csv|-> --confirm
+anything inventory-manifest update <absolute-file> <id> <absolute-executable> <sha256> <capabilities-csv|-> <policy-refs-csv|-> --confirm
+anything inventory-manifest unregister <absolute-file> <id> --confirm
+anything inventory-manifest import <absolute-file> <source-file> --confirm
+anything inventory-manifest export <absolute-file>
+anything inventory-manifest restore <absolute-file> --confirm
+anything inventory-manifest restore-exact <absolute-file> --confirm
+```
+
+V3 is a separate file with `version`, `trust: inventory-only`, and up to 16
+`integrations`. Each entry has a unique `id`, absolute canonical
+`executablePath`, 64-hex `sha256`, a closed list of capability identifiers,
+`policyReferences`, and a constrained `source` (`local-registration`,
+`import`, `migration`, or `restore`). Supported capability
+identifiers are `github_repository_metadata`, `dotnet_sdk_inventory`, and
+`github_cli_help_inventory`. These identifiers describe inventory only. The
+manifest stores no command or arguments and never launches an executable.
+Policy references are bounded opaque IDs; the importer neither resolves nor
+applies them. Imports do not modify Registry, scoped catalogs, generations,
+grants, or policies.
+
+Valid strict v1/v2 Registry manifests migrate to v3 identity-only entries with
+empty capabilities and policy references, marked `migration`. V1 legacy
+trust/source claims remain ignored. Unknown fields, unsupported versions,
+duplicate properties, invalid typed descriptors, and capability or policy
+injection are rejected before the target changes. The legacy Registry
+continues to accept only v1/v2 and retains its existing one-GH-entry contract.
+
+V3 mutations serialize through a cooperative adjacent lock and atomically
+promote a same-directory stage, preserving the prior promoted snapshot as
+`<file>.previous.json`. Updates replace an existing ID only; registration rejects duplicates. List and inspect return named capability identifiers, not enum ordinals. Corrupt live state blocks registration, update, removal, and import. `restore` normalizes validated backup entries with restore provenance;
+`restore-exact` promotes the validated backup bytes and leaves that backup
+unchanged. Missing or invalid backup data cannot overwrite live state. This
+is local cooperative locking, not protection from privileged same-user edits,
+hostile filesystem aliases, or power loss.
 
 ## Operator commands
 
@@ -53,6 +96,9 @@ anything unregister gh --confirm
 anything manifest restore --confirm
 anything manifest restore-exact --confirm
 ```
+
+Portable definitions use `inventory-manifest` with their own explicit file
+path; these commands do not target the legacy Registry file.
 
 These commands operate on the current user's Registry. Use a disposable
 test registry for experiments; do not import or unregister against the
