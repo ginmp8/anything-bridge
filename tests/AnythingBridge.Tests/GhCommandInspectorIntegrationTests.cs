@@ -11,7 +11,9 @@ internal static class GhCommandInspectorIntegrationTests
     private const string OriginalGhBytes = "synthetic gh fixture; never launch it";
     private static readonly string[][] ExpectedArguments =
     [
-        ["version"], ["help"], ["repo", "--help"], ["repo", "view", "--help"]
+        ["version"], ["help"], ["repo", "--help"], ["repo", "view", "--help"],
+        ["alpha", "--help"], ["repo", "nested", "--help"],
+        ["repo", "nested", "show", "--help"]
     ];
 
     private sealed record Scenario(string ExecutablePath, byte[] OriginalBytes, GhExecutableIdentity Identity);
@@ -31,19 +33,43 @@ internal static class GhCommandInspectorIntegrationTests
         var positiveScenario = await CreateScenarioAsync(root, "positive", token);
         var positiveValidations = new List<int>();
         var positive = await InspectAsync(positiveScenario, runtimePin, assembly, positiveValidations.Add, token);
-        var expectedPaths = new[] { "", "repo", "repo view" };
-        check(positiveValidations.SequenceEqual([0, 1, 2, 3]) &&
-              positive.StartCalls == 4 && positive.StartInfoWasExact.SequenceEqual([true, true, true, true]),
-            "all four fixed gh commands pass exact path, argv, environment and pin checks");
-        check(positive.Review.Failure is null && positive.Review.VersionOutput == FixtureVersion &&
-              positive.Review.HelpText == LoadHelp("gh-root-help.txt") &&
+        var expectedPaths = new[] { "", "repo", "repo view", "alpha", "repo nested", "repo nested show" };
+        check(positiveValidations.SequenceEqual([0, 1, 2, 3, 4, 5, 6]) &&
+              positive.StartCalls == 7 && positive.StartInfoWasExact.All(exact => exact) &&
+              positive.StartInfoWasExact.Length == 7,
+            "bounded nested help prioritizes existing repo view and passes exact path, argv, environment and pin checks");
+        check(positive.Review.Failure is null && positive.Review.SchemaVersion == 3 &&
+              positive.Review.VersionOutput == FixtureVersion &&
+              positive.Review.HelpText == LoadTreeHelp("gh-root-help.txt") &&
               positive.Review.Inventory is { } inventory &&
               inventory.Select(item => item.Path).SequenceEqual(expectedPaths) &&
+              inventory.Single(item => item.Path == "repo view").Arguments.Single() ==
+                  new GhHelpArgument("repository", true) &&
+              inventory.Single(item => item.Path == "repo view").Flags.Any(flag =>
+                  flag.Name == "--branch" && flag.ValueType == "string" && flag.Description == "Branch name") &&
+              inventory.Single(item => item.Path == "repo view").Flags.Any(flag =>
+                  flag.Name == "--web" && flag.ValueType == "boolean") &&
               positive.Review.Provenance is { } provenance &&
               provenance.ExecutablePath == positiveScenario.Identity.ExecutablePath &&
               provenance.ExecutableSha256 == positiveScenario.Identity.Sha256 &&
+              positive.Review.Diagnostics.Any(issue => issue.Code == "help_aliases_not_expanded") &&
+              positive.Review.Diagnostics.Any(issue => issue.Code == "help_plugin_commands_not_expanded") &&
+              positive.Review.Diagnostics.All(issue => issue.Code != "help_child_help_not_captured") &&
+              !inventory.Any(item => item.Path.StartsWith("x", StringComparison.Ordinal) ||
+                  item.Path.StartsWith("outside", StringComparison.Ordinal)) &&
               positive.Review.ReviewOnly && !positive.Review.GrantsExecution,
-            "the pinned inert fixture returns all captured review data with provenance but no execution authority");
+            "the bounded tree captures typed nested help, reviews aliases/extensions, and grants no execution authority");
+
+        var depthScenario = await CreateScenarioAsync(root, "depth-limit", token);
+        var depth = await InspectDepthLimitAsync(depthScenario, runtimePin, assembly, token);
+        check(depth.Review.Failure is null && depth.StartCalls == 2 + GhCommandInspector.MaximumCommandDepth &&
+              depth.StartInfoWasExact.All(exact => exact) && depth.Review.Inventory is { } depthInventory &&
+              depthInventory.Count == 1 + GhCommandInspector.MaximumCommandDepth &&
+              depthInventory[^1].Path.Split(' ').Length == GhCommandInspector.MaximumCommandDepth &&
+              depthInventory[^1].NeedsReview &&
+              depth.Review.Diagnostics.Any(issue => issue.Code == "help_depth_limit") &&
+              depth.Review.ReviewOnly && !depth.Review.GrantsExecution,
+            "nested help stops at the depth limit and reports omitted descendants for review");
 
         var changedScenario = await CreateScenarioAsync(root, "changed", token);
         var changedValidations = new List<int>();
@@ -56,7 +82,7 @@ internal static class GhCommandInspectorIntegrationTests
         check(changedValidations.SequenceEqual([0, 1]) && changed.StartCalls == 1 &&
               changed.StartInfoWasExact.SequenceEqual([true]) &&
               HasFailureWithoutPartialReview(changed.Review, "executable_changed"),
-            "same-path equal-length replacement after version denies the next start and discards partial review");
+            "same-path equal-length replacement after version denies root help and discards partial review");
 
         var lateScenario = await CreateScenarioAsync(root, "late-changed", token);
         var lateValidations = new List<int>();
@@ -151,7 +177,8 @@ internal static class GhCommandInspectorIntegrationTests
             fixtureStart.ArgumentList.Add("--gh-command-inspector-output-fixture");
             fixtureStart.ArgumentList.Add(invocation switch
             {
-                0 => "version", 1 => "root", 2 => "repo", 3 => "view",
+                0 => "version", 1 => "root", 2 => "repo", 3 => "repo-view",
+                4 => "alpha", 5 => "repo-nested", 6 => "repo-nested-show",
                 _ => throw new InvalidOperationException("Unexpected inspector invocation.")
             });
             process.StartInfo = fixtureStart;
@@ -159,6 +186,52 @@ internal static class GhCommandInspectorIntegrationTests
         }
         var review = await GhCommandInspector.InspectAsync(scenario.Identity, StartInertFixture,
             beforeValidation, cancellationToken);
+        return new(review, startCalls, exactStarts.ToArray());
+    }
+
+    private static async Task<InspectionRun> InspectDepthLimitAsync(Scenario scenario, DotnetSdkHostPin runtimePin,
+        string assembly, CancellationToken cancellationToken)
+    {
+        var startCalls = 0;
+        var exactStarts = new List<bool>();
+        bool StartInertFixture(Process process)
+        {
+            var invocation = startCalls++;
+            var arguments = process.StartInfo.ArgumentList.ToArray();
+            var valid = invocation switch
+            {
+                0 => arguments.SequenceEqual(["version"]),
+                1 => arguments.SequenceEqual(["help"]),
+                _ => arguments.Length >= 2 && arguments[^1] == "--help" &&
+                     arguments[..^1].All(GhHelpInventory.IsCommandName) &&
+                     arguments[..^1].Length == invocation - 1
+            };
+            valid &= HasExactGhStartInfo(process.StartInfo, scenario.Identity, arguments) &&
+                     runtimePin.MatchesCurrentAsync(cancellationToken).GetAwaiter().GetResult();
+            exactStarts.Add(valid);
+            if (!valid)
+                return false;
+
+            var fixtureStart = DotnetSdkHostProbe.CreateStartInfo(runtimePin);
+            fixtureStart.ArgumentList.Clear();
+            fixtureStart.ArgumentList.Add(assembly);
+            fixtureStart.ArgumentList.Add("--gh-command-inspector-output-fixture");
+            if (invocation == 0)
+                fixtureStart.ArgumentList.Add("version");
+            else if (invocation == 1)
+                fixtureStart.ArgumentList.Add("depth-root");
+            else
+            {
+                fixtureStart.ArgumentList.Add("depth-child");
+                fixtureStart.ArgumentList.Add(string.Join(' ', arguments[..^1]));
+            }
+            process.StartInfo = fixtureStart;
+            return process.Start();
+        }
+
+        var validations = 0;
+        var review = await GhCommandInspector.InspectAsync(scenario.Identity, StartInertFixture,
+            _ => validations++, cancellationToken);
         return new(review, startCalls, exactStarts.ToArray());
     }
 
@@ -214,12 +287,30 @@ internal static class GhCommandInspectorIntegrationTests
         return reader.ReadToEnd();
     }
 
-    internal static int RunOutputFixture(string kind)
+    private static string LoadTreeHelp(string fileName)
+    {
+        var resourceName = $"AnythingBridge.Tests.GhHelp.command-tree.{fileName}";
+        using var stream = typeof(GhCommandInspectorIntegrationTests).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Missing GitHub CLI command-tree fixture: {resourceName}");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    internal static int RunOutputFixture(string kind, params string[] values)
     {
         var output = kind switch
         {
-            "version" => FixtureVersion, "root" => LoadHelp("gh-root-help.txt"),
-            "repo" => LoadHelp("gh-repo-help.txt"), "view" => LoadHelp("gh-repo-view-help.txt"), _ => null
+            "version" => FixtureVersion,
+            "root" => LoadTreeHelp("gh-root-help.txt"),
+            "alpha" => LoadTreeHelp("gh-alpha-help.txt"),
+            "repo" => LoadTreeHelp("gh-repo-help.txt"),
+            "repo-nested" => LoadTreeHelp("gh-repo-nested-help.txt"),
+            "repo-view" => LoadTreeHelp("gh-repo-view-help.txt"),
+            "repo-nested-show" => LoadTreeHelp("gh-repo-nested-show-help.txt"),
+            "depth-root" => "USAGE\n  gh <command> [flags]\n\nCORE COMMANDS\n  next: Nested test command\n",
+            "depth-child" when values.Length == 1 =>
+                $"USAGE\n  gh {values[0]} <command> [flags]\n\nAVAILABLE COMMANDS\n  next: Nested test command\n",
+            _ => null
         };
         if (output is null)
         {

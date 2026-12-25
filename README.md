@@ -73,13 +73,22 @@ Protect the registry directory with normal OS user permissions. See the
 [threat model](docs/threat-model.md) for the residual boundaries.
 
 `inspect-gh` requires the local operator to supply the registered SHA-256 and
-`--confirm`. It runs fixed help/version commands for the root, `repo`, and
-`repo view` with a cleared credential environment. The executable identity and
-cancellation are rechecked before each fixed subprocess; drift or cancellation
-aborts the review rather than exposing partial inventory. The version-2 inventory
-includes executable provenance, commands, usage, positional arguments, and
-flags when their syntax is recognized. Aliases and extensions are not expanded.
-Unrecognized syntax is marked for review; `grantsExecution` is always false.
+`--confirm`. It runs `gh version`, root help, then nested `--help` for commands
+listed in recognized built-in sections. It prioritizes `repo` and `repo view`
+when their parent help lists them, preserving the existing metadata inventory
+within the traversal budget. It skips aliases, extensions, plugins,
+and children under unknown syntax. Each process gets a cleared credential
+environment and a fresh executable fingerprint check. Inspection stops after
+60 seconds, 128 inventory entries, or command depth 8; each process has a
+10-second timeout and 64 KiB cap per output stream. Drift or cancellation discards partial
+inventory. Schema version 3 records executable path, SHA-256, capture time, gh
+version output, typed command/argument/flag metadata, and review diagnostics.
+Unrecognized or unstructured syntax stays marked for review. `grantsExecution`
+is always false. A Debian run against installed `gh` 2.108.0 (2026-12-16),
+using a disposable inventory and the explicit fingerprint confirmation,
+returned 128 entries, including `repo view`, with review diagnostics and no
+registry mutation or execution grant. This demonstrates the bounded inspection
+on that host, not compatibility with every gh release, locale, or platform.
 
 The source now includes one narrowly scoped API operation,
 `github.repository.metadata`, backed by the fixed read-only `gh repo view`
@@ -245,8 +254,9 @@ not interactive pairing.
 
 ## Not implemented
 
-There is no recursive discovery of the full command tree, per-resource grants,
-or interactive HTTP pairing.
+Command discovery is bounded, review-only, and skips aliases and extensions.
+There is no execution of discovered commands, per-resource grants, or
+interactive HTTP pairing.
 Arbitrary command execution, generated adapters and application-specific
 Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
 The GitHub transports expose only the fixed repository metadata operation.

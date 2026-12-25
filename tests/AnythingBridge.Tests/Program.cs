@@ -3,8 +3,8 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
-if (args is ["--gh-command-inspector-output-fixture", var inspectorFixtureKind])
-    return AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunOutputFixture(inspectorFixtureKind);
+if (args.Length >= 2 && args[0] == "--gh-command-inspector-output-fixture")
+    return AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunOutputFixture(args[1], args[2..]);
 
 if (args is ["--gh-http-output-fixture", var outputFixtureStream, var outputFixturePipe])
     return await AnythingBridge.Tests.GhHttpOutputLimitTests.RunOutputFixtureAsync(outputFixtureStream, outputFixturePipe);
@@ -317,12 +317,13 @@ try
     var versionStartInfo = GhCommandInspector.CreateVersionStartInfo(identity);
     var helpStartInfo = GhCommandInspector.CreateHelpStartInfo(identity);
     Check(versionStartInfo.ArgumentList.SequenceEqual(["version"]) && helpStartInfo.ArgumentList.SequenceEqual(["help"]),
-        "review-only inspection exposes only fixed gh version and help commands");
+        "review-only inspection exposes only gh version and help operations");
     Check(versionStartInfo.Environment.Keys.All(key => key is "GH_PROMPT_DISABLED" or "GH_NO_UPDATE_NOTIFIER" or "NO_COLOR" or "SystemRoot") &&
           !versionStartInfo.Environment.ContainsKey("GH_CONFIG_DIR"),
         "command inspection runs without inherited credentials or an authenticated profile");
     var reviewFixture = GhCommandInspector.CreateReview(identity, "gh version fixture", "Usage: gh <command>");
-    Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution && reviewFixture.SchemaVersion == 2 &&
+    Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution &&
+          reviewFixture.SchemaVersion == GhCommandInspector.CurrentSchemaVersion &&
           reviewFixture.Provenance?.ExecutableSha256 == identity.Sha256 &&
           reviewFixture.Diagnostics.Any(issue => issue.Code == "manual_review_required"),
         "typed help inspection includes executable provenance and remains review-only");
@@ -451,14 +452,20 @@ try
     });
     var replacementDispatcher = new RepositoryMetadataDispatcher(replacementPolicy, identity, replacementBackend);
     var originalIdentityControl = await replacementDispatcher.DispatchAsync("desktop-client", "acme", "widgets");
-    Check(originalIdentityControl.Failure?.Code == RepositoryMetadataFailureCode.CommandFailed &&
-          originalIdentityControl.Authorization.Allowed &&
+    Check(originalIdentityControl.Failure?.Code == RepositoryMetadataFailureCode.CommandFailed,
+        "production backend reaches the inert no-start control");
+    Check(originalIdentityControl.Authorization.Allowed &&
           originalIdentityControl.Authorization.Reason == RepositoryMetadataAuthorizationReason.Authorized &&
-          originalIdentityControl.Authorization.Grant == replacementGrant && replacementStarterCalls == 1 &&
-          replacementStartedPath == executable && replacementProfilePath == trustedProfile.ConfigDirectory &&
-          replacementArguments?.SequenceEqual(
+          originalIdentityControl.Authorization.Grant == replacementGrant,
+        "no-start control retains the explicit grant");
+    Check(replacementStarterCalls == 1, "no-start control invokes the starter exactly once");
+    Check(replacementStartedPath == identity.ExecutablePath,
+        "no-start control executes only the pinned physical executable path");
+    Check(replacementProfilePath == trustedProfile.ConfigDirectory,
+        "no-start control preserves the trusted profile");
+    Check(replacementArguments?.SequenceEqual(
               ["repo", "view", "github.com/acme/widgets", "--json", "name,description,url,visibility,isPrivate,defaultBranchRef"]) == true,
-        "production backend reaches the no-start test starter once with the pinned path, profile, and explicit grant");
+        "no-start control passes only the fixed repository metadata arguments");
 
     // The fixture is deliberately read/execute-only during discovery. Replace it as a new file.
     File.Delete(executable);

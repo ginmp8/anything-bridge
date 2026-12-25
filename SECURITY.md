@@ -18,13 +18,13 @@ The current operation and transport controls are described in the [threat model]
 
 - GitHub CLI discovery is bounded and records a SHA-256 fingerprint as local inventory. The hash does not prove publisher identity. A filesystem race remains between fingerprint verification and process start.
 - Registration and imported manifests do not grant permission to execute. The registry is local data and is not tamper-proof against other processes with the same user access.
-- Help inspection runs fixed help and version commands. Its output is untrusted review material. It does not authorize discovered commands.
+- Help inspection runs version and bounded `--help` requests for parsed built-in command paths. Its output is untrusted review material. It does not authorize discovered commands.
 - The only live backend operation is read-only GitHub repository metadata for the exact repository and account configured by the local operator. It uses a fixed `gh repo view` argument list. The server does not accept repository selection in a tool call.
 - The local GitHub CLI profile belongs to the operator. Stdio relies on a trusted local launcher and does not authenticate a remote client.
 - HTTP binds to literal `127.0.0.1`, accepts only the configured host and port, rejects browser Origin headers, and requires a bearer token or operator-managed client digests. These credentials grant the same fixed repository scope. Revocation blocks later dispatch but does not cancel a request already running. A stolen active bearer token can be replayed.
 - The offline OpenAPI and .NET SDK inventories parse supplied standard input. They do not execute commands, call APIs, publish MCP tools, or grant authority.
 
-There is no arbitrary shell or generic CLI execution, GitHub write operation, hosted gateway, or interactive pairing protocol. Full command-tree discovery and per-resource grants are not implemented. Operator-managed expiring HTTP client credentials all use the one repository scope configured at server launch. See the [acceptance evidence](docs/acceptance-matrix.md) for the difference between fixture CI, packaged executable smoke, and live Windows checks.
+There is no arbitrary shell or generic CLI execution, GitHub write operation, hosted gateway, or interactive pairing protocol. Command discovery is bounded and review-only; aliases and extensions are skipped. Per-resource grants are not implemented. Operator-managed expiring HTTP client credentials all use the one repository scope configured at server launch. See the [acceptance evidence](docs/acceptance-matrix.md) for the difference between fixture CI, packaged executable smoke, and live Windows checks.
 
 ## Handling secrets
 

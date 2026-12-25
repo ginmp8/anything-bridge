@@ -643,7 +643,7 @@ namespace AnythingBridge
 
         private static GhCommandReview GhCommandReviewFailure(string failure) =>
             new(
-                SchemaVersion: 1,
+                SchemaVersion: GhCommandInspector.CurrentSchemaVersion,
                 ReviewOnly: true,
                 GrantsExecution: false,
                 Provenance: null,

@@ -11,6 +11,8 @@
                       LogicalName="AnythingBridge.Tests.GhHelp.2.103.3.gh-repo-help.txt" />
     <EmbeddedResource Include="Fixtures\GhHelp\2.103.3\gh-repo-view-help.txt"
                       LogicalName="AnythingBridge.Tests.GhHelp.2.103.3.gh-repo-view-help.txt" />
+    <EmbeddedResource Include="Fixtures\GhHelp\command-tree\*.txt"
+                      LogicalName="AnythingBridge.Tests.GhHelp.command-tree.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <PropertyGroup>

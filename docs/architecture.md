@@ -9,7 +9,8 @@ gateway is required.
    search, path components, file size and elapsed cooperative time are bounded;
    asynchronous hashing observes cancellation and link or junction components
    are resolved before the path is inventoried. The opt-in `inspect-gh`
-   command separately runs fixed help/version commands and produces a
+   command separately runs `gh version`, root help, and bounded nested help
+   requests from recognized built-in command sections. It produces a
    review-only inventory; it cannot add tools or grants.
 2. **Inventory** holds local executable metadata, not credentials or permissions.
    Schema 1 remains readable. Schema 2 records inventory trust and source.

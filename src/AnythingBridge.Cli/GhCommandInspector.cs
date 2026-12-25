@@ -8,7 +8,7 @@ public sealed record GhCommandReviewProvenance(
     string ExecutableSha256,
     DateTimeOffset CapturedAtUtc);
 
-/// <summary>Review-only output from fixed `gh version` and `gh help` inspection commands.</summary>
+/// <summary>Review-only output from bounded `gh version` and `gh --help` inspection commands.</summary>
 public sealed record GhCommandReview(
     int SchemaVersion,
     bool ReviewOnly,
@@ -21,14 +21,19 @@ public sealed record GhCommandReview(
     IReadOnlyList<GhHelpInventory>? Inventory = null);
 
 /// <summary>
-/// Runs only fixed gh version and help commands. Captured help is not parsed into executable
-/// permissions and never creates a repository metadata grant.
+/// Runs gh version and bounded help requests. Captured help never creates execution permissions
+/// or a repository metadata grant.
 /// </summary>
 public static class GhCommandInspector
 {
+    public const int CurrentSchemaVersion = 3;
+    public const int MaximumInventoryEntries = 128;
+    public const int MaximumCommandDepth = 8;
     private static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ExecutableRevalidationTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan InspectionTimeout = TimeSpan.FromSeconds(60);
     private const int MaximumOutputCharacters = 64 * 1024;
+    private const int MaximumDiagnostics = 512;
 
     public static Task<GhCommandReview> InspectAsync(
         GhExecutableIdentity executable,
@@ -46,28 +51,105 @@ public static class GhCommandInspector
         ArgumentNullException.ThrowIfNull(executable);
         ArgumentNullException.ThrowIfNull(processStarter);
 
-        var version = await RunVersionAsync(executable, 0, processStarter, beforeValidation, cancellationToken);
-        if (version.Failure is not null)
-            return Failure(version.Failure);
+        using var inspectionBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        inspectionBudget.CancelAfter(InspectionTimeout);
+        var inspectionToken = inspectionBudget.Token;
+        GhCommandReview Failed(string failure) => Failure(
+            failure == "cancelled" && inspectionBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                ? "timed_out"
+                : failure);
 
-        var help = await RunHelpAsync(executable, 1, processStarter, beforeValidation, cancellationToken);
+        var version = await RunVersionAsync(executable, 0, processStarter, beforeValidation, inspectionToken);
+        if (version.Failure is not null)
+            return Failed(version.Failure);
+
+        var help = await RunHelpAsync(executable, 1, processStarter, beforeValidation, inspectionToken);
         if (help.Failure is not null)
-            return Failure(help.Failure);
+            return Failed(help.Failure);
 
         var inventory = new List<GhHelpInventory> { GhHelpInventory.Parse("", help.Output!) };
+        var discoveryDiagnostics = new List<ValidationIssue>();
+        var pending = new Queue<(string Path, int Depth)>();
+        var knownPaths = new HashSet<string>(StringComparer.Ordinal) { "" };
+        var discoveryLimitReported = false;
         var stepIndex = 2;
-        foreach (var path in new[] { "repo", "repo view" })
+
+        void QueueChildren(GhHelpInventory parent, int depth)
         {
-            // Never execute a name taken from help, an alias, an extension or the caller.
-            var target = await RunFixedHelpAsync(executable, path, stepIndex++, processStarter, beforeValidation, cancellationToken);
+            if (!parent.PathMatches || !parent.CommandTreeComplete || parent.Commands.Count == 0)
+                return;
+            if (depth >= MaximumCommandDepth)
+            {
+                discoveryDiagnostics.Add(new("help_depth_limit", $"inventory[{inventory.Count - 1}].path",
+                    "Nested command help exceeds the depth limit."));
+                return;
+            }
+
+            foreach (var command in parent.Commands)
+            {
+                if (!GhHelpInventory.IsCommandName(command.Name))
+                    continue;
+                var path = parent.Path.Length == 0 ? command.Name : $"{parent.Path} {command.Name}";
+                if (knownPaths.Contains(path))
+                    continue;
+                if (knownPaths.Count >= MaximumInventoryEntries)
+                {
+                    if (!discoveryLimitReported)
+                    {
+                        discoveryDiagnostics.Add(new("help_inventory_truncated", "inventory",
+                            "Nested command help exceeds the inventory entry limit."));
+                        discoveryLimitReported = true;
+                    }
+                    return;
+                }
+
+                knownPaths.Add(path);
+                pending.Enqueue((path, depth + 1));
+            }
+        }
+
+        // Keep the already-supported repository metadata help reachable even when a
+        // new gh release advertises more commands than the bounded inventory can hold.
+        // A preferred child is still inspected only if recognized built-in help lists it.
+        foreach (var preferred in new[] { "repo", "repo view" })
+        {
+            var separator = preferred.LastIndexOf(' ');
+            var parentPath = separator < 0 ? "" : preferred[..separator];
+            var name = preferred[(separator + 1)..];
+            var parent = inventory.FirstOrDefault(entry => entry.Path == parentPath);
+            if (parent is null || !parent.PathMatches || !parent.CommandTreeComplete ||
+                !parent.Commands.Any(command => command.Name == name))
+                continue;
+            var captured = await RunFixedHelpAsync(executable, preferred, stepIndex++, processStarter,
+                beforeValidation, inspectionToken);
+            if (captured.Failure is not null)
+                return Failed(captured.Failure);
+            knownPaths.Add(preferred);
+            inventory.Add(GhHelpInventory.Parse(preferred, captured.Output!));
+        }
+
+        foreach (var entry in inventory)
+            QueueChildren(entry, entry.Path.Length == 0 ? 0 : entry.Path.Split(' ').Length);
+        while (pending.TryDequeue(out var item))
+        {
+            if (inspectionToken.IsCancellationRequested)
+                return Failed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out");
+
+            // Only strict command names parsed from recognized built-in sections reach this fixed --help path.
+            var target = await RunFixedHelpAsync(executable, item.Path, stepIndex++, processStarter,
+                beforeValidation, inspectionToken);
             if (target.Failure is not null)
-                return Failure(target.Failure);
-            inventory.Add(GhHelpInventory.Parse(path, target.Output!));
+                return Failed(target.Failure);
+            var child = GhHelpInventory.Parse(item.Path, target.Output!);
+            inventory.Add(child);
+            QueueChildren(child, item.Depth);
         }
 
         if (cancellationToken.IsCancellationRequested)
-            return Failure("cancelled");
-        return CreateReview(executable, version.Output!, help.Output!, inventory);
+            return Failed("cancelled");
+        if (inspectionBudget.IsCancellationRequested)
+            return Failed("timed_out");
+        return CreateReview(executable, version.Output!, help.Output!, inventory, discoveryDiagnostics);
     }
 
     internal static ProcessStartInfo CreateVersionStartInfo(GhExecutableIdentity executable)
@@ -87,7 +169,8 @@ public static class GhCommandInspector
     internal static GhCommandReview CreateReview(
         GhExecutableIdentity executable,
         string versionOutput,
-        string helpText, IReadOnlyList<GhHelpInventory>? inventory = null)
+        string helpText, IReadOnlyList<GhHelpInventory>? inventory = null,
+        IReadOnlyList<ValidationIssue>? discoveryDiagnostics = null)
     {
         var capturedInventory = (inventory ?? [GhHelpInventory.Parse("", helpText)]).ToArray();
         var reviewedInventory = capturedInventory.ToArray();
@@ -96,8 +179,22 @@ public static class GhCommandInspector
             new("manual_review_required", "helpText",
                 "The inventory describes help, not permissions. Unrecognized syntax requires review.")
         };
+        void AddDiagnostic(ValidationIssue issue)
+        {
+            if (diagnostics.Count < MaximumDiagnostics)
+                diagnostics.Add(issue);
+            else if (diagnostics.All(existing => existing.Code != "help_diagnostics_truncated"))
+                diagnostics.Add(new("help_diagnostics_truncated", "diagnostics", "Additional diagnostics were omitted."));
+        }
 
-        // Compare only captured documents. An advertised child is not a request to inspect it.
+        for (var i = 0; i < capturedInventory.Length; i++)
+            foreach (var issue in capturedInventory[i].Diagnostics)
+                AddDiagnostic(issue with { Field = $"inventory[{i}].{issue.Field}" });
+        if (discoveryDiagnostics is not null)
+            foreach (var issue in discoveryDiagnostics)
+                AddDiagnostic(issue);
+
+        // Captured parent syntax establishes links; alias and plugin notices do not expand into help paths.
         var capturedByPath = capturedInventory.ToLookup(entry => entry.Path, StringComparer.Ordinal);
         for (var i = 0; i < reviewedInventory.Length; i++)
         {
@@ -112,11 +209,13 @@ public static class GhCommandInspector
             var field = $"inventory[{i}].path";
             var parent = parents.FirstOrDefault();
             if (parent is null)
-                diagnostics.Add(new("help_parent_not_captured", field, "The parent help was not captured."));
-            else if (parents.Skip(1).Any() || parent.NeedsReview)
-                diagnostics.Add(new("help_parent_ambiguous", field, "The parent help cannot establish an unambiguous child link."));
+                AddDiagnostic(new("help_parent_not_captured", field, "The parent help was not captured."));
+            else if (parents.Skip(1).Any() || !parent.PathMatches || !parent.CommandTreeComplete)
+                AddDiagnostic(new("help_parent_ambiguous", field, "The parent help cannot establish an unambiguous child link."));
             else if (!parent.Commands.Any(command => command.Name == childName))
-                diagnostics.Add(new("help_child_not_listed", field, "The captured parent help does not list this child."));
+                AddDiagnostic(new("help_child_not_listed", field, "The captured parent help does not list this child."));
+            else if (!entry.PathMatches)
+                AddDiagnostic(new("help_child_path_mismatch", field, "The captured child usage does not match its command path."));
             else
                 continue;
 
@@ -129,7 +228,7 @@ public static class GhCommandInspector
         {
             var parent = capturedInventory[parentIndex];
             var parentEntries = capturedByPath[parent.Path];
-            if (parent.NeedsReview || reviewedInventory[parentIndex].NeedsReview || parentEntries.Skip(1).Any())
+            if (!parent.PathMatches || !parent.CommandTreeComplete || parentEntries.Skip(1).Any())
                 continue;
 
             var commandsByName = parent.Commands.ToLookup(command => command.Name, StringComparer.Ordinal);
@@ -150,19 +249,21 @@ public static class GhCommandInspector
         var orderedAdvertisedChildren = advertisedChildren
             .OrderBy(child => child.Path, StringComparer.Ordinal)
             .ToArray();
+        foreach (var child in orderedAdvertisedChildren)
+            reviewedInventory[child.ParentIndex] = reviewedInventory[child.ParentIndex] with { NeedsReview = true };
         foreach (var child in orderedAdvertisedChildren.Take(32))
         {
-            diagnostics.Add(new(
+            AddDiagnostic(new(
                 "help_child_help_not_captured",
                 $"inventory[{child.ParentIndex}].commands[{child.CommandIndex}].name",
                 $"The captured parent advertises child help that was not captured: '{child.Path}'."));
         }
         if (orderedAdvertisedChildren.Length > 32)
-            diagnostics.Add(new("help_child_diagnostics_truncated", "inventory",
+            AddDiagnostic(new("help_child_diagnostics_truncated", "inventory",
                 "Additional child help diagnostics were omitted."));
 
         return new(
-            2,
+            CurrentSchemaVersion,
             ReviewOnly: true,
             GrantsExecution: false,
             new GhCommandReviewProvenance(executable.ExecutablePath, executable.Sha256, DateTimeOffset.UtcNow),
@@ -173,20 +274,7 @@ public static class GhCommandInspector
             reviewedInventory);
     }
 
-    private static bool IsCommandName(string name)
-    {
-        if (name.Length == 0 || name[0] is < 'a' or > 'z')
-            return false;
-
-        for (var i = 1; i < name.Length; i++)
-        {
-            var character = name[i];
-            if (!(character is >= 'a' and <= 'z' or >= '0' and <= '9' or '-'))
-                return false;
-        }
-
-        return true;
-    }
+    private static bool IsCommandName(string name) => GhHelpInventory.IsCommandName(name);
 
     private static ProcessStartInfo CreateBaseStartInfo(GhExecutableIdentity executable)
     {
@@ -236,10 +324,14 @@ public static class GhCommandInspector
         GhExecutableIdentity executable, string path, int stepIndex, Func<Process, bool> processStarter,
         Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
+        var components = path.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (path.Length > MaximumCommandDepth * 129 || components.Length is 0 or > MaximumCommandDepth ||
+            components.Any(component => !IsCommandName(component)))
+            return Task.FromResult(InspectionCapture.Failed("invalid_help_path"));
+
         var startInfo = CreateBaseStartInfo(executable);
-        startInfo.ArgumentList.Add("repo");
-        if (path == "repo view")
-            startInfo.ArgumentList.Add("view");
+        foreach (var component in components)
+            startInfo.ArgumentList.Add(component);
         startInfo.ArgumentList.Add("--help");
         return StartAndCaptureAsync(new Process { StartInfo = startInfo }, executable, stepIndex,
             processStarter, beforeValidation, cancellationToken);

@@ -38,7 +38,7 @@ identified as a document or source inspection.
 | #4 | GhDiscovery | PATH limits, non-executable files on Unix, fingerprint changes | Filesystem race between verification and start |
 | #5 | Registry | Concurrent saves and v1 read with v2 export | Multi-process recovery and lifecycle validation |
 | #6 | RepositoryMetadataPolicy and HttpClientGrants | Client, repository and executable scope, revocation before dispatch, expired HTTP client | Operator grant management and pairing |
-| #7 | GhCommandInspector and GhHelpInventory | Fixed help arguments and ambiguous syntax kept for review | Full command tree and version compatibility |
+| #7 | GhCommandInspector and GhHelpInventory | Bounded nested built-in help inventory, typed syntax fixtures, provenance, drift checks, and review-only authority | Compatibility evidence across gh versions; aliases and extensions remain excluded |
 | #8 | GhRepositoryMetadataBackend | Fixed argument vector and restricted environment | Process isolation and resource-limit testing across platforms |
 | #9 | TrustedGhProfile and repo-view | Account mismatch denied, lookalike response host rejected | Repeat authorized live read with recorded versions |
 | #10 | ScopedStdio | SDK client lists one tool, rejects scope change and dispatches once | Independent client acceptance on a clean installation |

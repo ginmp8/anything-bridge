@@ -95,8 +95,25 @@ internal static class GhDiscoverySafetyTests
         var loop = Path.Combine(root, "loop");
         if (TryCreateDirectoryLink(loop, loop))
         {
-            check(await GhDiscovery.FindAsync(loop) is null,
-                "a cyclic PATH directory link is rejected without escaping discovery");
+            // Remove the fixture link itself, never recursively walk a cyclic Windows junction.
+            // Capture the discovery result separately so teardown cannot replace an assertion failure.
+            bool cycleRejected;
+            try
+            {
+                cycleRejected = await GhDiscovery.FindAsync(loop) is null;
+                if (!cycleRejected)
+                    Console.Error.WriteLine("Discovery unexpectedly accepted the cyclic fixture before teardown.");
+            }
+            finally
+            {
+                if (OperatingSystem.IsWindows())
+                    Directory.Delete(loop, recursive: false);
+                else
+                    File.Delete(loop); // unlink the directory symlink itself on Unix
+            }
+            check(cycleRejected, "a cyclic PATH directory link is rejected without escaping discovery");
+            check(new DirectoryInfo(loop).LinkTarget is null && !Directory.Exists(loop) && !File.Exists(loop),
+                "cyclic fixture link was removed before recursive scratch cleanup");
         }
 
         await VerifyParentLinkDriftAsync(root, check);

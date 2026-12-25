@@ -6,7 +6,7 @@ This is a local prototype. Do not use it as a production security boundary.
 | --- | --- | --- |
 | Executable discovery | At most 128 absolute PATH entries, 256 path components and 128 MiB per file; cooperative 10-second deadline with cancellable bounded hashing; resolves link and junction components and rejects Windows network/device paths; metadata backend revalidates before the final grant/start handoff | Synchronous filesystem metadata calls may stall beyond the cooperative deadline; hashes do not prove publisher trust or bind a verified file handle atomically to process launch; executable replacement before OS process start is still possible |
 | Inventory | Strict bounded version 1/2 JSON, exact unique fields, serialized staged writes, normalized or exact-byte backup recovery, no grants; metadata preflight propagates request cancellation through reads | Registry directory is not tamper-proof; validated historical bytes and fingerprint are not publisher trust, grant state, a rollback anchor or crash-proof journal; other local processes with the same access are outside the model |
-| Help | Fixed read-only inspection commands, fresh bounded fingerprint validation and cancellation check before each start, bounded capture, no inherited auth environment | Descriptions are untrusted; aliases/extensions are not expanded, and only selected help paths are captured |
+| Help | Version and `--help` only; cooperative 60-second total budget, 10-second per-process timeout, 64 KiB cap per output stream, 128 entries, depth 8, fresh fingerprint validation before every start, no inherited auth environment | Descriptions are untrusted; aliases, extensions, plugins, and unknown command sections are not expanded; versions outside tested fixtures may need review |
 | Backend | One pinned repository and account; structured arguments; no inherited tokens; capped output and process lifetime; final profile/identity and cancellation checks | The trusted local GitHub CLI profile is operated by the user; profile and executable checks cannot prevent a local pathname/content race; interoperability with every credential store or OS is not proven |
 | Scoped gateway catalog/policy | Separate bounded typed catalog and digest grants bound to an exact ID, generation and configuration fingerprint; fresh snapshots on policy use, explicit registration starts disabled | Operator files are not a cross-file transaction or tamper-proof audit/rollback anchor; catalog listing is not execution authority; final scoped check and subsequent typed adapter preflight are not atomic with external file replacement |
 | Stdio | Legacy explicit scope and trusted local launcher; optional generated mode consumes a separate launcher credential and freshly checks exact scoped grants for a single typed tool with no caller arguments | The launcher process environment and OS user remain trusted; local stdio is not remote pairing and must not be proxied |
@@ -25,11 +25,12 @@ monitor cannot be forced to return by this budget, but an expired validation
 is rejected by the token check after the monitor becomes available.
 Running-process timeout and output limits are unchanged.
 
-The inspection path launches only four fixed commands. A new cooperative
-identity-validation budget is used before each subprocess, including later
-help subprocesses after an earlier version/help capture succeeds. A changed or
-unavailable executable, expired validation budget or cancelled request aborts
-the review instead of returning partial inventory. The metadata CLI/HTTP
+The inspection path launches `gh version`, `gh help`, and bounded `--help`
+requests for safe parsed paths. A new cooperative identity-validation budget
+is used before each subprocess, including later help subprocesses after an
+earlier capture succeeds. A changed or unavailable executable, expired
+inspection budget or cancelled request aborts the review instead of returning
+partial inventory. The metadata CLI/HTTP
 preflight also propagates the caller token through registry reads, executable
 inspection and active-profile reads before dispatch. These are cooperative
 cancellation checks, not guarantees that every underlying filesystem call

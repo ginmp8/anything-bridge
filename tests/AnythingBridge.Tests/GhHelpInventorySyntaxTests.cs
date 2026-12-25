@@ -29,8 +29,44 @@ internal static class GhHelpInventorySyntaxTests
                 $"repeated {marker} requires review");
 
         var unknown = GhHelpInventory.Parse("repo", help + "\nCUSTOM COMMANDS\n  extra: Unrecognized");
-        check(unknown.NeedsReview && unknown.Commands.Single().Name == "view",
+        check(unknown.NeedsReview && unknown.Commands.Single().Name == "view" &&
+              unknown.Diagnostics.Any(issue => issue.Code == "help_section_unrecognized"),
             "unknown command sections require review and contribute no commands");
+
+        var plugins = GhHelpInventory.Parse("", LoadTreeFixture("gh-root-help.txt"));
+        check(plugins.Commands.Select(command => command.Name).SequenceEqual(["alpha", "repo"]) &&
+              plugins.Diagnostics.Any(issue => issue.Code == "help_aliases_not_expanded") &&
+              plugins.Diagnostics.Any(issue => issue.Code == "help_plugin_commands_not_expanded"),
+            "aliases and extension entries are reported and excluded from command traversal");
+
+        var typedArguments = GhHelpInventory.Parse("issue create", """
+            Create an issue.
+
+            USAGE
+              gh issue create <title> [<body>] [flags]
+
+            ARGUMENTS
+              <title> string  Issue title
+              <body> string  Markdown body
+
+            FLAGS
+              --repo string  Repository name
+            """);
+        check(typedArguments.Arguments.SequenceEqual([
+                  new GhHelpArgument("title", true, "string", "Issue title"),
+                  new GhHelpArgument("body", false, "string", "Markdown body")]) &&
+              typedArguments.Flags.Single().Description == "Repository name" && !typedArguments.NeedsReview,
+            "recognized help syntax retains required arguments, types and descriptions");
+
+        var unsafeCommand = GhHelpInventory.Parse("repo", "USAGE\n  gh repo <command>\n\nAVAILABLE COMMANDS\n  bad;name: Unsafe name");
+        check(unsafeCommand.NeedsReview && unsafeCommand.Commands.Count == 0 &&
+              unsafeCommand.Diagnostics.Any(issue => issue.Code == "help_command_syntax_ambiguous"),
+            "malformed command names are reviewed and never become subprocess path tokens");
+        var oversizedName = new string('a', 129);
+        var oversizedCommand = GhHelpInventory.Parse("", $"USAGE\n  gh <command>\n\nCORE COMMANDS\n  {oversizedName}: Oversized name");
+        check(oversizedCommand.NeedsReview && oversizedCommand.Commands.Count == 0 &&
+              oversizedCommand.Diagnostics.Any(issue => issue.Code == "help_command_syntax_ambiguous"),
+            "oversized command names are rejected before they can enter argv");
 
         VerifyNestedReview(check);
         VerifyCapturedGitHubCliHelp(check);
@@ -45,9 +81,10 @@ internal static class GhHelpInventorySyntaxTests
         var repo = GhHelpInventory.Parse("repo", repoHelp);
         var view = GhHelpInventory.Parse("repo view", viewHelp);
 
-        check(!root.NeedsReview && root.Commands.Any(command => command.Name == "repo") &&
+        check(root.NeedsReview && root.Diagnostics.Any(issue => issue.Code == "help_aliases_not_expanded") &&
+              root.Commands.Any(command => command.Name == "repo") &&
               repo.Commands.Any(command => command.Name == "view") && repo.NeedsReview,
-            "GitHub CLI 2.103.3 captures the source-backed repo and view commands while preserving repo ARGUMENTS uncertainty");
+            "GitHub CLI 2.103.3 captures built-in repo and view commands while preserving alias and unstructured ARGUMENTS review");
 
         check(view.Usage == "gh repo view [<repository>] [flags]" &&
               view.Arguments.SequenceEqual([new GhHelpArgument("repository", false)]) &&
@@ -68,15 +105,14 @@ internal static class GhHelpInventorySyntaxTests
         var review = GhCommandInspector.CreateReview(identity, capturedVersion, rootHelp, [root, repo, view]);
         var inventory = review.Inventory!;
 
-        check(review.VersionOutput == capturedVersion &&
+        check(review.SchemaVersion == 3 && review.VersionOutput == capturedVersion &&
               inventory.Select(entry => entry.Path).SequenceEqual(["", "repo", "repo view"]) &&
               inventory[0].Commands.Any(command => command.Name == "repo") &&
               inventory[1].Commands.Any(command => command.Name == "view") &&
-              inventory[1].NeedsReview && inventory[2].NeedsReview &&
-              review.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous" &&
-                  issue.Field == "inventory[2].path") &&
+              inventory[1].NeedsReview && !inventory[2].NeedsReview &&
+              review.Diagnostics.Any(issue => issue.Code == "help_arguments_unstructured") &&
               review.ReviewOnly && !review.GrantsExecution,
-            "versioned captured help keeps the nested path review-only and preserves the uncertain parent link");
+            "schema-versioned captured help marks unstructured arguments and retains verified child paths");
     }
 
     private static string LoadFixture(string fileName)
@@ -84,6 +120,15 @@ internal static class GhHelpInventorySyntaxTests
         var resourceName = $"AnythingBridge.Tests.GhHelp.2.103.3.{fileName}";
         using var stream = typeof(GhHelpInventorySyntaxTests).Assembly.GetManifestResourceStream(resourceName)
             ?? throw new InvalidOperationException($"Missing embedded GitHub CLI help fixture: {resourceName}");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static string LoadTreeFixture(string fileName)
+    {
+        var resourceName = $"AnythingBridge.Tests.GhHelp.command-tree.{fileName}";
+        using var stream = typeof(GhHelpInventorySyntaxTests).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"Missing GitHub CLI command-tree fixture: {resourceName}");
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
@@ -146,7 +191,8 @@ internal static class GhHelpInventorySyntaxTests
         var matched = Review("gh version fixture-A", root, parent, child);
         var matchedInventory = matched.Inventory!;
         check(matchedInventory.Select(entry => entry.Path).SequenceEqual(["", "repo", "repo view"]) &&
-              matchedInventory.All(entry => !entry.NeedsReview) &&
+              !matchedInventory[0].NeedsReview && matchedInventory[1].NeedsReview &&
+              !matchedInventory[2].NeedsReview &&
               matchedInventory[2].Arguments.Single() == new GhHelpArgument("repository", false) &&
               matchedInventory[2].Flags.Single().ValueType == "string",
             "captured parent and nested child agree and retain the child's explicit syntax");
@@ -170,7 +216,8 @@ internal static class GhHelpInventorySyntaxTests
 
         var changedParent = GhHelpInventory.Parse("repo", changedRepoHelp);
         var mismatch = Review("gh version fixture-B", root, changedParent, child);
-        check(!changedParent.NeedsReview && mismatch.Inventory![1] == changedParent &&
+        check(!changedParent.NeedsReview && mismatch.Inventory![1].NeedsReview &&
+              mismatch.Inventory[1].Commands.SequenceEqual(changedParent.Commands) &&
               mismatch.Inventory[2].NeedsReview && mismatch.Inventory[2].Arguments.SequenceEqual(child.Arguments) &&
               mismatch.VersionOutput == "gh version fixture-B" &&
               mismatch.Diagnostics.Any(issue => issue.Code == "help_child_not_listed" &&
@@ -198,6 +245,7 @@ internal static class GhHelpInventorySyntaxTests
 
         var localized = Review("gh version fixture-A", root, GhHelpInventory.Parse("repo", localizedRepoHelp), child);
         check(localized.Inventory![1].NeedsReview && localized.Inventory[2].NeedsReview &&
+              localized.Diagnostics.Any(issue => issue.Code == "help_section_unrecognized") &&
               localized.Diagnostics.Any(issue => issue.Code == "help_parent_ambiguous") &&
               localized.Diagnostics.All(issue => issue.Code != "help_child_help_not_captured"),
             "unrecognized parent syntax does not resolve or advertise an inferred child link");
@@ -233,6 +281,7 @@ internal static class GhHelpInventorySyntaxTests
         var unknownType = GhHelpInventory.Parse("repo view", viewHelp.Replace("string", "widget"));
         var uncertain = Review("gh version fixture-A", root, parent, unknownType);
         check(uncertain.Inventory![2].NeedsReview && uncertain.Inventory[2].Flags.Single().ValueType is null &&
+              uncertain.Inventory[2].Diagnostics.Any(issue => issue.Code == "help_flag_type_unrecognized") &&
               uncertain.Diagnostics.Any(issue => issue.Code == "manual_review_required") &&
               uncertain.Diagnostics.Any(issue => issue.Code == "help_child_help_not_captured" &&
                   issue.Message.Contains("repo topic", StringComparison.Ordinal)) && !uncertain.GrantsExecution,
