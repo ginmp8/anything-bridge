@@ -14,6 +14,7 @@ from linux_package_archive import extract_bounded
 from macos_package_arch import runtime_identifier
 from package_checksum import verify_checksum
 from package_runtime_config import verify_runtime_config
+from package_cli_identity import verify_cli_version
 from package_evidence import (
     verify_artifact_binding,
     verify_artifact_evidence,
@@ -83,7 +84,8 @@ def main() -> None:
             raise SystemExit(f"Packaged CLI --help exited {result.returncode}: {result.stderr}")
         if not result.stdout.startswith("Usage: anything "):
             raise SystemExit(f"Packaged CLI returned unexpected --help output: {result.stdout}")
-    print(f"Downloaded native macOS {rid} package passed checksum, evidence, bounded extraction, runtime configuration, and offline --help checks")
+        verify_cli_version(executable, build_sha, env={"PATH": os.defpath, "HOME": str(extraction_directory / "no-home"), "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
+    print(f"Downloaded native macOS {rid} package passed checksum, evidence, bounded extraction, runtime configuration, and offline --help and exact build identity checks")
 
 
 if __name__ == "__main__":

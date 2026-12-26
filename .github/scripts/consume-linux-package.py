@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from linux_package_archive import extract_bounded
+from package_cli_identity import verify_cli_version
 from package_evidence import (
     verify_artifact_binding,
     verify_artifact_evidence,
@@ -80,8 +81,9 @@ def main() -> None:
             fail(f"Packaged CLI --help exited {result.returncode}: {result.stderr}")
         if not result.stdout.startswith("Usage: anything "):
             fail(f"Packaged CLI returned unexpected --help output: {result.stdout}")
+        verify_cli_version(executable, build_sha, env={"PATH": os.defpath, "HOME": str(extraction_directory / "no-home"), "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
 
-    print("Downloaded Linux x64 package passed checksum, metadata, embedded evidence, bounded extraction, self-contained runtime configuration, and offline --help checks")
+    print("Downloaded Linux x64 package passed checksum, metadata, embedded evidence, bounded extraction, self-contained runtime configuration, and offline --help and exact build identity checks")
 
 
 if __name__ == "__main__":

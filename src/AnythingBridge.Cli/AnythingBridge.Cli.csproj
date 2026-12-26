@@ -7,6 +7,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup Condition="'$(AnythingBridgeBuildCommit)' != ''">
+    <AssemblyMetadata Include="AnythingBridgeBuildCommit" Value="$(AnythingBridgeBuildCommit)" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include='ModelContextProtocol.Core' />
     <PackageReference Include='ModelContextProtocol.AspNetCore' />

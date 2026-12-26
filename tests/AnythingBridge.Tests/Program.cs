@@ -587,6 +587,20 @@ if (args is ["--gh-discovery-safety"])
 
 var root = Path.Combine(Path.GetTempPath(), "anything-bridge-tests-" + Guid.NewGuid().ToString("N"));
 var checks = 0;
+var versionOutput = new StringWriter();
+Check(await BridgeCommand.RunAsync(["--version"], versionOutput, TextWriter.Null) == 0,
+    "build identity is available without installation or configuration");
+using (var versionJson = System.Text.Json.JsonDocument.Parse(versionOutput.ToString()))
+{
+    var value = versionJson.RootElement;
+    Check(value.GetProperty("product").GetString() == "anything-bridge" &&
+          value.GetProperty("releaseStatus").GetString() == "unreleased" &&
+          (value.GetProperty("buildCommit").ValueKind == System.Text.Json.JsonValueKind.Null ||
+           System.Text.RegularExpressions.Regex.IsMatch(value.GetProperty("buildCommit").GetString()!, "^[0-9a-f]{40}$")),
+        "identity reports an unreleased build with only a recognized commit or unknown");
+}
+Check(await BridgeCommand.RunAsync(["--version", "extra"], TextWriter.Null, TextWriter.Null) != 0,
+    "build identity rejects extra arguments");
 Directory.CreateDirectory(root);
 try
 {

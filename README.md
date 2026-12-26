@@ -3,6 +3,8 @@
 Anything Bridge aims to help agents discover and reuse software integrations.
 This repository is an early prototype, **not a production-ready bridge**.
 
+`anything --version` reports the unreleased build identity as JSON. Official workflow packages embed and verify their exact build commit; local unpinned builds report `null` rather than claiming a release.
+
 ## What works today
 
 Start with the [credential-free fixture checks](docs/roadmap.md#reproduce-the-checks).

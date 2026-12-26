@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import zipfile
 
+from package_cli_identity import verify_cli_version
 from package_evidence import (
     verify_artifact_binding,
     verify_artifact_evidence,
@@ -96,5 +97,6 @@ with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temp
         fail(f"Packaged CLI --help exited {result.returncode}: {result.stderr}")
     if not result.stdout.startswith("Usage: anything "):
         fail(f"Packaged CLI returned unexpected --help output: {result.stdout}")
+    verify_cli_version(executable, build_sha)
 
-print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extracted file inventory, and offline --help smoke checks")
+print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extracted file inventory, and offline --help and exact build identity smoke checks")

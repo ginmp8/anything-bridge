@@ -10,7 +10,10 @@ import tempfile
 from package_evidence import verify_embedded_evidence, write_artifact_evidence, write_embedded_evidence
 from package_evidence_fixtures import run_offline_file_inventory_fixture, run_offline_mismatch_fixture
 from package_file_inventory import FILE_INVENTORY_NAME, write_file_inventory
+from package_cli_identity import verify_cli_version
+from package_cli_identity_fixtures import run_identity_fixtures
 
+run_identity_fixtures()
 run_offline_mismatch_fixture()
 run_offline_file_inventory_fixture()
 
@@ -39,7 +42,7 @@ with tempfile.TemporaryDirectory() as temporary:
     output = root / "publish"
     subprocess.run([
         "dotnet", "publish", project, "-r", rid, "--self-contained",
-        "--no-restore", "-c", "Release", "-o", output,
+        "--no-restore", "-c", "Release", "-o", output, f"-p:AnythingBridgeBuildCommit={commit}",
     ], check=True)
 
     # Generate evidence from the exact published dependency manifest before
@@ -64,6 +67,7 @@ with tempfile.TemporaryDirectory() as temporary:
     help_text = subprocess.check_output([cli, "--help"], cwd=fixture, text=True, timeout=30)
     if not help_text.startswith("Usage: anything "):
         raise SystemExit("Unexpected CLI help")
+    verify_cli_version(cli, commit)
 
     with archive.open("rb") as stream:
         checksum = hashlib.sha256()
