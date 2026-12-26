@@ -116,6 +116,77 @@ internal static class NotificationAdapterTests
                   await File.ReadAllTextAsync(repeatPath) == await File.ReadAllTextAsync(manifestPath),
                 "notification manifest output is repeatable for the same backend fingerprint");
 
+            var skillPath = Path.Combine(root, "notification-SKILL.md");
+            var previousBusAddress = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+            (int Code, string Output) generated;
+            try
+            {
+                Environment.SetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", "not-a-session-bus");
+                generated = await GenerateNotificationSkillAsync(manifestPath);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", previousBusAddress);
+            }
+            var repeated = await GenerateNotificationSkillAsync(manifestPath);
+            check(generated.Code == 0 && repeated.Code == 0 && generated.Output == repeated.Output &&
+                  generated.Output.StartsWith("---\nname: notification-xfce4-notifyd\n", StringComparison.Ordinal) &&
+                  generated.Output.EndsWith('\n') && !generated.Output.Contains('\r') &&
+                  generated.Output.Contains("get-server-information <absolute-reviewed-manifest-file> --confirm", StringComparison.Ordinal) &&
+                  generated.Output.Contains("get-capabilities <absolute-reviewed-manifest-file> --confirm", StringComparison.Ordinal) &&
+                  generated.Output.Contains("explicitly consents", StringComparison.Ordinal) &&
+                  !generated.Output.Contains(manifestPath, StringComparison.Ordinal) &&
+                  !generated.Output.Contains(pinned.BackendSha256, StringComparison.Ordinal),
+                "notification Skill generation is deterministic portable UTF-8 LF and omits manifest path and backend pin");
+            await File.WriteAllTextAsync(skillPath, generated.Output, new UTF8Encoding(false));
+            previousBusAddress = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+            try
+            {
+                Environment.SetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", "not-a-session-bus");
+                check((await CheckNotificationSkillAsync(manifestPath, skillPath)).Code == 0,
+                    "notification generation and drift check require no D-Bus session access");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS", previousBusAddress);
+            }
+            await File.AppendAllTextAsync(skillPath, "edited\n", new UTF8Encoding(false));
+            check((await CheckNotificationSkillAsync(manifestPath, skillPath)).Code == 1,
+                "notification drift check rejects edited output");
+            await File.WriteAllTextAsync(skillPath, generated.Output, new UTF8Encoding(false));
+            await File.WriteAllTextAsync(skillPath, new string('x', 65_537), new UTF8Encoding(false));
+            check((await CheckNotificationSkillAsync(manifestPath, skillPath)).Code != 0,
+                "notification drift check rejects an oversized Skill file");
+            await File.WriteAllTextAsync(skillPath, generated.Output, new UTF8Encoding(false));
+            var stalePath = Path.Combine(root, "notification-stale-pin.json");
+            await File.WriteAllTextAsync(stalePath, NotificationAdapterManifestStore.Serialize(
+                NotificationAdapterManifestStore.Create(new string('0', 64))));
+            check((await GenerateNotificationSkillAsync(stalePath)).Code != 0,
+                "notification Skill generation rejects a stale runtime fingerprint");
+            var revokedSkillManifest = Path.Combine(root, "notification-revoked-skill.json");
+            await File.WriteAllTextAsync(revokedSkillManifest, NotificationAdapterManifestStore.Serialize(
+                NotificationAdapterManifestStore.Create(currentHash!, "revoked")));
+            check((await GenerateNotificationSkillAsync(revokedSkillManifest)).Code != 0,
+                "notification Skill generation rejects a revoked manifest");
+            check((await GenerateNotificationSkillAsync(Path.Combine(root, "notification-absent.json"))).Code != 0,
+                "notification Skill generation rejects a missing manifest");
+            var malformedPath = Path.Combine(root, "notification-malformed.json");
+            await File.WriteAllTextAsync(malformedPath, "{}");
+            check((await GenerateNotificationSkillAsync(malformedPath)).Code != 0,
+                "notification Skill generation rejects a malformed manifest");
+            var oversizedPath = Path.Combine(root, "notification-oversized.json");
+            await File.WriteAllTextAsync(oversizedPath, new string('x', NotificationAdapterManifestStore.MaximumBytes + 1));
+            check((await GenerateNotificationSkillAsync(oversizedPath)).Code != 0,
+                "notification Skill generation rejects an oversized manifest");
+            if (!OperatingSystem.IsWindows())
+            {
+                var linkedPath = Path.Combine(root, "notification-linked.json");
+                File.CreateSymbolicLink(linkedPath, manifestPath);
+                check((await GenerateNotificationSkillAsync(linkedPath)).Code != 0 &&
+                      (await CheckNotificationSkillAsync(manifestPath, linkedPath)).Code != 0,
+                    "notification Skill generation and check reject symbolic links");
+            }
+
             var wrongPinPath = Path.Combine(root, "notification-wrong-pin.json");
             await File.WriteAllTextAsync(wrongPinPath,
                 NotificationAdapterManifestStore.Serialize(NotificationAdapterManifestStore.Create(new string('0', 64))));
@@ -205,6 +276,34 @@ internal static class NotificationAdapterTests
                 TryCheckCapabilities(output.ToString()) ? 0 : 1;
             if (result != 0)
                 Console.Error.WriteLine("notification_fixture_capabilities_failed:" + SafeErrorCode(error));
+
+            if (result != 0) return result;
+            var skillPath = Path.Combine(fixtureRoot, "notification-SKILL.md");
+            output.GetStringBuilder().Clear();
+            if (await BridgeCommand.RunAsync(["generate", "skill", "notification", manifestPath], output, error) != 0)
+                return FixtureFail("notification_fixture_skill_generation_failed");
+            var skill = output.ToString();
+            await File.WriteAllTextAsync(skillPath, skill, new UTF8Encoding(false));
+            if (!skill.Contains("anything notification get-server-information <absolute-reviewed-manifest-file> --confirm", StringComparison.Ordinal) ||
+                !skill.Contains("anything notification get-capabilities <absolute-reviewed-manifest-file> --confirm", StringComparison.Ordinal) ||
+                await BridgeCommand.RunAsync(["generate", "skill", "check-notification", manifestPath, skillPath],
+                    TextWriter.Null, error) != 0)
+                return FixtureFail("notification_fixture_skill_contract_failed");
+            output.GetStringBuilder().Clear();
+            if (await BridgeCommand.RunAsync(["notification", "get-server-information", manifestPath, "--confirm"], output, error) != 0 ||
+                !TryCheckInformation(output.ToString()))
+                return FixtureFail("notification_fixture_skill_information_failed");
+            output.GetStringBuilder().Clear();
+            if (await BridgeCommand.RunAsync(["notification", "get-capabilities", manifestPath, "--confirm"], output, error) != 0 ||
+                !TryCheckCapabilities(output.ToString()))
+                return FixtureFail("notification_fixture_skill_capabilities_failed");
+            if (await BridgeCommand.RunAsync(["notification", "manifest", "revoke", manifestPath, "--confirm"],
+                    TextWriter.Null, error) != 0 ||
+                await BridgeCommand.RunAsync(["generate", "skill", "notification", manifestPath],
+                    TextWriter.Null, error) == 0 ||
+                await BridgeCommand.RunAsync(["generate", "skill", "check-notification", manifestPath, skillPath],
+                    TextWriter.Null, error) == 0)
+                return FixtureFail("notification_fixture_skill_revoke_failed");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
                                           ArgumentException or InvalidOperationException or NotSupportedException or
@@ -213,6 +312,30 @@ internal static class NotificationAdapterTests
             result = 1;
         }
         return result;
+
+        int FixtureFail(string stage)
+        {
+            Console.Error.WriteLine(stage);
+            return 1;
+        }
+    }
+
+    private static async Task<(int Code, string Output)> GenerateNotificationSkillAsync(string manifestPath)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await BridgeCommand.RunAsync(["generate", "skill", "notification", manifestPath],
+            TextReader.Null, false, output, error);
+        return (code, output.ToString());
+    }
+
+    private static async Task<(int Code, string Output)> CheckNotificationSkillAsync(string manifestPath, string skillPath)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await BridgeCommand.RunAsync(["generate", "skill", "check-notification", manifestPath, skillPath],
+            TextReader.Null, false, output, error);
+        return (code, output.ToString());
     }
 
     private static async Task RunLiveFixtureAsync(Action<bool, string> check, string root)

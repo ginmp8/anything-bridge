@@ -87,10 +87,12 @@ internal static class ReviewedSkillGenerator
 
 internal static class ReviewedSkillCommands
 {
-    internal const string Usage = "Usage: generate skill openapi <absolute-reviewed-contract-file> | generate skill check-openapi <absolute-reviewed-contract-file> <skill-file> | generate skill mcp <gh|dotnet> | generate skill mcp git <absolute-schema-registry-file> <schema-id> | generate skill check-mcp <gh|dotnet> <skill-file> | generate skill check-mcp git <absolute-schema-registry-file> <schema-id> <skill-file>";
+    internal const string Usage = "Usage: generate skill openapi <absolute-reviewed-contract-file> | generate skill check-openapi <absolute-reviewed-contract-file> <skill-file> | generate skill notification <absolute-reviewed-manifest-file> | generate skill check-notification <absolute-reviewed-manifest-file> <absolute-skill-file> | generate skill mcp <gh|dotnet> | generate skill mcp git <absolute-schema-registry-file> <schema-id> | generate skill check-mcp <gh|dotnet> <skill-file> | generate skill check-mcp git <absolute-schema-registry-file> <schema-id> <skill-file>";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
     {
+        if (args.Length > 0 && args[0] is "notification" or "check-notification")
+            return await RunNotificationAsync(args, output, error, cancellationToken);
         if (args.Length > 0 && args[0] is "mcp" or "check-mcp")
             return await RunMcpAsync(args, output, error, cancellationToken);
         if (args.Length is < 2 or > 3 || args[0] is not ("openapi" or "check-openapi") ||
@@ -117,6 +119,42 @@ internal static class ReviewedSkillCommands
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or System.Security.SecurityException or DecoderFallbackException or InvalidDataException)
+        {
+            return await DeniedAsync(error, 2);
+        }
+    }
+
+    private static async Task<int> RunNotificationAsync(
+        string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        var checking = args[0] == "check-notification";
+        if (args.Length != (checking ? 3 : 2) || !Path.IsPathFullyQualified(args[1]) ||
+            (checking && !Path.IsPathFullyQualified(args[2])))
+            return await DeniedAsync(error, 2);
+        try
+        {
+            var manifest = await NotificationAdapterManifestStore.ReadAsync(args[1]);
+            var currentHash = await NotificationAdapter.FingerprintExecutableAsync(
+                NotificationAdapterManifestStore.BackendPath, cancellationToken);
+            if (manifest.Status != "active" ||
+                !NotificationAdapter.FixedTimeHexEquals(currentHash, manifest.BackendSha256) ||
+                !NotificationSkillGenerator.TryRender(out var rendered))
+                return await DeniedAsync(error, 2);
+            if (!checking)
+            {
+                await output.WriteAsync(rendered);
+                return 0;
+            }
+            var bytes = await OpenApiLocalFiles.ReadBoundedAsync(args[2], 65_536, cancellationToken);
+            var existing = new UTF8Encoding(false, true).GetString(bytes);
+            if (!StringComparer.Ordinal.Equals(existing, rendered)) return await DeniedAsync(error, 1);
+            await output.WriteLineAsync("Generated Skill matches the current reviewed notification manifest.");
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or System.Security.SecurityException or DecoderFallbackException or InvalidDataException or
+            NotificationAdapterException)
         {
             return await DeniedAsync(error, 2);
         }

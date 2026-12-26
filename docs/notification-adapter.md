@@ -17,6 +17,24 @@ anything notification get-server-information <absolute-manifest-file> --confirm
 anything notification get-capabilities <absolute-manifest-file> --confirm
 ```
 
+## Portable Skill
+
+Generate a deterministic UTF-8 `SKILL.md` on stdout, or compare a saved file
+byte-for-byte with the current generated contract:
+
+```text
+anything generate skill notification <absolute-reviewed-manifest-file>
+anything generate skill check-notification <absolute-reviewed-manifest-file> <absolute-skill-file>
+```
+
+Both commands require a valid active version 1 manifest and a current
+`/usr/bin/gdbus` fingerprint matching the reviewed pin. They only read local
+files and hash the fixed executable; they do not access D-Bus, launch commands,
+or modify the manifest. The generated Skill declares only the two adapter reads,
+requires explicit operator consent before either invocation, and contains no
+manifest path or backend digest. The check uses bounded regular-file reads and
+rejects missing, linked, oversized, malformed, revoked, stale, or edited input.
+
 `manifest pin` reads and hashes only `/usr/bin/gdbus`, creates a new version 1
 manifest with owner-only permissions, and prints the same JSON to stdout. The
 parent directory must already exist, and an existing target is never replaced.
@@ -97,5 +115,6 @@ prerequisite.
 Run it with the locked dependencies already restored:
 
 ```sh
+dotnet run --project tests/AnythingBridge.Tests --configuration Release -- --notification-adapter-tests-only
 dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
 ```

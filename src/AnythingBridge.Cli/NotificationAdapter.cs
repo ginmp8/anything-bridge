@@ -414,7 +414,7 @@ internal static class NotificationAdapter
         (CapabilityNames.Contains(value, StringComparer.Ordinal) || value.StartsWith("x-vendor-", StringComparison.Ordinal)) &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || character == '-');
 
-    private static bool FixedTimeHexEquals(string? left, string right)
+    internal static bool FixedTimeHexEquals(string? left, string right)
     {
         if (left is null)
             return false;

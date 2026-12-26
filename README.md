@@ -130,7 +130,8 @@ exposes only server information and capability reads over a validated local
 session bus. The manifest can be explicitly revoked; the adapter does not send,
 close, or inspect notification history. See the
 [notification adapter guide](docs/notification-adapter.md) for the command
-contract, bus policy, process bounds, and real isolated daemon fixture.
+contract, bus policy, process bounds, real isolated daemon fixture, and
+deterministic portable notification Skill generator.
 
 ## Local MCP over stdio
 
