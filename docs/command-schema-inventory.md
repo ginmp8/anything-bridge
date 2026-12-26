@@ -77,6 +77,12 @@ anything command-schema capture-help <absolute-executable> <sha256> <new-absolut
 anything command-schema capture-help <absolute-executable> <sha256> <new-absolute-capture-file> --confirm-code-execution -- sln add --help
 ```
 
+The standard Git CLI reports `git rev-list -h` with exit code 129 after
+printing usage. Capture accepts that result only for the pinned standard Git
+host and only when the output starts with the requested prefix,
+`usage: git <command-path>`. Other Git help failures and all non-Git nonzero
+help captures remain errors.
+
 Each command starts only the exact pinned path and argument vector supplied by
 the operator. The process uses no shell, receives a cleared environment with
 temporary HOME/XDG and working directories, and the active installed .NET

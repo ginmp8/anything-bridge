@@ -8,7 +8,7 @@ if (args.Length > 0 && args[0] == "serve-stdio-generated")
         !GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null ||
         !GeneratedMcpStdio.IsValidConfiguration(cli, integrationId, catalogPath, grantsPath))
     {
-        Console.Error.WriteLine("Usage: anything serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+        Console.Error.WriteLine("Usage: anything serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
         return 2;
     }
 
@@ -358,7 +358,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 0;
             }
 
@@ -395,11 +395,42 @@ namespace AnythingBridge
                     return 0;
                 }
 
+                if (args is ["generate", "mcp", "git", var registryPath, var schemaId])
+                {
+                    if (!Path.IsPathFullyQualified(registryPath))
+                    {
+                        await error.WriteLineAsync("Usage: anything generate mcp git <absolute-schema-registry-file> <schema-id>");
+                        return 2;
+                    }
+
+                    try
+                    {
+                        var record = await CommandSchemaRegistry.InspectAsync(registryPath, schemaId);
+                        if (!GeneratedMcpContract.TryCreateReviewedSchema("git", record, out var gitContract) ||
+                            gitContract is null)
+                        {
+                            await error.WriteLineAsync("The reviewed Git schema is unavailable or unsupported.");
+                            return 2;
+                        }
+
+                        await output.WriteLineAsync(gitContract.ToJson());
+                        return 0;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                        JsonException or ArgumentException or InvalidOperationException or NotSupportedException or
+                        System.Security.SecurityException)
+                    {
+                        await error.WriteLineAsync("The reviewed Git schema is unavailable or unsupported.");
+                        return 2;
+                    }
+                }
+
                 if (args is ["generate", "mcp", var cli])
                 {
-                    if (!GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null)
+                    if (string.Equals(cli, "git", StringComparison.Ordinal) ||
+                        !GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null)
                     {
-                        await error.WriteLineAsync("Usage: anything generate mcp <gh|dotnet>");
+                        await error.WriteLineAsync("Usage: anything generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id>");
                         return 2;
                     }
 
@@ -452,7 +483,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

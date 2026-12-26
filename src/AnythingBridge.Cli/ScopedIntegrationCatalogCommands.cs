@@ -5,13 +5,14 @@ namespace AnythingBridge;
 /// <summary>Local operator catalog administration; no command creates a client grant.</summary>
 internal static class ScopedIntegrationCatalogCommands
 {
-    internal const string Usage = "gateway-catalog <init|list|register-gh|register-dotnet|enable|disable|remove> ...";
+    internal const string Usage = "gateway-catalog <init|list|register-gh|register-dotnet|register-git|enable|disable|remove> ...";
     private const string Help =
         "Usage:\n" +
         "  anything gateway-catalog init <absolute-catalog-file> --confirm\n" +
         "  anything gateway-catalog list <absolute-catalog-file>\n" +
         "  anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm\n" +
         "  anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-windows-dotnet-sha256> --confirm\n" +
+        "  anything gateway-catalog register-git <absolute-catalog-file> <id> <absolute-schema-registry-file> <schema-id> <absolute-repository-root> --confirm\n" +
         "  anything gateway-catalog enable <absolute-catalog-file> <id> --confirm\n" +
         "  anything gateway-catalog disable <absolute-catalog-file> <id> --confirm\n" +
         "  anything gateway-catalog remove <absolute-catalog-file> <id> --confirm\n" +
@@ -94,6 +95,22 @@ internal static class ScopedIntegrationCatalogCommands
                 return 0;
             }
 
+            if (args is ["gateway-catalog", "register-git", var gitFile, var gitId,
+                    var schemaRegistryPath, var schemaId, var repositoryRoot, "--confirm"])
+            {
+                if (!Path.IsPathFullyQualified(schemaRegistryPath))
+                    return await InvalidAsync(error);
+                var record = await CommandSchemaRegistry.InspectAsync(schemaRegistryPath, schemaId);
+                if (!GeneratedMcpContract.TryCreateReviewedSchema("git", record, out var contract) || contract is null)
+                    return await InvalidAsync(error);
+                var entry = await ScopedIntegrationCatalog.RegisterGitAsync(
+                    gitFile, gitId, repositoryRoot, contract, token);
+                if (entry is null)
+                    return await DeniedAsync(error);
+                await output.WriteLineAsync(JsonSerializer.Serialize(Describe(entry), JsonOptions));
+                return 0;
+            }
+
             if (args is ["gateway-catalog", "enable" or "disable", var toggleFile, var toggleId, "--confirm"])
             {
                 if (!await ScopedIntegrationCatalog.SetEnabledAsync(toggleFile, toggleId, args[1] == "enable", token))
@@ -121,12 +138,19 @@ internal static class ScopedIntegrationCatalogCommands
     private static bool ValidDigest(string digest) => digest.Length == 64 && digest.All(Uri.IsHexDigit);
 
     // Separate display representation, never treated as import or grant input.
-    private static object Describe(ScopedIntegration entry) => new
-    {
-        entry.Id, generation = entry.Generation.ToString("N"), entry.Kind, entry.Enabled,
-        entry.ExecutablePath, entry.Sha256, entry.Account, entry.Owner, entry.Repository,
-        entry.ScopeFingerprint, authority = "inventory-only"
-    };
+    private static object Describe(ScopedIntegration entry) => entry.Kind == ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind
+        ? new
+        {
+            entry.Id, generation = entry.Generation.ToString("N"), entry.Kind, entry.Enabled,
+            entry.ExecutablePath, entry.Sha256, entry.RepositoryRoot, entry.SchemaId, entry.SchemaSha256,
+            entry.ScopeFingerprint, authority = "inventory-only"
+        }
+        : new
+        {
+            entry.Id, generation = entry.Generation.ToString("N"), entry.Kind, entry.Enabled,
+            entry.ExecutablePath, entry.Sha256, entry.Account, entry.Owner, entry.Repository,
+            entry.ScopeFingerprint, authority = "inventory-only"
+        };
 
     private static async Task<int> InvalidAsync(TextWriter error)
     {

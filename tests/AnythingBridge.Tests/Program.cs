@@ -139,6 +139,30 @@ if (args is ["--command-schema-tests-only"])
     }
 }
 
+if (args is ["--reviewed-mcp-tests-only"])
+{
+    var reviewedMcpRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-reviewed-mcp-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(reviewedMcpRoot);
+    var reviewedMcpChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.ReviewedMcpConversionTests.RunAsync(CheckOnly, reviewedMcpRoot);
+        Console.WriteLine($"All {reviewedMcpChecks} reviewed MCP conversion checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(reviewedMcpRoot, recursive: true);
+    }
+
+    void CheckOnly(bool condition, string description)
+    {
+        reviewedMcpChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
 var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryTests.TryRunFixtureAsync(args);
 if (httpReceiptFixtureExitCode is not null)
     return httpReceiptFixtureExitCode.Value;
@@ -793,6 +817,7 @@ try
     await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GeneratedMcpContractTests.RunAsync(Check);
     await AnythingBridge.Tests.GeneratedMcpStdioTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.ReviewedMcpConversionTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpDeadlineTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);
 

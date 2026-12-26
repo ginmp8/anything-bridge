@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using ModelContextProtocol.Protocol;
 
@@ -6,13 +8,14 @@ namespace AnythingBridge;
 internal enum GeneratedMcpKind
 {
     GitHubRepositoryMetadata,
-    DotnetSdkInventory
+    DotnetSdkInventory,
+    GitRecentFirstParentCommits
 }
 
 /// <summary>
-/// Closed generator for the reviewed, inventory-only GitHub metadata and Windows
-/// .NET SDK adapters. It describes the MCP tool and its fixed invocation; it is
-/// not an execution grant and accepts no model-supplied command parameters.
+/// Closed generator for the GitHub metadata, .NET SDK inventory, and reviewed
+/// typed Git history adapters. It describes fixed invocations; it is not an
+/// execution grant and accepts no model-supplied command parameters.
 /// </summary>
 internal sealed class GeneratedMcpContract
 {
@@ -86,17 +89,42 @@ internal sealed class GeneratedMcpContract
         }
         """;
 
+    private const string GitOutputSchemaJson = """
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "commitObjectIds"],
+          "properties": {
+            "version": { "type": "integer", "const": 1 },
+            "commitObjectIds": {
+              "type": "array",
+              "maxItems": 5,
+              "items": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" }
+            }
+          }
+        }
+        """;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true
     };
 
-    private GeneratedMcpContract(GeneratedMcpKind kind) => Kind = kind;
+    private GeneratedMcpContract(GeneratedMcpKind kind, CommandSchemaRegistryRecord? reviewedSchema = null)
+    {
+        Kind = kind;
+        ReviewedSchema = reviewedSchema;
+        SchemaSha256 = reviewedSchema is null ? null : HashSchema(reviewedSchema.Schema);
+    }
+
+    internal CommandSchemaRegistryRecord? ReviewedSchema { get; }
+    internal string? SchemaSha256 { get; }
 
     internal string Cli => Kind switch
     {
         GeneratedMcpKind.GitHubRepositoryMetadata => "gh",
         GeneratedMcpKind.DotnetSdkInventory => "dotnet",
+        GeneratedMcpKind.GitRecentFirstParentCommits => "git",
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
 
@@ -106,6 +134,7 @@ internal sealed class GeneratedMcpContract
     {
         GeneratedMcpKind.GitHubRepositoryMetadata => "github_repository_metadata",
         GeneratedMcpKind.DotnetSdkInventory => "dotnet_sdk_inventory",
+        GeneratedMcpKind.GitRecentFirstParentCommits => GitHeadProbeMcp.RecentFirstParentCommitsToolName,
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
 
@@ -123,8 +152,41 @@ internal sealed class GeneratedMcpContract
             return true;
         }
 
+        if (string.Equals(cli, "git", StringComparison.Ordinal))
+        {
+            contract = new GeneratedMcpContract(GeneratedMcpKind.GitRecentFirstParentCommits);
+            return true;
+        }
+
         contract = null;
         return false;
+    }
+
+    internal static bool TryCreateReviewedSchema(
+        string? cli,
+        CommandSchemaRegistryRecord? record,
+        out GeneratedMcpContract? contract)
+    {
+        contract = null;
+        if (!string.Equals(cli, "git", StringComparison.Ordinal) || record is null ||
+            !CommandSchemaRegistry.IsValidId(record.Id) || record.ReviewedAtUtc == default ||
+            record.Schema is not { SchemaVersion: CommandSchemaInventory.Version,
+                Trust: CommandSchemaInventory.InventoryOnlyTrust, Authorization: false, ExecutionEligible: false } schema ||
+            !CommandExecutableDiscovery.IsSha256(schema.Executable.Sha256) ||
+            !GitExecutablePin.IsDefaultHostPath(schema.Executable.ExecutablePath))
+            return false;
+
+        var matchingCommands = schema.Commands
+            .Where(command => command.CommandPath.SequenceEqual(["rev-list"]))
+            .Take(2)
+            .ToArray();
+        if (matchingCommands.Length != 1 ||
+            !schema.Provenance.Any(source => source.Kind == "help" &&
+                source.CommandPath.SequenceEqual(["rev-list"])))
+            return false;
+
+        contract = new GeneratedMcpContract(GeneratedMcpKind.GitRecentFirstParentCommits, record);
+        return true;
     }
 
     internal Tool CreateTool() => new()
@@ -134,6 +196,7 @@ internal sealed class GeneratedMcpContract
         {
             GeneratedMcpKind.GitHubRepositoryMetadata => "GitHub repository metadata",
             GeneratedMcpKind.DotnetSdkInventory => ".NET SDK inventory",
+            GeneratedMcpKind.GitRecentFirstParentCommits => "Recent first-parent Git commits",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         },
         Description = Kind switch
@@ -145,6 +208,9 @@ internal sealed class GeneratedMcpContract
             GeneratedMcpKind.DotnetSdkInventory =>
                 "List installed SDKs using the operator-pinned standard Windows dotnet host and fixed --list-sdks operation. " +
                 "This tool accepts no arguments and cannot select a host, path, command, or grant. No shell is used.",
+            GeneratedMcpKind.GitRecentFirstParentCommits =>
+                "Read at most five recent first-parent commit IDs from the single Git repository and standard Git host fixed by the local operator. " +
+                "This tool accepts no arguments and cannot select a revision, repository, executable, command, or flags. No shell is used.",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         },
         InputSchema = ParseElement(InputSchemaJson),
@@ -152,6 +218,7 @@ internal sealed class GeneratedMcpContract
         {
             GeneratedMcpKind.GitHubRepositoryMetadata => GitHubOutputSchemaJson,
             GeneratedMcpKind.DotnetSdkInventory => DotnetOutputSchemaJson,
+            GeneratedMcpKind.GitRecentFirstParentCommits => GitOutputSchemaJson,
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         }),
         Annotations = new ToolAnnotations
@@ -160,6 +227,7 @@ internal sealed class GeneratedMcpContract
             {
                 GeneratedMcpKind.GitHubRepositoryMetadata => "GitHub repository metadata",
                 GeneratedMcpKind.DotnetSdkInventory => ".NET SDK inventory",
+                GeneratedMcpKind.GitRecentFirstParentCommits => "Recent first-parent Git commits",
                 _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
             },
             ReadOnlyHint = true,
@@ -179,6 +247,36 @@ internal sealed class GeneratedMcpContract
         var tool = CreateTool();
         var outputSchema = tool.OutputSchema!.Value.Clone();
 
+        var fixedInvocation = CreateFixedInvocation();
+        var resultContract = new
+        {
+            schemaVersion = SchemaVersion,
+            structuredContentSchema = outputSchema,
+            source = "MCP CallToolResult.StructuredContent"
+        };
+        var errorContract = new
+        {
+            schemaVersion = SchemaVersion,
+            isError = true,
+            structuredContent = (object?)null,
+            content = new[] { new { type = "text", text = DeniedMessage } },
+            rawExceptionForwarded = false,
+            processStderrForwarded = false
+        };
+
+        if (ReviewedSchema is null)
+            return JsonSerializer.Serialize(new
+            {
+                schemaVersion = SchemaVersion,
+                authority = InventoryOnlyAuthority,
+                cli = Cli,
+                kind = ToolName,
+                tool,
+                fixedInvocation,
+                resultContract,
+                errorContract
+            }, JsonOptions);
+
         return JsonSerializer.Serialize(new
         {
             schemaVersion = SchemaVersion,
@@ -186,21 +284,18 @@ internal sealed class GeneratedMcpContract
             cli = Cli,
             kind = ToolName,
             tool,
-            fixedInvocation = CreateFixedInvocation(),
-            resultContract = new
+            fixedInvocation,
+            resultContract,
+            errorContract,
+            schemaProvenance = new
             {
-                schemaVersion = SchemaVersion,
-                structuredContentSchema = outputSchema,
-                source = "MCP CallToolResult.StructuredContent"
-            },
-            errorContract = new
-            {
-                schemaVersion = SchemaVersion,
-                isError = true,
-                structuredContent = (object?)null,
-                content = new[] { new { type = "text", text = DeniedMessage } },
-                rawExceptionForwarded = false,
-                processStderrForwarded = false
+                registryVersion = CommandSchemaRegistry.Version,
+                schemaId = ReviewedSchema.Id,
+                reviewedAtUtc = ReviewedSchema.ReviewedAtUtc,
+                schemaVersion = ReviewedSchema.Schema.SchemaVersion,
+                commandPath = new[] { "rev-list" },
+                executableSha256 = ReviewedSchema.Schema.Executable.Sha256,
+                schemaSha256 = SchemaSha256
             }
         }, JsonOptions);
     }
@@ -232,8 +327,21 @@ internal sealed class GeneratedMcpContract
             acceptsCallerArguments = false,
             usesShell = false
         },
+        GeneratedMcpKind.GitRecentFirstParentCommits => new
+        {
+            executableSelector = "operator-pinned-standard-git-host",
+            argumentTransport = "ProcessStartInfo.ArgumentList",
+            argvTemplate = GitHeadProbe.CreateArgumentTemplate(GitProbeOperation.RecentFirstParentCommits),
+            resourceBinding = "One normal local Git repository root pinned by the local operator; the repository and revision are not request inputs.",
+            acceptsCallerArguments = false,
+            usesShell = false
+        },
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
+
+    private static string HashSchema(CommandSchemaDocument schema) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(CommandSchemaInventory.ToJson(schema))))
+            .ToLowerInvariant();
 
     private static JsonElement ParseElement(string json)
     {

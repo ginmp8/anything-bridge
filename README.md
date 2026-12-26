@@ -144,11 +144,13 @@ a fixture and does not need credentials.
 ```text
 anything generate mcp gh
 anything generate mcp dotnet
-anything serve-stdio-generated <gh|dotnet> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+anything generate mcp git <absolute-schema-registry-file> <schema-id>
+anything serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
 ```
 
 Generation returns a versioned inventory-only schema for the reviewed
-GitHub repository metadata or standard Windows .NET SDK inventory adapter.
+GitHub repository metadata, standard Windows .NET SDK inventory, or reviewed
+Git first-parent history adapter (standard Git on Linux and Windows).
 It does not run a CLI, select an executable, store a credential or grant
 permission. To serve it, the trusted local launcher uses an enabled entry in
 the separate scoped catalog, an exact client grant, and passes its own secret

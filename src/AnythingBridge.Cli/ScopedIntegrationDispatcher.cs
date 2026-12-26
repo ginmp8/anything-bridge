@@ -62,6 +62,8 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
                     await DispatchGitHubAsync(integration, cancellationToken),
                 ScopedIntegrationCatalog.DotnetSdkInventoryKind =>
                     await DispatchDotnetAsync(integration, cancellationToken),
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind =>
+                    await DispatchGitRecentFirstParentCommitsAsync(integration, cancellationToken),
                 _ => Failed()
             };
             cancellationToken.ThrowIfCancellationRequested();
@@ -151,6 +153,27 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
         return Success(new DotnetInventoryResponse(1, pin.Sha256, result.Inventory));
     }
 
+    private static async Task<CallToolResult> DispatchGitRecentFirstParentCommitsAsync(
+        ScopedIntegration integration,
+        CancellationToken cancellationToken)
+    {
+        if (integration.Account is not null || integration.Owner is not null || integration.Repository is not null ||
+            integration.RepositoryRoot is null || integration.SchemaId is null ||
+            !CommandSchemaRegistry.IsValidId(integration.SchemaId) ||
+            !CommandExecutableDiscovery.IsSha256(integration.SchemaSha256))
+            return Failed();
+
+        var pin = await GitExecutablePin.TryCreateDefaultHostAsync(integration.Sha256, cancellationToken);
+        if (pin is null || !PathEquals(integration.ExecutablePath, pin.ExecutablePath))
+            return Failed();
+
+        var result = await new GitHeadProbe().RunRecentFirstParentCommitsAsync(
+            pin, integration.RepositoryRoot, cancellationToken);
+        return result.Succeeded && result.CommitObjectIds is not null
+            ? Success(new GitRecentFirstParentCommitsResponse(1, result.CommitObjectIds))
+            : Failed();
+    }
+
     private static TrustedGhProfile? CreateDefaultProfile(string account)
     {
         var result = TrustedGhProfile.TryCreate(account);
@@ -168,6 +191,8 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
 
         return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), comparison);
     }
+
+    private sealed record GitRecentFirstParentCommitsResponse(int Version, IReadOnlyList<string> CommitObjectIds);
 
     private static CallToolResult Success<T>(T value)
     {

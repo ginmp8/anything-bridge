@@ -62,7 +62,7 @@ internal static class GeneratedMcpContractTests
                 "generated structured success and generic denial contracts match the reviewed adapter");
         }
 
-        foreach (var unsupported in new[] { "", "GH", "git", "gh repo view", "dotnet build", "sh", "--help" })
+        foreach (var unsupported in new[] { "", "GH", "gh repo view", "dotnet build", "sh", "--help" })
         {
             using var output = new StringWriter();
             using var error = new StringWriter();
@@ -77,6 +77,13 @@ internal static class GeneratedMcpContractTests
             check(await BridgeCommand.RunAsync(["generate", "mcp", "gh", "--help"], output, error) == 2 &&
                   output.ToString().Length == 0,
                 "generation does not accept caller flags or extra command arguments");
+        }
+        using (var output = new StringWriter())
+        using (var error = new StringWriter())
+        {
+            check(await BridgeCommand.RunAsync(["generate", "mcp", "git"], output, error) == 2 &&
+                  output.ToString().Length == 0,
+                "the Git adapter cannot generate without a registered reviewed command schema");
         }
     }
 }

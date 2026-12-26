@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -29,12 +31,34 @@ internal sealed class GitExecutablePin
             : null;
     }
 
-    internal static async Task<GitExecutablePin?> TryCreateDefaultWindowsAsync(
+    internal static string? DefaultHostPath() => OperatingSystem.IsWindows()
+        ? DefaultWindowsHost()
+        : OperatingSystem.IsLinux() ? "/usr/bin/git" : null;
+
+    internal static bool IsDefaultHostPath(string? path)
+    {
+        var expected = DefaultHostPath();
+        if (path is null || expected is null)
+            return false;
+        return string.Equals(path, expected, OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal);
+    }
+
+    internal static async Task<GitExecutablePin?> TryCreateDefaultHostAsync(
         string? sha256,
         CancellationToken cancellationToken = default)
     {
-        if (!OperatingSystem.IsWindows() || !IsValidDigest(sha256) ||
-            !TryGetSafeDefaultPath(out var fullPath))
+        var path = DefaultHostPath();
+        return path is null ? null : await TryCreateAsync(path, sha256, cancellationToken);
+    }
+
+    internal static async Task<GitExecutablePin?> TryCreateAsync(
+        string? executablePath,
+        string? sha256,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsValidDigest(sha256) || !TryGetSafeDefaultPath(executablePath, out var fullPath))
             return null;
 
         var actual = await FingerprintAsync(fullPath, cancellationToken);
@@ -43,30 +67,44 @@ internal sealed class GitExecutablePin
             : null;
     }
 
+    internal static async Task<GitExecutablePin?> TryCreateDefaultWindowsAsync(
+        string? sha256,
+        CancellationToken cancellationToken = default)
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+        return await TryCreateDefaultHostAsync(sha256, cancellationToken);
+    }
+
     internal async Task<bool> MatchesCurrentAsync(CancellationToken cancellationToken)
     {
         var current = await FingerprintAsync(ExecutablePath, cancellationToken);
         return current is not null && FixedTimeHexEquals(current, Sha256);
     }
 
-    private static bool TryGetSafeDefaultPath(out string fullPath)
+    private static bool TryGetSafeDefaultPath(string? path, out string fullPath)
     {
         fullPath = string.Empty;
-        var expected = DefaultWindowsHost();
-        if (expected is null)
+        var expected = DefaultHostPath();
+        if (expected is null || !string.Equals(path, expected, OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal))
             return false;
 
         try
         {
             fullPath = Path.GetFullPath(expected);
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var expectedName = OperatingSystem.IsWindows() ? "git.exe" : "git";
             if (!string.Equals(Path.TrimEndingDirectorySeparator(fullPath),
-                    Path.TrimEndingDirectorySeparator(expected), StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(Path.GetFileName(fullPath), "git.exe", StringComparison.OrdinalIgnoreCase))
+                    Path.TrimEndingDirectorySeparator(expected), comparison) ||
+                !string.Equals(Path.GetFileName(fullPath), expectedName, comparison))
                 return false;
 
             var root = Path.GetPathRoot(fullPath);
-            if (root is null || root.StartsWith("\\\\", StringComparison.Ordinal) ||
-                new DriveInfo(root).DriveType != DriveType.Fixed)
+            if (root is null || OperatingSystem.IsWindows() &&
+                    (root.StartsWith("\\\\", StringComparison.Ordinal) || new DriveInfo(root).DriveType != DriveType.Fixed) ||
+                !OperatingSystem.IsWindows() && root != "/")
                 return false;
 
             var current = root;
@@ -80,13 +118,18 @@ internal sealed class GitExecutablePin
                 var attributes = File.GetAttributes(current);
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     return false;
-                if (!string.Equals(current, fullPath, StringComparison.OrdinalIgnoreCase) &&
+                if (!string.Equals(current, fullPath, comparison) &&
                     (attributes & FileAttributes.Directory) == 0)
                     return false;
-                if (string.Equals(current, fullPath, StringComparison.OrdinalIgnoreCase) &&
+                if (string.Equals(current, fullPath, comparison) &&
                     (attributes & FileAttributes.Directory) != 0)
                     return false;
             }
+
+            if (!OperatingSystem.IsWindows() &&
+                (File.GetUnixFileMode(fullPath) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute |
+                    UnixFileMode.OtherExecute)) == 0)
+                return false;
 
             return true;
         }
@@ -99,8 +142,7 @@ internal sealed class GitExecutablePin
 
     private static async Task<string?> FingerprintAsync(string path, CancellationToken cancellationToken)
     {
-        if (!TryGetSafeDefaultPath(out var fullPath) ||
-            !string.Equals(path, fullPath, StringComparison.OrdinalIgnoreCase))
+        if (!TryGetSafeDefaultPath(path, out var fullPath))
             return null;
 
         try
@@ -124,8 +166,10 @@ internal sealed class GitExecutablePin
             var hash = await SHA256.HashDataAsync(stream, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             executable.Refresh();
-            if (!executable.Exists || executable.Length != initialLength || !TryGetSafeDefaultPath(out var currentPath) ||
-                !string.Equals(currentPath, fullPath, StringComparison.OrdinalIgnoreCase))
+            if (!executable.Exists || executable.Length != initialLength || !TryGetSafeDefaultPath(path, out var currentPath) ||
+                !string.Equals(currentPath, fullPath, OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal))
                 return null;
 
             return Convert.ToHexString(hash).ToLowerInvariant();
@@ -173,22 +217,31 @@ internal static class GitRepositoryRoot
     {
         canonicalPath = string.Empty;
         cancellationToken.ThrowIfCancellationRequested();
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path) ||
+        if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) || string.IsNullOrWhiteSpace(path) ||
             path.Length > 32_768 || !Path.IsPathFullyQualified(path))
             return false;
 
         try
         {
             var fullPath = Path.GetFullPath(path);
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
             if (!string.Equals(Path.TrimEndingDirectorySeparator(path),
-                    Path.TrimEndingDirectorySeparator(fullPath), StringComparison.OrdinalIgnoreCase))
+                    Path.TrimEndingDirectorySeparator(fullPath), comparison))
                 return false;
 
             var driveRoot = Path.GetPathRoot(fullPath);
-            if (driveRoot is null || driveRoot.Length != 3 || driveRoot[1] != ':' ||
-                fullPath.StartsWith("\\\\", StringComparison.Ordinal) ||
-                string.Equals(fullPath, driveRoot, StringComparison.OrdinalIgnoreCase) ||
-                new DriveInfo(driveRoot).DriveType != DriveType.Fixed || !IsNormalDirectory(driveRoot))
+            if (driveRoot is null || string.Equals(fullPath, driveRoot, comparison))
+                return false;
+            if (OperatingSystem.IsWindows())
+            {
+                if (driveRoot.Length != 3 || driveRoot[1] != ':' || fullPath.StartsWith("\\\\", StringComparison.Ordinal) ||
+                    new DriveInfo(driveRoot).DriveType != DriveType.Fixed || !IsNormalDirectory(driveRoot))
+                    return false;
+            }
+            else if (driveRoot != "/" || fullPath.StartsWith("//", StringComparison.Ordinal) ||
+                     !IsNormalDirectory(driveRoot))
                 return false;
 
             var current = driveRoot;
@@ -241,7 +294,7 @@ internal static class GitRepositoryRoot
     {
         cancellationToken.ThrowIfCancellationRequested();
         var headPath = Path.Combine(gitDirectory, "HEAD");
-        using var stream = new FileStream(headPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var stream = OpenMetadataFile(headPath);
         if (stream.Length > MaximumHeadBytes)
             return false;
 
@@ -291,7 +344,7 @@ internal static class GitRepositoryRoot
         if (!IsNormalFile(configPath))
             return false;
 
-        using var stream = new FileStream(configPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var stream = OpenMetadataFile(configPath);
         if (stream.Length > MaximumConfigBytes)
             return false;
 
@@ -345,6 +398,8 @@ internal static class GitRepositoryRoot
                     return false;
                 if ((attributes & FileAttributes.Directory) != 0)
                     pending.Push(entry);
+                else if (OperatingSystem.IsLinux() && !LinuxRegularFile.IsRegularPath(entry))
+                    return false;
             }
         }
 
@@ -354,7 +409,12 @@ internal static class GitRepositoryRoot
     private static bool IsNormalFile(string path) =>
         TryGetAttributes(path, out var attributes) &&
         (attributes & FileAttributes.Directory) == 0 &&
-        (attributes & FileAttributes.ReparsePoint) == 0;
+        (attributes & FileAttributes.ReparsePoint) == 0 &&
+        (!OperatingSystem.IsLinux() || LinuxRegularFile.IsRegularPath(path));
+
+    private static FileStream OpenMetadataFile(string path) =>
+        OperatingSystem.IsLinux() ? LinuxRegularFile.OpenRead(path) :
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
 
     private static bool HasEntry(string path) => TryGetAttributes(path, out _);
 
@@ -369,6 +429,78 @@ internal static class GitRepositoryRoot
         {
             attributes = default;
             return false;
+        }
+    }
+}
+
+/// <summary>
+/// Linux FileAttributes does not distinguish a FIFO/device from a regular file.
+/// Reject special metadata before traversal and use nonblocking, no-follow open
+/// followed by an opened-handle type check for HEAD/config reads.
+/// </summary>
+internal static class LinuxRegularFile
+{
+    private const int AtFdcwd = -100;
+    private const int AtSymlinkNoFollow = 0x100;
+    private const int AtEmptyPath = 0x1000;
+    private const uint StatxType = 0x1;
+    private const ushort FileTypeMask = 0xF000;
+    private const ushort RegularFile = 0x8000;
+
+    // Linux x86-64 and arm64 use the asm-generic open flag values. Other
+    // architectures are not advertised by this adapter; fail closed on them.
+    private const int NonBlockingNoFollowCloseOnExec = 0x800 | 0x20000 | 0x80000;
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct Statx
+    {
+        [FieldOffset(0)] public uint Mask;
+        [FieldOffset(28)] public ushort Mode;
+    }
+
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
+    private static extern int Stat(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        int flags, uint mask, out Statx result);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    private static bool SupportedArchitecture =>
+        RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
+
+    internal static bool IsRegularPath(string path)
+    {
+        try
+        {
+            return SupportedArchitecture && Stat(AtFdcwd, path, AtSymlinkNoFollow, StatxType,
+                out var result) == 0 && IsRegular(result);
+        }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (DllNotFoundException) { return false; }
+    }
+
+    private static bool IsRegular(Statx result) =>
+        (result.Mask & StatxType) != 0 && (result.Mode & FileTypeMask) == RegularFile;
+
+    internal static FileStream OpenRead(string path)
+    {
+        if (!IsRegularPath(path))
+            throw new IOException("Git metadata must be a regular file.");
+        var descriptor = Open(path, NonBlockingNoFollowCloseOnExec);
+        if (descriptor < 0)
+            throw new IOException("Cannot open Git metadata.");
+        var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        try
+        {
+            if (Stat(descriptor, string.Empty, AtEmptyPath, StatxType, out var result) != 0 ||
+                !IsRegular(result))
+                throw new IOException("Git metadata must be a regular file.");
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
         }
     }
 }
@@ -557,29 +689,17 @@ internal sealed class GitHeadProbe
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        foreach (var argument in new[] { "-C", repositoryRoot, "--no-pager", "--no-optional-locks" })
-            startInfo.ArgumentList.Add(argument);
-        string[] fixedArguments = operation switch
-        {
-            GitProbeOperation.HeadCommit => ["rev-parse", "--verify", "HEAD^{commit}"],
-            // Git for Windows maps /dev/null to NUL; do not use a configured diff order file.
-            GitProbeOperation.StagedChanges =>
-                ["-c", "core.fsmonitor=", "diff-index", "--cached", "--quiet", "--no-ext-diff",
-                    "--no-textconv", "--ignore-submodules=all", "-O/dev/null", "HEAD", "--"],
-            GitProbeOperation.RecentFirstParentCommits =>
-                ["rev-list", "--first-parent", $"--max-count={MaximumRecentFirstParentCommitIds}", "HEAD", "--"],
-            _ => throw new ArgumentOutOfRangeException(nameof(operation))
-        };
-        foreach (var argument in fixedArguments)
-            startInfo.ArgumentList.Add(argument);
+        foreach (var argument in CreateArgumentTemplate(operation))
+            startInfo.ArgumentList.Add(argument == "{operatorPinnedRepositoryRoot}" ? repositoryRoot : argument);
 
         startInfo.Environment.Clear();
         var windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (!string.IsNullOrWhiteSpace(windowsDirectory))
+        if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(windowsDirectory))
             startInfo.Environment["SystemRoot"] = windowsDirectory;
+        var nullDevice = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         startInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-        startInfo.Environment["GIT_CONFIG_GLOBAL"] = "NUL";
-        startInfo.Environment["GIT_CONFIG_SYSTEM"] = "NUL";
+        startInfo.Environment["GIT_CONFIG_GLOBAL"] = nullDevice;
+        startInfo.Environment["GIT_CONFIG_SYSTEM"] = nullDevice;
         startInfo.Environment["GIT_DIR"] = Path.Combine(repositoryRoot, ".git");
         startInfo.Environment["GIT_WORK_TREE"] = repositoryRoot;
         startInfo.Environment["GIT_PAGER"] = "cat";
@@ -591,6 +711,22 @@ internal sealed class GitHeadProbe
         startInfo.Environment["GIT_ALLOW_PROTOCOL"] = string.Empty;
         startInfo.Environment["GIT_PROTOCOL_FROM_USER"] = "0";
         return startInfo;
+    }
+
+    internal static string[] CreateArgumentTemplate(GitProbeOperation operation)
+    {
+        string[] fixedArguments = operation switch
+        {
+            GitProbeOperation.HeadCommit => ["rev-parse", "--verify", "HEAD^{commit}"],
+            // Git for Windows maps /dev/null to NUL; do not use a configured diff order file.
+            GitProbeOperation.StagedChanges =>
+                ["-c", "core.fsmonitor=", "diff-index", "--cached", "--quiet", "--no-ext-diff",
+                    "--no-textconv", "--ignore-submodules=all", "-O/dev/null", "HEAD", "--"],
+            GitProbeOperation.RecentFirstParentCommits =>
+                ["rev-list", "--first-parent", $"--max-count={MaximumRecentFirstParentCommitIds}", "HEAD", "--"],
+            _ => throw new ArgumentOutOfRangeException(nameof(operation))
+        };
+        return ["-C", "{operatorPinnedRepositoryRoot}", "--no-pager", "--no-optional-locks", .. fixedArguments];
     }
 
     private static string? ParseObjectIdLine(string output)

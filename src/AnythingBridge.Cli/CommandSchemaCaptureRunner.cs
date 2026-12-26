@@ -65,7 +65,12 @@ internal static class CommandSchemaCaptureRunner
             if (!string.Equals(identity.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
                 throw new CommandSchemaInspectionException("executable-pin-mismatch");
 
-            var outputs = await RunBoundedAsync(identity.ExecutablePath, arguments, overall.Token);
+            var expectedUsagePrefix = kind == "help" && arguments[^1] == "-h" &&
+                GitExecutablePin.IsDefaultHostPath(identity.ExecutablePath)
+                ? "usage: git " + string.Join(' ', commandPath)
+                : null;
+            var outputs = await RunBoundedAsync(
+                identity.ExecutablePath, arguments, expectedUsagePrefix, overall.Token);
             var after = await CommandExecutableDiscovery.InspectAsync(identity.ExecutablePath, overall.Token);
             if (after is null || !SameIdentity(identity, after))
                 throw new CommandSchemaInspectionException("executable-changed-during-inspection");
@@ -100,6 +105,7 @@ internal static class CommandSchemaCaptureRunner
     private static async Task<(string StandardOutput, string StandardError)> RunBoundedAsync(
         string executablePath,
         IReadOnlyList<string> arguments,
+        string? expectedUsagePrefix,
         CancellationToken cancellationToken)
     {
         var temporaryRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-help-" + Guid.NewGuid().ToString("N"));
@@ -160,7 +166,10 @@ internal static class CommandSchemaCaptureRunner
 
             var output = await standardOutput;
             var error = await standardError;
-            if (process.ExitCode != 0)
+            var allowedGitUsageFailure = process.ExitCode == 129 && expectedUsagePrefix is not null &&
+                (output.StartsWith(expectedUsagePrefix, StringComparison.Ordinal) ||
+                 error.StartsWith(expectedUsagePrefix, StringComparison.Ordinal));
+            if (process.ExitCode != 0 && !allowedGitUsageFailure)
                 throw new CommandSchemaInspectionException("inspection-command-failed");
             return (output, error);
         }

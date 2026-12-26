@@ -69,7 +69,7 @@ internal static class ScopedIntegrationHttp
                 {
                     var authorized = await policy.ListAuthorizedAsync(digest, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
-                    return new ListToolsResult { Tools = authorized.Select(CreateTool).ToList() };
+                    return new ListToolsResult { Tools = authorized.Where(IsSupportedHttpKind).Select(CreateTool).ToList() };
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception exception) when (IsExpectedFailure(exception)) { return new ListToolsResult(); }
@@ -90,13 +90,13 @@ internal static class ScopedIntegrationHttp
                 try
                 {
                     var selected = await policy.AuthorizeAsync(digest, parameters.Name, cancellationToken);
-                    if (selected is null)
+                    if (selected is null || !IsSupportedHttpKind(selected))
                         return Denied();
 
                     // Reload catalog and grants after admission, then dispatch immediately
                     // against the exact same generation and scope fingerprint.
                     var current = await policy.ReauthorizeAsync(digest, selected, cancellationToken);
-                    if (current is null)
+                    if (current is null || !IsSupportedHttpKind(current))
                         return Denied();
                     cancellationToken.ThrowIfCancellationRequested();
                     try
@@ -211,6 +211,12 @@ internal static class ScopedIntegrationHttp
             await afterStarted();
         await app.WaitForShutdownAsync(cancellationToken);
     }
+
+    // New reviewed Git conversion is intentionally stdio-only until HTTP
+    // receives its own descriptor and multi-client contract validation.
+    private static bool IsSupportedHttpKind(ScopedIntegration integration) =>
+        integration.Kind is ScopedIntegrationCatalog.GitHubRepositoryMetadataKind or
+            ScopedIntegrationCatalog.DotnetSdkInventoryKind;
 
     private static Tool CreateTool(ScopedIntegration integration) => new()
     {
