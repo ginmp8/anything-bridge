@@ -109,6 +109,89 @@ internal static class CapabilityPlannerTests
         var registryFirst = await CapabilityPlanner.CreateAutoAsync(Kind, reusablePath, contractPath);
         check(registryFirst.Selection?.IntegrationId == "reviewed-gh" && registryFirst.Selection.Adapter == "generated_mcp",
             "auto deterministically prefers an existing approved registry integration over other sources");
+
+        if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/git"))
+        {
+            var gitPath = "/usr/bin/git";
+            var gitHash = Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(gitPath))).ToLowerInvariant();
+            var capture = new CommandSchemaCapture(1, "help", "offline-captured-help",
+                new CommandExecutableIdentity(gitPath, gitHash), DateTimeOffset.UtcNow.ToString("O"),
+                ["rev-list", "-h"], ["rev-list"], "Usage: git rev-list <revision>\n", null);
+            check(CommandSchemaInventory.TryCreate([capture], [], out var reviewedSchema, out _) &&
+                  reviewedSchema is not null, "offline Git help creates a valid inventory schema");
+            var commandSchemaPath = Path.Combine(root, "command-schemas.json");
+            await CommandSchemaRegistry.RegisterAsync(commandSchemaPath, "git-rev-list", reviewedSchema!);
+            var schemaPlan = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, absentPath, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            check(schemaPlan.Decision == "candidate" && schemaPlan.Selection is
+                    { Kind: "reviewed_command_schema", Adapter: "git_recent_first_parent_commits", Generation: var schemaGeneration } &&
+                  schemaGeneration == Convert.ToHexString(
+                      SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(CommandSchemaInventory.ToJson(reviewedSchema!))))
+                      .ToLowerInvariant() &&
+                  schemaPlan.Required.SequenceEqual(["explicit_client_grant", "explicit_operator_consent"]) &&
+                  schemaPlan.Diagnostics.Any(item => item.Code == "operator_review_required") &&
+                  schemaPlan.Diagnostics.Any(item => item.Code == "grant_not_checked") && schemaPlan.Execution == "not_started" &&
+                  !JsonSerializer.Serialize(schemaPlan).Contains(gitPath, StringComparison.Ordinal),
+                "exact current reviewed Git rev-list schema yields a redacted inert review candidate with no grant claim");
+            var missingId = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, absentPath, contractPath,
+                null, commandSchemaPath, "missing-schema", null);
+            var mismatched = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            var unsupportedSchema = reviewedSchema! with
+            {
+                Commands = [reviewedSchema!.Commands[0] with { CommandPath = ["status"] }],
+                Provenance = [reviewedSchema!.Provenance[0] with { CommandPath = ["status"], Arguments = ["status", "-h"] }]
+            };
+            var unsupportedRegistry = Path.Combine(root, "unsupported-command-schemas.json");
+            await CommandSchemaRegistry.RegisterAsync(unsupportedRegistry, "git-status", unsupportedSchema);
+            var unsupportedPlan = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, absentPath, contractPath,
+                null, unsupportedRegistry, "git-status", null);
+            check(missingId.Decision == "refused" && missingId.Diagnostics[0].Code == "command_schema_source_invalid" &&
+                  mismatched.Decision == "refused" && mismatched.Diagnostics[0].Code == "command_schema_capability_mismatch" &&
+                  unsupportedPlan.Decision == "refused" && unsupportedPlan.Diagnostics[0].Code == "command_schema_unsupported",
+                "missing, nonmatching, and unsupported explicit command schemas fail closed");
+            var malformedSchemaRegistry = Path.Combine(root, "malformed-command-schemas.json");
+            await File.WriteAllTextAsync(malformedSchemaRegistry, "{}");
+            var malformedSchemaPlan = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, absentPath, contractPath,
+                null, malformedSchemaRegistry, "git-rev-list", null);
+            check(malformedSchemaPlan.Decision == "refused" &&
+                  malformedSchemaPlan.Diagnostics[0].Code == "command_schema_source_invalid",
+                "malformed explicitly supplied command-schema registry fails closed");
+            var staleSchemaRegistry = Path.Combine(root, "stale-command-schemas.json");
+            await CommandSchemaRegistry.RegisterAsync(staleSchemaRegistry, "git-rev-list",
+                reviewedSchema! with { Executable = new CommandExecutableIdentity(gitPath, new string('0', 64)) });
+            var staleSchemaPlan = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, absentPath, contractPath,
+                null, staleSchemaRegistry, "git-rev-list", null);
+            check(staleSchemaPlan.Decision == "refused" && staleSchemaPlan.Diagnostics[0].Code == "command_schema_stale_pin",
+                "reviewed Git schema with a drifted executable digest fails closed");
+            var positiveOutput = new StringWriter();
+            var repeatedOutput = new StringWriter();
+            var positiveArgs = new[] { "auto", ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
+                absentPath, contractPath, "--command-schema-registry", commandSchemaPath, "--schema-id", "git-rev-list" };
+            check(await BridgeCommand.RunAsync(positiveArgs, positiveOutput, TextWriter.Null) == 0 &&
+                  await BridgeCommand.RunAsync(positiveArgs, repeatedOutput, TextWriter.Null) == 0 &&
+                  positiveOutput.ToString() == repeatedOutput.ToString() &&
+                  positiveOutput.ToString().Contains("reviewed_command_schema", StringComparison.Ordinal) &&
+                  positiveOutput.ToString().Contains("explicit_client_grant", StringComparison.Ordinal) &&
+                  positiveOutput.ToString().Contains("not_started", StringComparison.Ordinal),
+                "production auto command routes the exact registry pair to a deterministic inert candidate");
+            var schemaCli = new StringWriter();
+            check(await CapabilityPlanner.RunAsync(["auto", ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
+                      absentPath, contractPath, "--command-schema-registry", commandSchemaPath], schemaCli, TextWriter.Null) == 2 &&
+                  await CapabilityPlanner.RunAsync(["auto", ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
+                      absentPath, contractPath, "--schema-id", "git-rev-list"], TextWriter.Null, TextWriter.Null) == 2 &&
+                  await CapabilityPlanner.RunAsync(["auto", ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
+                      absentPath, contractPath, "--schema-id", "git-rev-list", "--schema-id", "git-rev-list"],
+                      TextWriter.Null, TextWriter.Null) == 2 &&
+                  await CapabilityPlanner.RunAsync(["auto", ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
+                      absentPath, contractPath, "--unknown-source", commandSchemaPath], TextWriter.Null, TextWriter.Null) == 2,
+                "auto requires the schema pair together and rejects repeated and unknown source options");
+        }
         var disabledAuto = await CapabilityPlanner.CreateAutoAsync(Kind, disabledPath, contractPath);
         check(disabledAuto.Decision == "refused" && disabledAuto.Diagnostics[0].Code == "denied_disabled" &&
               disabledAuto.Selection is null,

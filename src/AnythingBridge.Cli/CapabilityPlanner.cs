@@ -20,7 +20,7 @@ internal static class CapabilityPlanner
         WriteIndented = true
     };
 
-    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits|git_recent_first_parent_metadata> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]";
+    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits|git_recent_first_parent_metadata> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--command-schema-registry <absolute-file> --schema-id <id>] [--notification-manifest <absolute-file>]";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -33,14 +33,16 @@ internal static class CapabilityPlanner
 
         if (args is ["auto", "--help"] or ["auto", "-h"])
         {
-            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]");
+            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--command-schema-registry <absolute-file> --schema-id <id>] [--notification-manifest <absolute-file>]");
             return 0;
         }
 
         if (args.Length >= 4 && args[0] == "auto" && Path.IsPathFullyQualified(args[2]) &&
-            Path.IsPathFullyQualified(args[3]) && TryReadSourceOptions(args, out var mcpPath, out var notificationPath))
+            Path.IsPathFullyQualified(args[3]) && TryReadSourceOptions(args, out var mcpPath,
+                out var commandSchemaRegistryPath, out var schemaId, out var notificationPath))
         {
-            var autoResult = await CreateAutoAsync(args[1], args[2], args[3], mcpPath, notificationPath, cancellationToken);
+            var autoResult = await CreateAutoAsync(args[1], args[2], args[3], mcpPath,
+                commandSchemaRegistryPath, schemaId, notificationPath, cancellationToken);
             await output.WriteLineAsync(JsonSerializer.Serialize(autoResult, JsonOptions));
             return 0;
         }
@@ -63,6 +65,12 @@ internal static class CapabilityPlanner
     internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
         string reviewedOpenApiContractPath, string? mcpReferencePath, string? notificationManifestPath,
         CancellationToken cancellationToken = default)
+        => await CreateAutoAsync(capability, catalogPath, reviewedOpenApiContractPath, mcpReferencePath,
+            null, null, notificationManifestPath, cancellationToken);
+
+    internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
+        string reviewedOpenApiContractPath, string? mcpReferencePath, string? commandSchemaRegistryPath,
+        string? schemaId, string? notificationManifestPath, CancellationToken cancellationToken = default)
     {
         // The mandatory catalog is the first authority boundary even for capabilities
         // that are not supported by the current fixed runtime catalog kinds.
@@ -79,6 +87,36 @@ internal static class CapabilityPlanner
             if (suppliedReference is null)
                 return Refuse(capability, ["independent_mcp_permission_grant", "explicit_operator_consent"], "mcp_reference_invalid_or_stale",
                     "The explicitly supplied MCP reference inventory is missing, malformed, or unavailable.");
+        }
+        GeneratedMcpContract? suppliedGitSchema = null;
+        if ((commandSchemaRegistryPath is null) != (schemaId is null))
+            return Refuse(capability, ["explicit_operator_consent"], "command_schema_source_invalid",
+                "The command-schema registry and schema ID must be supplied together.");
+        if (commandSchemaRegistryPath is not null)
+        {
+            if (!Path.IsPathFullyQualified(commandSchemaRegistryPath) || !CommandSchemaRegistry.IsValidId(schemaId!))
+                return Refuse(capability, ["explicit_operator_consent"], "command_schema_source_invalid",
+                    "The explicit command-schema source is invalid.");
+            CommandSchemaRegistryRecord record;
+            try { record = await CommandSchemaRegistry.InspectAsync(commandSchemaRegistryPath, schemaId!); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
+                                              ArgumentException or InvalidOperationException or NotSupportedException or
+                                              System.Security.SecurityException or TimeoutException)
+            {
+                return Refuse(capability, ["explicit_operator_consent"], "command_schema_source_invalid",
+                    "The explicitly supplied reviewed command-schema record is missing, malformed, or unavailable.");
+            }
+            if (!GeneratedMcpContract.TryCreateReviewedSchema("git", record, out suppliedGitSchema) ||
+                suppliedGitSchema?.SchemaSha256 is null)
+                return Refuse(capability, ["explicit_operator_consent"], "command_schema_unsupported",
+                    "The explicitly supplied reviewed command schema is not supported by the fixed Git commits adapter.");
+            var pin = await GitExecutablePin.TryCreateDefaultHostAsync(record.Schema.Executable.Sha256, cancellationToken);
+            if (pin is null || !StringComparer.Ordinal.Equals(pin.ExecutablePath, record.Schema.Executable.ExecutablePath))
+                return Refuse(capability, ["explicit_operator_consent"], "command_schema_stale_pin",
+                    "The reviewed command schema Git host pin is missing or stale.");
+            if (!StringComparer.Ordinal.Equals(capability, ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind))
+                return Refuse(capability, ["explicit_operator_consent"], "command_schema_capability_mismatch",
+                    "The explicitly supplied Git command schema does not match this capability.");
         }
         var notificationMatches = notificationManifestPath is not null &&
                                   (capability is "notification_get_server_information" or "notification_get_capabilities");
@@ -116,6 +154,19 @@ internal static class CapabilityPlanner
                      new("runtime_revalidation_required", "The separate runtime dispatch revalidates the endpoint identity and tool schema against the pinned manifest.")],
                     "not_started");
             }
+        }
+
+        if (suppliedGitSchema is not null)
+        {
+            return new CapabilityPlan(1, capability, "candidate",
+                new CapabilityPlanSelection("reviewed_command_schema:" + schemaId, suppliedGitSchema.SchemaSha256!,
+                    "reviewed_command_schema", "git_recent_first_parent_commits",
+                    "exact_current_reviewed_git_rev_list_schema"),
+                ["explicit_client_grant", "explicit_operator_consent"],
+                [new("operator_review_required", "Review the repository scope, registration, enable state, exact client grant, and explicit consent separately before dispatch."),
+                 new("grant_not_checked", "No current client grant was checked or established."),
+                 new("read_only_plan", "Planning validated the explicit reviewed schema and local Git host pin without accessing a repository or executing Git.")],
+                "not_started");
         }
 
         if (notificationState == "valid")
@@ -157,18 +208,28 @@ internal static class CapabilityPlanner
             "No explicitly supplied reviewed executable source supports this exact capability.");
     }
 
-    private static bool TryReadSourceOptions(string[] args, out string? mcpPath, out string? notificationPath)
+    private static bool TryReadSourceOptions(string[] args, out string? mcpPath,
+        out string? commandSchemaRegistryPath, out string? schemaId, out string? notificationPath)
     {
         mcpPath = null;
+        commandSchemaRegistryPath = null;
+        schemaId = null;
         notificationPath = null;
-        for (var index = 4; index < args.Length; index += 2)
+        for (var index = 4; index < args.Length;)
         {
-            if (index + 1 >= args.Length || !Path.IsPathFullyQualified(args[index + 1])) return false;
-            if (args[index] == "--mcp-reference" && mcpPath is null) mcpPath = args[index + 1];
-            else if (args[index] == "--notification-manifest" && notificationPath is null) notificationPath = args[index + 1];
+            if (index + 1 >= args.Length) return false;
+            if (args[index] == "--mcp-reference" && mcpPath is null && Path.IsPathFullyQualified(args[index + 1]))
+                mcpPath = args[index + 1];
+            else if (args[index] == "--notification-manifest" && notificationPath is null && Path.IsPathFullyQualified(args[index + 1]))
+                notificationPath = args[index + 1];
+            else if (args[index] == "--command-schema-registry" && commandSchemaRegistryPath is null &&
+                     Path.IsPathFullyQualified(args[index + 1])) commandSchemaRegistryPath = args[index + 1];
+            else if (args[index] == "--schema-id" && schemaId is null && CommandSchemaRegistry.IsValidId(args[index + 1]))
+                schemaId = args[index + 1];
             else return false;
+            index += 2;
         }
-        return true;
+        return (commandSchemaRegistryPath is null) == (schemaId is null);
     }
 
     private sealed record ReviewedReferenceSnapshot(McpReferenceManifest Manifest, string ManifestSha256);
