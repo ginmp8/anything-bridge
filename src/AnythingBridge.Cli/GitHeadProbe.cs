@@ -637,23 +637,23 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
         var standardError = ReadBoundedAsync(process.StandardError, process, cancellationToken);
         try
         {
-            await Task.WhenAll(process.WaitForExitAsync(cancellationToken), standardOutput, standardError);
+            await ProcessTreeStopper.WaitForCompletionAsync(cancellationToken, process.WaitForExitAsync(cancellationToken), standardOutput, standardError);
         }
         catch (GitHeadOutputLimitException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return Failed("output_limit_exceeded");
         }
         catch (OperationCanceledException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return Failed("cancelled");
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return Failed("command_failed");
         }
@@ -675,7 +675,7 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
                 return output.ToString();
             if (output.Length + read > GitHeadProbe.MaximumCapturedCharacters)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 throw new GitHeadOutputLimitException();
             }
             output.Append(buffer, 0, read);
@@ -683,20 +683,6 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
     }
 
     private static GitHeadProcessCapture Failed(string failure) => new(-1, string.Empty, string.Empty, failure);
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or
-                                          NotSupportedException or ObjectDisposedException)
-        {
-            // The child may exit while cancellation or output-limit handling stops it.
-        }
-    }
 
     private static async Task WaitForExitAfterStopAsync(Process process)
     {

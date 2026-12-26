@@ -168,17 +168,17 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         var standardError = ReadBoundedAsync(process.StandardError, process, timeout.Token);
         try
         {
-            await Task.WhenAll(process.WaitForExitAsync(timeout.Token), standardOutput, standardError);
+            await ProcessTreeStopper.WaitForCompletionAsync(timeout.Token, process.WaitForExitAsync(timeout.Token), standardOutput, standardError);
         }
         catch (OutputLimitException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.OutputLimitExceeded, dispatchAuthorization);
         }
         catch (OperationCanceledException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return RepositoryMetadataBackendResult.Failed(
                 cancellationToken.IsCancellationRequested
@@ -188,7 +188,7 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return RepositoryMetadataBackendResult.Failed(RepositoryMetadataFailureCode.CommandFailed, dispatchAuthorization);
         }
@@ -265,7 +265,7 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
 
             if (output.Length + read > MaximumOutputCharacters)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 throw new OutputLimitException();
             }
 
@@ -317,20 +317,6 @@ internal sealed class GhRepositoryMetadataBackend : IGitHubRepositoryMetadataBac
     {
         var value = element.GetProperty(propertyName).GetString();
         return !string.IsNullOrWhiteSpace(value) ? value : throw new JsonException("Required metadata field is missing.");
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
-                                          NotSupportedException or ObjectDisposedException)
-        {
-            // The process may exit while cancellation or output-limit handling is stopping it.
-        }
     }
 
     private static async Task WaitForExitAfterStopAsync(Process process)

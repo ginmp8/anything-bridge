@@ -85,6 +85,36 @@ if (args is ["--process-tree-leaf-fixture", var treeLeafPipe])
 if (args is ["--process-tree-control-fixture", var treeControlNonce])
     return AnythingBridge.Tests.ProcessTreeCancellationTests.RunControlFixture(treeControlNonce);
 
+if (args is ["--process-tree-file-parent-fixture", var fileTreeNonce, var treeDirectory])
+    return await AnythingBridge.Tests.ProcessWaitBoundedTests.RunParentFixtureAsync(
+        fileTreeNonce, treeDirectory);
+
+if (args is ["--process-tree-detached-parent-fixture", var detachedNonce, var detachedDirectory])
+    return await AnythingBridge.Tests.ProcessWaitBoundedTests.RunDetachedParentFixtureAsync(
+        detachedNonce, detachedDirectory);
+
+if (args is ["--process-tree-file-leaf-fixture", var leafTreeDirectory])
+    return await AnythingBridge.Tests.ProcessWaitBoundedTests.RunLeafFixtureAsync(leafTreeDirectory);
+
+if (args is ["--process-tree-environment-fixture", var scopedKey, var ambientKey])
+    return AnythingBridge.Tests.ProcessWaitBoundedTests.RunEnvironmentFixture(scopedKey, ambientKey);
+
+if (args is ["--process-tree-tests-only"])
+{
+    var processTreeChecks = 0;
+    await AnythingBridge.Tests.ProcessTreeCancellationTests.RunAsync(CheckProcessTreeOnly);
+    await AnythingBridge.Tests.ProcessWaitBoundedTests.RunAsync(CheckProcessTreeOnly);
+    Console.WriteLine($"All {processTreeChecks} process-tree checks passed.");
+    return 0;
+
+    void CheckProcessTreeOnly(bool condition, string description)
+    {
+        processTreeChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
 if (args is ["--command-schema-tests-only"])
 {
     var commandSchemaRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-command-schema-" + Guid.NewGuid().ToString("N"));
@@ -751,6 +781,7 @@ try
     await ScopedHttpAdmissionTests.VerifyInFlightCancellationAsync();
     Check(true, "in-flight HTTP backend cancellation and client isolation");
     await AnythingBridge.Tests.ProcessTreeCancellationTests.RunAsync(Check);
+    await AnythingBridge.Tests.ProcessWaitBoundedTests.RunAsync(Check);
     await AnythingBridge.Tests.ExecutionReceiptJournalTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.VerifyGrantRotationAsync(Check, root);

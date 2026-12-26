@@ -81,9 +81,13 @@ Each command starts only the exact pinned path and argument vector supplied by
 the operator. The process uses no shell, receives a cleared environment with
 temporary HOME/XDG and working directories, and the active installed .NET
 runtime root when present (not an inherited caller setting). It has an eight-second deadline and a
-64 Ki-character limit for each output stream, and attempts process-tree termination
-when cancelled or over limit. This is best-effort cleanup, not containment of
-detached descendants. Captures use stdout, falling back to stderr when
+64 Ki-character limit for each output stream. The wait returns on the first
+output fault or cancellation deadline even when a sibling pipe has not finished.
+The runner attempts process-tree termination when cancelled or over limit while
+the launched process is still running. The
+runtime process-tree termination API is best effort and cannot guarantee cleanup
+of descendants after their leader exits on every supported OS. This is process
+cleanup, not an OS sandbox. Captures use stdout, falling back to stderr when
 stdout is empty. The executable fingerprint is checked before and after
 capture. These checks bound the helper; they do not sandbox a program. Use live
 capture only for a trusted executable whose help behavior the operator

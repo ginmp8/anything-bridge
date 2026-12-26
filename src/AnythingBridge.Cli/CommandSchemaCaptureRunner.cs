@@ -137,23 +137,23 @@ internal static class CommandSchemaCaptureRunner
             var standardError = ReadBoundedAsync(process.StandardError, process, timeout.Token);
             try
             {
-                await Task.WhenAll(process.WaitForExitAsync(timeout.Token), standardOutput, standardError);
+                await ProcessTreeStopper.WaitForCompletionAsync(timeout.Token, process.WaitForExitAsync(timeout.Token), standardOutput, standardError);
             }
             catch (OutputLimitException)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 await WaitForExitAfterStopAsync(process);
                 throw new CommandSchemaInspectionException("inspection-output-limit-exceeded");
             }
             catch (OperationCanceledException)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 await WaitForExitAfterStopAsync(process);
                 throw;
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 await WaitForExitAfterStopAsync(process);
                 throw new CommandSchemaInspectionException("inspection-command-failed");
             }
@@ -236,7 +236,7 @@ internal static class CommandSchemaCaptureRunner
                 return output.ToString();
             if (output.Length + read > MaximumOutputCharacters)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 throw new OutputLimitException();
             }
             output.Append(buffer, 0, read);
@@ -260,20 +260,6 @@ internal static class CommandSchemaCaptureRunner
         string.Equals(left.ExecutablePath, right.ExecutablePath,
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
         string.Equals(left.Sha256, right.Sha256, StringComparison.OrdinalIgnoreCase);
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
-                                          NotSupportedException or ObjectDisposedException)
-        {
-            // The child can exit while cleanup stops its process tree.
-        }
-    }
 
     private static async Task WaitForExitAfterStopAsync(Process process)
     {

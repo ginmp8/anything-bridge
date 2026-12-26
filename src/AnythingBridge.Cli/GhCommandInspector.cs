@@ -384,23 +384,23 @@ public static class GhCommandInspector
             var stderr = ReadBoundedAsync(process.StandardError, process, timeout.Token);
             try
             {
-                await Task.WhenAll(process.WaitForExitAsync(timeout.Token), stdout, stderr);
+                await ProcessTreeStopper.WaitForCompletionAsync(timeout.Token, process.WaitForExitAsync(timeout.Token), stdout, stderr);
             }
             catch (OutputLimitException)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 await WaitForExitAfterStopAsync(process);
                 return InspectionCapture.Failed("output_limit_exceeded");
             }
             catch (OperationCanceledException)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 await WaitForExitAfterStopAsync(process);
                 return InspectionCapture.Failed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out");
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 await WaitForExitAfterStopAsync(process);
                 return InspectionCapture.Failed("command_failed");
             }
@@ -428,25 +428,11 @@ public static class GhCommandInspector
 
             if (output.Length + read > MaximumOutputCharacters)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 throw new OutputLimitException();
             }
 
             output.Append(buffer, 0, read);
-        }
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
-                                          NotSupportedException or ObjectDisposedException)
-        {
-            // The process may exit while cancellation or output-limit handling is stopping it.
         }
     }
 

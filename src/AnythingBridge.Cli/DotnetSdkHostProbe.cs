@@ -304,23 +304,23 @@ internal sealed class DotnetSdkProcessRunner : IDotnetSdkProcessRunner
         var standardError = ReadBoundedAsync(process.StandardError, process, cancellationToken);
         try
         {
-            await Task.WhenAll(process.WaitForExitAsync(cancellationToken), standardOutput, standardError);
+            await ProcessTreeStopper.WaitForCompletionAsync(cancellationToken, process.WaitForExitAsync(cancellationToken), standardOutput, standardError);
         }
         catch (DotnetSdkOutputLimitException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return Failed("output_limit_exceeded");
         }
         catch (OperationCanceledException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return Failed("cancelled");
         }
         catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException)
         {
-            TryKill(process);
+            ProcessTreeStopper.TryKill(process);
             await WaitForExitAfterStopAsync(process);
             return Failed("command_failed");
         }
@@ -342,7 +342,7 @@ internal sealed class DotnetSdkProcessRunner : IDotnetSdkProcessRunner
                 return output.ToString();
             if (output.Length + read > DotnetSdkHostProbe.MaximumCapturedCharacters)
             {
-                TryKill(process);
+                ProcessTreeStopper.TryKill(process);
                 throw new DotnetSdkOutputLimitException();
             }
             output.Append(buffer, 0, read);
@@ -350,20 +350,6 @@ internal sealed class DotnetSdkProcessRunner : IDotnetSdkProcessRunner
     }
 
     private static DotnetSdkProcessCapture Failed(string failure) => new(-1, string.Empty, string.Empty, failure);
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or
-                                          NotSupportedException or ObjectDisposedException)
-        {
-            // The child may exit while cancellation or output-limit handling stops it.
-        }
-    }
 
     private static async Task WaitForExitAfterStopAsync(Process process)
     {

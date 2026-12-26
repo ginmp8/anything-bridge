@@ -39,7 +39,7 @@ identified as a document or source inspection.
 | #5 | Registry | Concurrent saves and v1 read with v2 export | Multi-process recovery and lifecycle validation |
 | #6 | RepositoryMetadataPolicy and HttpClientGrants | Client, repository and executable scope, revocation before dispatch, expired HTTP client | Operator grant management and pairing |
 | #7 | GhCommandInspector and GhHelpInventory | Bounded nested built-in help inventory, typed syntax fixtures, provenance, drift checks, and review-only authority | Compatibility evidence across gh versions; aliases and extensions remain excluded |
-| #8 | GhRepositoryMetadataBackend | Fixed argument vector and restricted environment | Process isolation and resource-limit testing across platforms |
+| #8 | Fixed GH, .NET, Git and help runners | Structured arguments and scoped environments, bounded wait on cancellation or output fault even with uncooperative pipes, live-leader process-tree cleanup | Strong containment after leader exit across platforms and remaining isolation/resource-limit evidence |
 | #9 | TrustedGhProfile and repo-view | Account mismatch denied, lookalike response host rejected | Repeat authorized live read with recorded versions |
 | #10 | ScopedStdio | SDK client lists one tool, rejects scope change and dispatches once | Independent client acceptance on a clean installation |
 | #11 | ScopedHttp | Missing or wrong token returns 401, wrong Host or browser Origin returns 403, two clients tested independently | Full live Streamable HTTP interoperability and pairing |
