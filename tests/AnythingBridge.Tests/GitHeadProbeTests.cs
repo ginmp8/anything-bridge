@@ -550,7 +550,30 @@ internal static class GitHeadProbeTests
             check((await tooLarge).FailureCode == "output_limit_exceeded",
                 "metadata operation enforces its separate bounded capture limit");
         }
-        finally { Directory.Delete(root, recursive: true); }
+        finally { DeleteOwnedMetadataFixture(root); }
+    }
+
+    // Git for Windows stores loose objects as read-only files; recursive
+    // deletion otherwise throws and masks the result of the actual fixture.
+    private static void DeleteOwnedMetadataFixture(string root)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false
+            };
+            foreach (var path in Directory.EnumerateFiles(root, "*", options))
+            {
+                var attributes = File.GetAttributes(path);
+                if ((attributes & FileAttributes.ReadOnly) != 0 &&
+                    (attributes & FileAttributes.ReparsePoint) == 0)
+                    File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            }
+        }
+        Directory.Delete(root, recursive: true);
     }
 
     private static async Task<byte[]> HashFileAsync(string path)
