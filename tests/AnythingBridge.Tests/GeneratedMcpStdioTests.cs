@@ -460,6 +460,9 @@ internal static class GeneratedMcpStdioTests
             return false;
         var actual = tools[0].ProtocolTool;
         var expected = contract.CreateTool();
+        if (!GeneratedMcpSkillGenerator.TryRender(contract, out var skill))
+            return false;
+        var schemas = ExtractSkillSchemas(skill);
         return actual.Name == expected.Name &&
                actual.Title == expected.Title &&
                actual.Description == expected.Description &&
@@ -468,12 +471,39 @@ internal static class GeneratedMcpStdioTests
                expected.OutputSchema is { } expectedOutput &&
                JsonNode.DeepEquals(JsonNode.Parse(actualOutput.GetRawText()),
                    JsonNode.Parse(expectedOutput.GetRawText())) &&
+               schemas is { Count: 2 } &&
+               JsonNode.DeepEquals(JsonNode.Parse(schemas[0]), JsonNode.Parse(actual.InputSchema.GetRawText())) &&
+               actual.OutputSchema is { } sdkOutput &&
+               JsonNode.DeepEquals(JsonNode.Parse(schemas[1]), JsonNode.Parse(sdkOutput.GetRawText())) &&
                actual.Annotations is { } annotations &&
                expected.Annotations is { } expectedAnnotations &&
                annotations.ReadOnlyHint == expectedAnnotations.ReadOnlyHint &&
                annotations.DestructiveHint == expectedAnnotations.DestructiveHint &&
                annotations.IdempotentHint == expectedAnnotations.IdempotentHint &&
                annotations.OpenWorldHint == expectedAnnotations.OpenWorldHint;
+    }
+
+    private static List<string> ExtractSkillSchemas(string skill)
+    {
+        var schemas = new List<string>();
+        var inJson = false;
+        var current = new StringBuilder();
+        foreach (var line in skill.Split('\n'))
+        {
+            if (!inJson && line == "```json")
+            {
+                inJson = true;
+                current.Clear();
+            }
+            else if (inJson && line == "```")
+            {
+                schemas.Add(current.ToString());
+                inJson = false;
+            }
+            else if (inJson)
+                current.AppendLine(line);
+        }
+        return schemas;
     }
 
     private static bool ClosedEmptySchema(JsonElement schema) =>

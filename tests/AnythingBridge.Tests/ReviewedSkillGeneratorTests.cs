@@ -62,6 +62,39 @@ internal static class ReviewedSkillGeneratorTests
         check((await GenerateAsync(Path.Combine(root, "missing-contract.json"))).Code != 0,
             "missing contract fails closed");
 
+        foreach (var cli in new[] { "gh", "dotnet" })
+        {
+            var mcpFirst = await GenerateMcpAsync(cli);
+            var mcpSecond = await GenerateMcpAsync(cli);
+            check(mcpFirst.Code == 0 && mcpSecond.Code == 0 && mcpFirst.Output == mcpSecond.Output &&
+                  mcpFirst.Output.Contains("name: mcp-" + cli, StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains(cli == "gh" ? "github_repository_metadata" : "dotnet_sdk_inventory", StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains("explicit consent", StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains("Input schema:", StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains("Output schema:", StringComparison.Ordinal) &&
+                  !mcpFirst.Output.Contains("catalogPath", StringComparison.OrdinalIgnoreCase) &&
+                  !mcpFirst.Output.Contains("grantsPath", StringComparison.OrdinalIgnoreCase) &&
+                  !mcpFirst.Output.Contains("GITHUB_TOKEN", StringComparison.OrdinalIgnoreCase),
+                "generated MCP Skill is deterministic, names the canonical tool and schema, and omits credentials and local authorization paths");
+            var mcpPath = Path.GetFullPath(Path.Combine(root, "SKILL-" + cli + ".md"));
+            await File.WriteAllTextAsync(mcpPath, mcpFirst.Output, new UTF8Encoding(false));
+            check((await CheckMcpAsync(cli, mcpPath)).Code == 0,
+                "exact generated MCP Skill passes its bounded drift check");
+            await File.AppendAllTextAsync(mcpPath, "\nchanged\n", new UTF8Encoding(false));
+            check((await CheckMcpAsync(cli, mcpPath)).Code != 0,
+                "modified MCP Skill fails its drift check");
+        }
+        using (var output = new StringWriter())
+        using (var error = new StringWriter())
+            check(await BridgeCommand.RunAsync(["generate", "skill", "mcp", "unsupported"], output, error) == 2 &&
+                  output.ToString().Length == 0,
+                "unsupported adapter cannot generate a portable Skill");
+        using (var output = new StringWriter())
+        using (var error = new StringWriter())
+            check(await BridgeCommand.RunAsync(["generate", "skill", "mcp", "gh", "extra"], output, error) == 2 &&
+                  output.ToString().Length == 0,
+                "MCP Skill generation rejects extra command arguments");
+
         // The repository's reviewed OpenAPI integration test performs the authorized, inert local GET
         // through ModelContextProtocol.Client's official SDK and checks actual tool metadata and revocation.
         if (runIntegration)
@@ -83,6 +116,22 @@ internal static class ReviewedSkillGeneratorTests
         using var error = new StringWriter();
         var code = await BridgeCommand.RunAsync(["generate", "skill", "check-openapi", contractPath, skillPath],
             TextReader.Null, false, output, error);
+        return (code, output.ToString());
+    }
+
+    private static async Task<(int Code, string Output)> GenerateMcpAsync(string cli)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await BridgeCommand.RunAsync(["generate", "skill", "mcp", cli], TextReader.Null, false, output, error);
+        return (code, output.ToString());
+    }
+
+    private static async Task<(int Code, string Output)> CheckMcpAsync(string cli, string skillPath)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await BridgeCommand.RunAsync(["generate", "skill", "check-mcp", cli, skillPath], TextReader.Null, false, output, error);
         return (code, output.ToString());
     }
 

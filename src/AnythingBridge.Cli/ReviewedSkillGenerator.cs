@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 
 namespace AnythingBridge;
 
@@ -86,10 +87,12 @@ internal static class ReviewedSkillGenerator
 
 internal static class ReviewedSkillCommands
 {
-    internal const string Usage = "Usage: generate skill openapi <absolute-reviewed-contract-file> | generate skill check-openapi <absolute-reviewed-contract-file> <skill-file>";
+    internal const string Usage = "Usage: generate skill openapi <absolute-reviewed-contract-file> | generate skill check-openapi <absolute-reviewed-contract-file> <skill-file> | generate skill mcp <gh|dotnet> | generate skill mcp git <absolute-schema-registry-file> <schema-id> | generate skill check-mcp <gh|dotnet> <skill-file> | generate skill check-mcp git <absolute-schema-registry-file> <schema-id> <skill-file>";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
     {
+        if (args.Length > 0 && args[0] is "mcp" or "check-mcp")
+            return await RunMcpAsync(args, output, error, cancellationToken);
         if (args.Length is < 2 or > 3 || args[0] is not ("openapi" or "check-openapi") ||
             (args[0] == "openapi" && args.Length != 2) || (args[0] == "check-openapi" && args.Length != 3) ||
             !Path.IsPathFullyQualified(args[1]))
@@ -114,6 +117,53 @@ internal static class ReviewedSkillCommands
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or
             NotSupportedException or System.Security.SecurityException or DecoderFallbackException or InvalidDataException)
+        {
+            return await DeniedAsync(error, 2);
+        }
+    }
+
+    private static async Task<int> RunMcpAsync(
+        string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        var checking = args[0] == "check-mcp";
+        var git = args.Length > 1 && args[1] == "git";
+        var expectedLength = git ? (checking ? 5 : 4) : (checking ? 3 : 2);
+        if (args.Length != expectedLength || args[1] is not ("gh" or "dotnet" or "git") ||
+            (git && !Path.IsPathFullyQualified(args[2])))
+            return await DeniedAsync(error, 2);
+
+        try
+        {
+            GeneratedMcpContract? contract;
+            if (git)
+            {
+                var record = await CommandSchemaRegistry.InspectAsync(args[2], args[3]);
+                if (!GeneratedMcpContract.TryCreateReviewedSchema("git", record, out contract) || contract is null)
+                    return await DeniedAsync(error, 2);
+            }
+            else if (!GeneratedMcpContract.TryCreate(args[1], out contract) || contract is null)
+                return await DeniedAsync(error, 2);
+
+            if (!GeneratedMcpSkillGenerator.TryRender(contract, out var rendered))
+                return await DeniedAsync(error, 2);
+            if (!checking)
+            {
+                await output.WriteAsync(rendered);
+                return 0;
+            }
+
+            var skillPath = args[git ? 4 : 2];
+            if (!Path.IsPathFullyQualified(skillPath)) return await DeniedAsync(error, 2);
+            var existingBytes = await OpenApiLocalFiles.ReadBoundedAsync(skillPath, 65_536, cancellationToken);
+            var existing = new UTF8Encoding(false, true).GetString(existingBytes);
+            if (!StringComparer.Ordinal.Equals(existing, rendered)) return await DeniedAsync(error, 1);
+            await output.WriteLineAsync("Generated Skill matches the current reviewed MCP contract.");
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or
+            NotSupportedException or System.Security.SecurityException or DecoderFallbackException or InvalidDataException or
+            InvalidOperationException or JsonException)
         {
             return await DeniedAsync(error, 2);
         }

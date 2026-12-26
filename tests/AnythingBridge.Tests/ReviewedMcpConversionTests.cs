@@ -51,6 +51,48 @@ internal static class ReviewedMcpConversionTests
             check(generatedExit == 0 && generatedError.ToString().Length == 0,
                 "a registered, reviewed Git schema generates the typed MCP contract");
 
+            using var skillOutput = new StringWriter();
+            using var skillError = new StringWriter();
+            var skillExit = await BridgeCommand.RunAsync(
+                ["generate", "skill", "mcp", "git", registryPath, SchemaId],
+                TextReader.Null, false, skillOutput, skillError);
+            var skillPath = Path.GetFullPath(Path.Combine(root, "git-SKILL.md"));
+            await File.WriteAllTextAsync(skillPath, skillOutput.ToString(), new UTF8Encoding(false));
+            using var checkOutput = new StringWriter();
+            using var checkError = new StringWriter();
+            var skillCheckExit = await BridgeCommand.RunAsync(
+                ["generate", "skill", "check-mcp", "git", registryPath, SchemaId, skillPath],
+                TextReader.Null, false, checkOutput, checkError);
+            check(skillExit == 0 && skillCheckExit == 0 &&
+                  skillOutput.ToString().Contains("git_recent_first_parent_commits", StringComparison.Ordinal) &&
+                  skillOutput.ToString().Contains("reviewed command schema `" + SchemaId + "`", StringComparison.Ordinal) &&
+                  !skillOutput.ToString().Contains(identity.ExecutablePath, StringComparison.Ordinal) &&
+                  !skillOutput.ToString().Contains(repository, pathComparison),
+                "Git Skill uses the actual reviewed descriptor, exact tool, and portable provenance without local paths");
+            await File.AppendAllTextAsync(skillPath, "\nmodified\n", new UTF8Encoding(false));
+            using var staleOutput = new StringWriter();
+            using var staleError = new StringWriter();
+            check(await BridgeCommand.RunAsync(
+                      ["generate", "skill", "check-mcp", "git", registryPath, SchemaId, skillPath],
+                      TextReader.Null, false, staleOutput, staleError) == 1,
+                "Git MCP Skill drift check refuses modified output");
+            using (var unsupportedOutput = new StringWriter())
+            using (var unsupportedError = new StringWriter())
+                check(await BridgeCommand.RunAsync(
+                          ["generate", "skill", "mcp", "git", registryPath, UnsupportedSchemaId],
+                          TextReader.Null, false, unsupportedOutput, unsupportedError) == 2 &&
+                      unsupportedOutput.ToString().Length == 0,
+                    "Git Skill refuses a reviewed but unsupported adapter descriptor");
+            var malformedRegistry = Path.GetFullPath(Path.Combine(root, "malformed-schemas.json"));
+            await File.WriteAllTextAsync(malformedRegistry, "{ malformed", new UTF8Encoding(false));
+            using (var malformedOutput = new StringWriter())
+            using (var malformedError = new StringWriter())
+                check(await BridgeCommand.RunAsync(
+                          ["generate", "skill", "mcp", "git", malformedRegistry, SchemaId],
+                          TextReader.Null, false, malformedOutput, malformedError) == 2 &&
+                      malformedOutput.ToString().Length == 0,
+                    "Git Skill refuses a malformed reviewed schema registry without output");
+
             using var generated = JsonDocument.Parse(generatedOutput.ToString());
             var contract = generated.RootElement;
             var tool = contract.GetProperty("tool");
