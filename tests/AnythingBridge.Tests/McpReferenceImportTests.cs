@@ -120,6 +120,76 @@ internal static class McpReferenceImportTests
               ManifestHasOnlyDataFields(manifestBytes, endpoint, schemaHash!),
             "manifest is bounded and contains only the pinned metadata and schema summaries, not instructions or permissions");
 
+        var requestsBeforeNoVerifyConsent = fixture.RequestCount;
+        var noVerifyConsent = await RunCliProcessAsync(["mcp-reference", "verify", manifestPath], cancellationToken);
+        var noVerifyContacted = fixture.RequestCount == requestsBeforeNoVerifyConsent;
+        var verified = await RunCliProcessAsync(["mcp-reference", "verify", manifestPath, "--confirm"], cancellationToken);
+        check(noVerifyConsent.ExitCode == 2 && noVerifyContacted &&
+              verified.ExitCode == 0 && verified.Output.Contains("current_loopback_metadata_match", StringComparison.Ordinal) &&
+              verified.Output.Contains("\"runtimeIdentityAuthenticated\":false", StringComparison.Ordinal) &&
+              !verified.Output.Contains(UntrustedDescription, StringComparison.Ordinal) &&
+              fixture.CallCount == 0 && File.ReadAllBytes(manifestPath).SequenceEqual(manifestBytes),
+            "confirmed verify reports only current matching metadata, invokes no tool, and leaves manifest bytes unchanged");
+
+        var requestsBeforeMismatch = fixture.RequestCount;
+        fixture.SetIdentity("different-reference", ServerVersion);
+        var identityMismatch = await RunCliProcessAsync(["mcp-reference", "verify", manifestPath, "--confirm"], cancellationToken);
+        fixture.SetIdentity(ServerName, ServerVersion);
+        fixture.SetChangedSchema(true);
+        var schemaMismatch = await RunCliProcessAsync(["mcp-reference", "verify", manifestPath, "--confirm"], cancellationToken);
+        fixture.SetChangedSchema(false);
+        check(identityMismatch.ExitCode != 0 && schemaMismatch.ExitCode != 0 &&
+              fixture.RequestCount > requestsBeforeMismatch && fixture.CallCount == 0 &&
+              File.ReadAllBytes(manifestPath).SequenceEqual(manifestBytes),
+            "identity and schema mismatches fail closed without tool calls or manifest changes");
+
+        var driftPause = fixture.PauseNextList();
+        var driftingVerify = RunCliProcessAsync(["mcp-reference", "verify", manifestPath, "--confirm"], cancellationToken);
+        await driftPause.Entered.WaitAsync(cancellationToken);
+        var driftBytes = manifestBytes.Concat(new byte[] { (byte)' ' }).ToArray();
+        try
+        {
+            await OpenApiLocalFiles.WriteAtomicAsync(manifestPath, driftBytes, overwrite: true, cancellationToken);
+        }
+        finally
+        {
+            driftPause.Release();
+        }
+        var driftResult = await driftingVerify;
+        await OpenApiLocalFiles.WriteAtomicAsync(manifestPath, manifestBytes, overwrite: true, cancellationToken);
+
+        var removalPause = fixture.PauseNextList();
+        var removingVerify = RunCliProcessAsync(["mcp-reference", "verify", manifestPath, "--confirm"], cancellationToken);
+        await removalPause.Entered.WaitAsync(cancellationToken);
+        try { File.Delete(manifestPath); }
+        finally { removalPause.Release(); }
+        var removalResult = await removingVerify;
+        await OpenApiLocalFiles.WriteAtomicAsync(manifestPath, manifestBytes, overwrite: false, cancellationToken);
+        check(driftResult.ExitCode != 0 && removalResult.ExitCode != 0 &&
+              !driftResult.Output.Contains("verified", StringComparison.Ordinal) &&
+              !removalResult.Output.Contains("verified", StringComparison.Ordinal) && fixture.CallCount == 0,
+            "manifest drift or removal during metadata review prevents a verified result");
+
+        var invalidPath = Path.GetFullPath(Path.Combine(root, "invalid-verify.json"));
+        await OpenApiLocalFiles.WriteAtomicAsync(invalidPath, Encoding.UTF8.GetBytes("{\"version\":1}"),
+            overwrite: false, cancellationToken);
+        var validLegacyPath = Path.GetFullPath(Path.Combine(root, "valid-legacy-verify.json"));
+        var validLegacy = JsonNode.Parse(manifestBytes)!;
+        validLegacy["version"] = 1;
+        ((JsonObject)validLegacy["review"]!).Remove("inputSchemaDefinition");
+        ((JsonObject)validLegacy["review"]!).Remove("outputSchemaDefinition");
+        var validLegacyBytes = Encoding.UTF8.GetBytes(validLegacy.ToJsonString());
+        await OpenApiLocalFiles.WriteAtomicAsync(validLegacyPath, validLegacyBytes, overwrite: false, cancellationToken);
+        var requestsBeforeInvalid = fixture.RequestCount;
+        var invalidVerify = await RunCliProcessAsync(["mcp-reference", "verify", invalidPath, "--confirm"], cancellationToken);
+        var legacyVerify = await RunCliProcessAsync(["mcp-reference", "verify", validLegacyPath, "--confirm"], cancellationToken);
+        check(McpReferenceImport.TryParseManifest(validLegacyBytes, out var parsedLegacy) && parsedLegacy is { Version: 1 } &&
+              invalidVerify.ExitCode != 0 && legacyVerify.ExitCode != 0 && fixture.RequestCount == requestsBeforeInvalid && fixture.CallCount == 0 &&
+              File.ReadAllBytes(validLegacyPath).SequenceEqual(validLegacyBytes),
+            "invalid and legacy manifests fail before loopback contact");
+        File.Delete(invalidPath);
+        File.Delete(validLegacyPath);
+
         var requestsBeforeRemoval = fixture.RequestCount;
         var removed = await RunCliProcessAsync(["mcp-reference", "remove", manifestPath, "--confirm"], cancellationToken);
         check(removed.ExitCode == 0 && !File.Exists(manifestPath) && fixture.RequestCount == requestsBeforeRemoval,

@@ -38,6 +38,21 @@ server instructions, tool descriptions, prompts, resources and tool results.
 The `readOnlyHint` and `destructiveHint` values are server-declared metadata;
 they do not prove that a tool has no side effects.
 
+Before starting the reviewed reference stdio adapter, an operator can check
+whether current loopback metadata still matches the pinned v2 manifest:
+
+```text
+anything mcp-reference verify /private/anything/reference.json --confirm
+```
+
+Verify validates the owner-private manifest before connecting, lists metadata
+through the official SDK, and compares the self-reported server name/version
+and selected tool schema hashes. It rechecks that the canonical manifest bytes
+did not change or disappear during review. It does not call a tool or alter
+local authorization state. A successful result means only that current
+metadata on that IPv4 loopback endpoint matched; it does not authenticate the
+runtime server identity or establish authorization.
+
 Import the exact endpoint, identity, tool and schema digest with explicit local
 confirmation:
 

@@ -34,7 +34,7 @@ internal sealed record McpReferenceInspection(McpReferenceReview? Review, string
 /// <summary>Imports a single reviewed local MCP tool as bounded, inventory-only metadata.</summary>
 internal static class McpReferenceImport
 {
-    internal const string Usage = "mcp-reference inspect <http://127.0.0.1:<port>/mcp> <tool-name> | import <absolute-manifest-file> <uri> <server-name> <server-version> <tool-name> <schema-sha256> --confirm | grant <absolute-manifest-file> <absolute-grant-file> <client-id> <expiry-utc-Z> --confirm | revoke <absolute-grant-file> --confirm | remove <absolute-manifest-file> --confirm";
+    internal const string Usage = "mcp-reference inspect <http://127.0.0.1:<port>/mcp> <tool-name> | import <absolute-manifest-file> <uri> <server-name> <server-version> <tool-name> <schema-sha256> --confirm | verify <absolute-owner-private-v2-manifest> --confirm | grant <absolute-manifest-file> <absolute-grant-file> <client-id> <expiry-utc-Z> --confirm | revoke <absolute-grant-file> --confirm | remove <absolute-manifest-file> --confirm";
     internal const int MaximumManifestBytes = 16 * 1024;
     private const int MaximumResponseBytes = 64 * 1024;
     private const int MaximumTools = 32;
@@ -110,6 +110,44 @@ internal static class McpReferenceImport
                     return await FailureAsync(error, "manifest_too_large", 1);
                 await OpenApiLocalFiles.WriteAtomicAsync(importCanonicalPath, bytes, overwrite: false, cancellationToken);
                 await output.WriteLineAsync("MCP reference metadata imported. Inventory only; no permissions granted.");
+                return 0;
+            }
+
+            if (args is ["mcp-reference", "verify", var verifyManifestPath, "--confirm"])
+            {
+                if (verifyManifestPath is null ||
+                    !OpenApiLocalFiles.TryGetCanonicalPath(verifyManifestPath, mustExist: true, out var canonicalPath) ||
+                    !OpenApiLocalFiles.IsProtectedFile(canonicalPath))
+                    return await FailureAsync(error, "manifest_invalid", 2);
+
+                var originalBytes = await OpenApiLocalFiles.ReadBoundedAsync(
+                    canonicalPath, MaximumManifestBytes, cancellationToken);
+                if (!TryParseManifest(originalBytes, out var manifest) || manifest is not { Version: 2 } ||
+                    !IsEligibleForReviewedRuntime(manifest))
+                    return await FailureAsync(error, "manifest_invalid", 1);
+
+                var originalHash = SHA256.HashData(originalBytes);
+                var inspection = await InspectAsync(manifest.Review.Uri, manifest.Review.ToolName, cancellationToken);
+                var metadataMatches = inspection.Review is { } currentReview &&
+                    StringComparer.Ordinal.Equals(currentReview.ServerName, manifest.Review.ServerName) &&
+                    StringComparer.Ordinal.Equals(currentReview.ServerVersion, manifest.Review.ServerVersion) &&
+                    StringComparer.OrdinalIgnoreCase.Equals(currentReview.InputSchemaSha256, manifest.Review.InputSchemaSha256) &&
+                    StringComparer.OrdinalIgnoreCase.Equals(currentReview.OutputSchemaSha256, manifest.Review.OutputSchemaSha256) &&
+                    StringComparer.OrdinalIgnoreCase.Equals(currentReview.SchemaSha256, manifest.Review.SchemaSha256);
+
+                if (!OpenApiLocalFiles.TryGetCanonicalPath(canonicalPath, mustExist: true, out var currentPath) ||
+                    !StringComparer.Ordinal.Equals(currentPath, canonicalPath) ||
+                    !OpenApiLocalFiles.IsProtectedFile(currentPath))
+                    return await FailureAsync(error, "manifest_changed", 1);
+                var currentBytes = await OpenApiLocalFiles.ReadBoundedAsync(
+                    currentPath, MaximumManifestBytes, cancellationToken);
+                if (!CryptographicOperations.FixedTimeEquals(originalHash, SHA256.HashData(currentBytes)))
+                    return await FailureAsync(error, "manifest_changed", 1);
+                if (!metadataMatches)
+                    return await FailureAsync(error, "metadata_mismatch", 1);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await output.WriteLineAsync("{\"status\":\"verified\",\"scope\":\"current_loopback_metadata_match\",\"runtimeIdentityAuthenticated\":false}");
                 return 0;
             }
 
