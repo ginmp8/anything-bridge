@@ -22,11 +22,68 @@ Only after all checks pass does the lane run the fixed `AnythingBridge.Cli --hel
 
 The target must be a fresh direct child of an existing directory owned by the caller with mode `0700`. The private parent path may not contain symbolic links or aliases. The script creates a separate mode `0700` temporary directory in that parent and publishes it with Linux `renameat2(RENAME_NOREPLACE)`; if the libc or kernel interface is unavailable, it fails closed. Existing targets are never replaced. Use trusted local paths; the check does not defend against arbitrary changes by the same user to the private target parent or against coordinated replacement of unsigned evidence. A failed verification removes only the temporary directories created by that invocation and leaves no final target. This is Linux x64 local staging using the reviewed workflow checks; it does not run `--help`, authenticate the publisher, establish a signed/released package, or prove clean-machine behavior. Roll back side by side by selecting an earlier explicit stage path. No automatic deletion or configuration, credential, registry, PATH, or permission changes occur.
 
-The staging fixtures use inert archive bytes and verify a successful stage, exact artifact membership, refusal to overwrite existing files/directories or a symlink target, preservation of pre-existing target content, rejection of non-private and symlink-aliased paths, and cleanup after checksum and unsafe-archive failures. They do not execute fixture binaries. For focused local checks, run `python3 .github/scripts/linux_package_fixtures.py` and `python3 .github/scripts/package_evidence_fixtures.py`; neither command builds, restores, downloads, or installs a package.
+The staging fixtures use inert archive bytes and verify a successful stage, exact artifact membership, refusal to overwrite existing files/directories or a symlink target, preservation of pre-existing target content, rejection of non-private and symlink-aliased paths, and cleanup after checksum and unsafe-archive failures. The two-build fixture uses distinct synthetic commits and payloads to check each matching stage/recheck pair, reject wrong pairing and same-length tampering, and confirm the earlier stage and original inputs remain untouched. They do not execute fixture binaries. For focused local checks, run `python3 .github/scripts/linux_package_fixtures.py` and `python3 .github/scripts/package_evidence_fixtures.py`; neither command builds, restores, downloads, or installs a package.
 
 ## Passive Linux x64 stage recheck
 
 `python3 .github/scripts/recheck-linux-package.py <artifact-directory> <40-character-build-sha> <absolute-stage-directory>` explicitly rechecks an existing local stage against the exact four original workflow artifact inputs. It first snapshots those inputs through the same bounded, nofollow regular-file handles used by staging, then validates checksum, unsigned evidence, commit/RID, embedded metadata and runtime configuration through a bounded private temporary extraction; the sidecar must match the actual archived files before it can be used for recheck. It compares every staged regular file through descriptor-relative nofollow opens, including the relative path, byte length, SHA-256, and extracted permission mode; directory membership and modes also match the private extraction. Missing, extra, changed, symbolic-link, special, unstable, unowned, non-private-root, noncanonical, and aliased stage paths fail closed. Count and byte limits match the Linux package bounds. The separate temporary extraction is removed; the command does not execute, install, grant, remove, or modify the stage or original artifacts, and it does not export file contents. This is a point-in-time consistency check; it makes no execution-time guarantee and does not authenticate unsigned evidence. The file inventory records files; exact directory membership, including empty directories, is checked against the validated private extraction.
+
+### Two-build side-by-side procedure
+
+Use Linux x64 and two separately reviewed existing artifact directories, each containing only the four original inputs for its own exact, distinct 40-character lowercase build commit. Keep the original inputs in those separate directories. Set the variables below to absolute, non-aliased local paths; replace both commit placeholders with the reviewed commits. The staging parent must already exist, be owned by the current user, have mode `0700`, and contain no symlink or path alias. Both target paths must be new direct children of that parent. These commands only stage and recheck package files; they never invoke package content.
+
+```sh
+set -eu
+
+build_a='REPLACE_WITH_EARLIER_REVIEWED_40_CHARACTER_COMMIT'
+build_b='REPLACE_WITH_LATER_REVIEWED_40_CHARACTER_COMMIT'
+artifacts_a='/absolute/path/to/original-artifacts-for-build-a'
+artifacts_b='/absolute/path/to/original-artifacts-for-build-b'
+stage_parent='/absolute/path/to/private-stage-parent'
+stage_a="$stage_parent/stage-$build_a"
+stage_b="$stage_parent/stage-$build_b"
+
+valid_build_sha() {
+    [ "${#1}" -eq 40 ] || return 1
+    case "$1" in *[!0123456789abcdef]*) return 1 ;; esac
+}
+valid_build_sha "$build_a" && valid_build_sha "$build_b" && [ "$build_a" != "$build_b" ] || {
+    printf '%s\n' 'Use two distinct reviewed lowercase 40-character commit IDs.' >&2
+    exit 1
+}
+test "$artifacts_a" != "$artifacts_b"
+test "$(stat -c '%u' -- "$stage_parent")" = "$(id -u)"
+test "$(stat -c '%a' -- "$stage_parent")" = 700
+test "$stage_a" != "$stage_b"
+for target in "$stage_a" "$stage_b"; do
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        printf 'Refusing existing stage target: %s\n' "$target" >&2
+        exit 1
+    fi
+done
+
+python3 .github/scripts/stage-linux-package.py "$artifacts_a" "$build_a" "$stage_a"
+python3 .github/scripts/stage-linux-package.py "$artifacts_b" "$build_b" "$stage_b"
+python3 .github/scripts/recheck-linux-package.py "$artifacts_a" "$build_a" "$stage_a"
+python3 .github/scripts/recheck-linux-package.py "$artifacts_b" "$build_b" "$stage_b"
+```
+
+With `set -e`, any staging or recheck error, including a checksum mismatch, stops this sequence. Do not select a failed stage or overwrite either target. Preserve the earlier verified stage and its original inputs.
+
+For a deliberate rollback decision, run this separate check from the reviewed source checkout. Re-establish the earlier build commit, its original artifact directory, and its explicit existing stage path from your own records (not from the newer artifact). This also applies if the newer stage failed its recheck.
+
+```sh
+set -eu
+build_a='REPLACE_WITH_EARLIER_REVIEWED_40_CHARACTER_COMMIT'
+artifacts_a='/absolute/path/to/original-artifacts-for-build-a'
+stage_a='/absolute/path/to/private-stage-parent/stage-EARLIER_BUILD_COMMIT'
+
+python3 .github/scripts/recheck-linux-package.py "$artifacts_a" "$build_a" "$stage_a"
+rollback_stage="$stage_a"
+printf 'Selected earlier verified rollback path: %s\n' "$rollback_stage"
+```
+
+Only select the earlier path if its fresh recheck succeeds; otherwise stop without selection. The printed selection records the earlier verified path for deliberate later use. It does not switch a symlink or alter either stage. Keep both stages and all four original inputs in each artifact directory. There is no package invocation, install or registration, PATH or symlink switch, or credential, configuration, or service change. The unsigned checksum and evidence checks establish consistency only; they do not authenticate a publisher or establish a release, fresh-machine, Windows, macOS, or runtime acceptance.
 
 # Packaged macOS consumer lane
 

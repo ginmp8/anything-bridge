@@ -67,6 +67,128 @@ def _reject(root: Path, label: str, entries: list[tuple[str, bytes | None, str, 
     raise SystemExit(f"Unsafe {label} archive was accepted")
 
 
+def run_two_build_side_by_side_fixture(root: Path) -> None:
+    """TEST-ONLY inert side-by-side stage, recheck, pairing, and rollback fixture."""
+    fixture_root = root / "two-build-side-by-side"
+    fixture_root.mkdir()
+    commit_a = "1" * 40
+    commit_b = "2" * 40
+    if commit_a == commit_b:
+        raise SystemExit("Side-by-side fixture commits must be distinct")
+
+    runtime_target = ".NETCoreApp,Version=v10.0/linux-x64"
+
+    def make_artifacts(label: str, commit: str, payload: bytes) -> Path:
+        artifact_directory = fixture_root / f"artifacts-{label}"
+        package = fixture_root / f"package-{label}"
+        artifact_directory.mkdir()
+        package.mkdir()
+        manifest = {
+            "runtimeTarget": {"name": runtime_target},
+            "targets": {runtime_target: {"Fixture/1.0.0": {"runtime": {}}}},
+            "libraries": {"Fixture/1.0.0": {"type": "package"}},
+        }
+        (package / "AnythingBridge.Cli.deps.json").write_text(json.dumps(manifest), encoding="utf-8")
+        write_embedded_evidence(package, commit, "linux-x64")
+        (package / "AnythingBridge.Cli.runtimeconfig.json").write_text(
+            json.dumps({"runtimeOptions": {
+                "tfm": "net10.0",
+                "includedFrameworks": [{"name": "Microsoft.NETCore.App", "version": "10.0.0"}],
+            }}),
+            encoding="utf-8",
+        )
+        executable = package / "AnythingBridge.Cli"
+        executable.write_bytes(payload)
+        executable.chmod(0o755)
+        archive = artifact_directory / f"anything-bridge-linux-x64-{commit}.tar.gz"
+        _archive(archive, [(path.name, path.read_bytes(), "file", 0o755 if path.name == executable.name else 0o644)
+                           for path in sorted(package.iterdir())])
+        write_artifact_evidence(artifact_directory, archive, package, commit, "linux-x64")
+        write_file_inventory(package, artifact_directory / FILE_INVENTORY_NAME)
+        (artifact_directory / "SHA256SUMS").write_text(
+            f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n", encoding="ascii"
+        )
+        return artifact_directory
+
+    def snapshot(directory: Path) -> dict[str, tuple]:
+        result: dict[str, tuple] = {}
+        for path in [directory, *sorted(directory.rglob("*"))]:
+            relative = "." if path == directory else path.relative_to(directory).as_posix()
+            info = path.lstat()
+            mode = stat.S_IMODE(info.st_mode)
+            if stat.S_ISDIR(info.st_mode):
+                result[relative] = ("directory", mode)
+            elif stat.S_ISREG(info.st_mode):
+                result[relative] = ("file", mode, path.read_bytes())
+            else:
+                raise SystemExit(f"Unexpected special file in side-by-side fixture: {path}")
+        return result
+
+    def require_recheck_failure(label: str, artifact_directory: Path, commit: str, stage: Path) -> None:
+        try:
+            recheck_staged_package(artifact_directory, commit, stage)
+        except (OSError, RuntimeError, ValueError):
+            return
+        raise SystemExit(f"{label} side-by-side candidate passed package recheck")
+
+    payload_a = b"A" * 128
+    payload_b = b"B" * 128
+    artifacts_a = make_artifacts("earlier", commit_a, payload_a)
+    artifacts_b = make_artifacts("later", commit_b, payload_b)
+    if (artifacts_a / f"anything-bridge-linux-x64-{commit_a}.tar.gz").read_bytes() == (
+        artifacts_b / f"anything-bridge-linux-x64-{commit_b}.tar.gz"
+    ).read_bytes():
+        raise SystemExit("Distinct synthetic build inputs produced identical archives")
+
+    private_parent = fixture_root / "private-stages"
+    private_parent.mkdir(mode=0o700)
+    private_parent.chmod(0o700)
+    stage_a = private_parent / f"stage-{commit_a}"
+    stage_b = private_parent / f"stage-{commit_b}"
+    stage_package(artifacts_a, commit_a, stage_a)
+    stage_package(artifacts_b, commit_b, stage_b)
+    if (stage_a / "AnythingBridge.Cli").read_bytes() != payload_a or (
+        stage_b / "AnythingBridge.Cli"
+    ).read_bytes() != payload_b:
+        raise SystemExit("Side-by-side stages did not preserve their distinct inert payloads")
+
+    initial_artifacts_a = snapshot(artifacts_a)
+    initial_artifacts_b = snapshot(artifacts_b)
+    initial_stage_a = snapshot(stage_a)
+    initial_stage_b = snapshot(stage_b)
+    recheck_staged_package(artifacts_a, commit_a, stage_a)
+    recheck_staged_package(artifacts_b, commit_b, stage_b)
+    if (snapshot(artifacts_a), snapshot(artifacts_b), snapshot(stage_a), snapshot(stage_b)) != (
+        initial_artifacts_a, initial_artifacts_b, initial_stage_a, initial_stage_b
+    ):
+        raise SystemExit("Positive side-by-side rechecks modified original inputs or stages")
+
+    require_recheck_failure("Wrong build pairing", artifacts_b, commit_b, stage_a)
+    require_recheck_failure("Wrong commit identity", artifacts_a, commit_b, stage_a)
+    if (snapshot(artifacts_a), snapshot(artifacts_b), snapshot(stage_a), snapshot(stage_b)) != (
+        initial_artifacts_a, initial_artifacts_b, initial_stage_a, initial_stage_b
+    ):
+        raise SystemExit("Rejected pairing or identity checks modified original inputs or stages")
+
+    later_executable = stage_b / "AnythingBridge.Cli"
+    later_executable.write_bytes(b"C" * len(payload_b))
+    tampered_stage_b = snapshot(stage_b)
+    require_recheck_failure("Tampered later", artifacts_b, commit_b, stage_b)
+    if (snapshot(stage_a), snapshot(stage_b), snapshot(artifacts_a), snapshot(artifacts_b)) != (
+        initial_stage_a, tampered_stage_b, initial_artifacts_a, initial_artifacts_b
+    ):
+        raise SystemExit("Rejected later candidate changed a stage or original inputs")
+
+    # Separate deliberate rollback decision after the failed newer-stage recheck.
+    recheck_staged_package(artifacts_a, commit_a, stage_a)
+    rollback_selection = stage_a
+    if (rollback_selection / "AnythingBridge.Cli").read_bytes() != payload_a or (
+        snapshot(stage_a), snapshot(stage_b), snapshot(artifacts_a), snapshot(artifacts_b)
+    ) != (initial_stage_a, tampered_stage_b, initial_artifacts_a, initial_artifacts_b):
+        raise SystemExit("Earlier-stage rollback selection changed a stage or original inputs")
+    print("Offline distinct-build side-by-side staging, pairing, rollback selection, and preservation fixture passed")
+
+
 def run_linux_package_fixtures() -> None:
     with tempfile.TemporaryDirectory(prefix="anything-bridge-linux-fixture-") as temporary:
         root = Path(temporary)
@@ -420,6 +542,7 @@ def run_linux_package_fixtures() -> None:
         else:
             raise SystemExit("Symlink parent alias was accepted")
         print("Offline local staging, no-replacement, cleanup, and path safety fixtures passed")
+        run_two_build_side_by_side_fixture(root)
 
 
 if __name__ == "__main__":
