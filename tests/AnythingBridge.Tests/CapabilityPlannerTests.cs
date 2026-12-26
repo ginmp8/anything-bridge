@@ -86,6 +86,53 @@ internal static class CapabilityPlannerTests
               outputA.ToString() == outputB.ToString() && JsonDocument.Parse(outputA.ToString()).RootElement
                   .GetProperty("execution").GetString() == "not_started",
             "CLI emits byte-stable JSON for unchanged explicit inputs");
+
+        var specPath = Path.Combine(root, "auto-openapi-spec.json");
+        var contractPath = Path.Combine(root, "auto-openapi-contract.json");
+        await File.WriteAllTextAsync(specPath, ReviewedOpenApiTests.ValidSpec());
+        var reviewExit = await BridgeCommand.RunAsync(
+            ["openapi", "review", specPath, "readItem", "http://127.0.0.1:43129/api", "id,label", contractPath, "--confirm"],
+            TextReader.Null, false, TextWriter.Null, TextWriter.Null);
+        var auto = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath, contractPath);
+        check(reviewExit == 0 && auto.Decision == "candidate" && auto.Selection is { Kind: "reviewed_openapi_get", Adapter: "reviewed_openapi_api", Reason: "unique_current_reviewed_openapi_contract_match" } &&
+              auto.Required.SequenceEqual(["explicit_client_grant", "explicit_operator_consent"]) &&
+              auto.Diagnostics.Any(item => item.Code == "grant_not_checked") && auto.Execution == "not_started",
+            "auto reuses the exact current reviewed OpenAPI contract without checking grants or dispatching the API");
+
+        var invalidRegistryAuto = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", invalidPath, contractPath);
+        var missingRegistryAuto = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", Path.Combine(root, "missing-auto-catalog.json"), contractPath);
+        check(invalidRegistryAuto.Decision == "refused" && invalidRegistryAuto.Diagnostics[0].Code == "catalog_invalid_or_unavailable" &&
+              missingRegistryAuto.Decision == "refused" && missingRegistryAuto.Diagnostics[0].Code == "catalog_invalid_or_unavailable" &&
+              invalidRegistryAuto.Selection is null && missingRegistryAuto.Selection is null,
+            "auto refuses reviewed API fallback if explicitly supplied registry is malformed or missing");
+
+        var registryFirst = await CapabilityPlanner.CreateAutoAsync(Kind, reusablePath, contractPath);
+        check(registryFirst.Selection?.IntegrationId == "reviewed-gh" && registryFirst.Selection.Adapter == "generated_mcp",
+            "auto deterministically prefers an existing approved registry integration over other sources");
+        var disabledAuto = await CapabilityPlanner.CreateAutoAsync(Kind, disabledPath, contractPath);
+        check(disabledAuto.Decision == "refused" && disabledAuto.Diagnostics[0].Code == "denied_disabled" &&
+              disabledAuto.Selection is null,
+            "auto does not fall through from a disabled exact registry entry");
+
+        var openApiMissing = await CapabilityPlanner.CreateAutoAsync("openapi_missing", absentPath, contractPath);
+        var openApiUnsupported = await CapabilityPlanner.CreateAutoAsync("shell_command", absentPath, contractPath);
+        check(openApiMissing.Decision == "refused" && openApiMissing.Diagnostics[0].Code == "absent" &&
+              openApiUnsupported.Decision == "refused" && openApiUnsupported.Diagnostics[0].Code == "no_backend",
+            "auto refuses absent operations and unsupported commands with explicit diagnostics");
+
+        var autoOutput = new StringWriter();
+        var autoHelp = new StringWriter();
+        check(await BridgeCommand.RunAsync(["auto", "--help"], autoOutput, TextWriter.Null) == 0 &&
+              autoOutput.ToString().Contains("absolute-reviewed-openapi-contract-file", StringComparison.Ordinal) &&
+              await BridgeCommand.RunAsync(["auto", "openapi_readItem", absentPath, contractPath], autoHelp, TextWriter.Null) == 0 &&
+              autoHelp.ToString().Contains("not_started", StringComparison.Ordinal),
+            "auto help and CLI entry point expose a read-only plan without launch side effects");
+
+        await File.AppendAllTextAsync(specPath, " ");
+        var staleOpenApi = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath, contractPath);
+        check(staleOpenApi.Decision == "refused" && staleOpenApi.Diagnostics[0].Code == "reviewed_contract_invalid_or_stale" &&
+              staleOpenApi.Selection is null && staleOpenApi.Execution == "not_started",
+            "auto refuses an OpenAPI contract whose reviewed source pin is stale");
     }
 
     private static async Task<CapabilityPlan> CreateCatalogAsync(string root, string catalogPath,

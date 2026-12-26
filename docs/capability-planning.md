@@ -26,5 +26,12 @@ Example:
 anything plan github_repository_metadata /absolute/path/to/scoped-catalog.json
 ```
 
-This is selection planning and refusal reporting only. It does not implement
-automatic integration execution.
+`anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file>` is the bounded automatic planning entry point. It first applies the registry planner for the three exact built-in capability names above. A valid registry refusal other than `absent` is final, so disabled, stale, ambiguous, and invalid registry state cannot silently fall through. For an `openapi_<operation-id>` capability, it requires the explicitly supplied registry to validate, then can reuse the one explicitly supplied reviewed OpenAPI contract when its source pin is current and the operation ID matches exactly. The selection names the existing reviewed API adapter and contract digest; it does not create a contract.
+
+Both commands are planning only. `auto` does not inspect inventory imports as approved integrations, discover or execute a CLI, install packages, invoke an API, read credentials, check grants, or start a backend. It reports `explicit_client_grant` and `explicit_operator_consent`; an operator must separately satisfy both gates through existing supported commands. API planning currently accepts one explicitly supplied reviewed contract, so it does not search for, rank, or resolve multiple API contracts. Existing MCP and CLI inputs are not automatically promoted by this slice.
+
+Example:
+
+```sh
+anything auto openapi_readItem /absolute/path/to/scoped-catalog.json /absolute/path/to/reviewed-contract.json
+```

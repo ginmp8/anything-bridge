@@ -439,7 +439,7 @@ internal static class ReviewedOpenApiTests
         return (process.ExitCode, await outputTask, await errorTask);
     }
 
-    private static string ValidSpec() => """
+    internal static string ValidSpec() => """
         {
           "openapi": "3.1.0",
           "info": { "title": "Local fixture", "version": "1" },

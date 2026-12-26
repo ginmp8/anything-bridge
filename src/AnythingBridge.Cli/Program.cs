@@ -393,6 +393,8 @@ namespace AnythingBridge
                     return await ScopedIntegrationCatalogCommands.RunAsync(args, output, error);
                 if (args.Length > 0 && args[0] == "plan")
                     return await CapabilityPlanner.RunAsync(args, output, error);
+                if (args.Length > 0 && args[0] == "auto")
+                    return await CapabilityPlanner.RunAsync(args, output, error);
 
                 if (args.Length > 0 && args[0] == "inventory-manifest")
                     return await PortableInventoryManifestCommands.RunAsync(args, output, error);

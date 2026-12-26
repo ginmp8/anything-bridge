@@ -19,7 +19,7 @@ internal static class CapabilityPlanner
         WriteIndented = true
     };
 
-    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|git_recent_first_parent_commits> <absolute-scoped-catalog-file>";
+    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|git_recent_first_parent_commits> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file>";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -27,6 +27,20 @@ internal static class CapabilityPlanner
         if (args is ["plan", "--help"] or ["plan", "-h"])
         {
             await output.WriteLineAsync("Usage: anything " + Usage);
+            return 0;
+        }
+
+        if (args is ["auto", "--help"] or ["auto", "-h"])
+        {
+            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file>");
+            return 0;
+        }
+
+        if (args is ["auto", var autoCapability, var autoCatalogPath, var contractPath] &&
+            Path.IsPathFullyQualified(autoCatalogPath) && Path.IsPathFullyQualified(contractPath))
+        {
+            var autoResult = await CreateAutoAsync(autoCapability, autoCatalogPath, contractPath, cancellationToken);
+            await output.WriteLineAsync(JsonSerializer.Serialize(autoResult, JsonOptions));
             return 0;
         }
 
@@ -41,6 +55,50 @@ internal static class CapabilityPlanner
         return 0;
     }
 
+    internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
+        string reviewedOpenApiContractPath, CancellationToken cancellationToken = default)
+    {
+        // Preserve registry precedence: only a definite absence can move to the reviewed OpenAPI source.
+        CapabilityPlan? absentRegistryPlan = null;
+        if (TryMap(capability, out _, out _))
+        {
+            var registry = await CreateAsync(capability, catalogPath, cancellationToken);
+            if (registry.Diagnostics.FirstOrDefault()?.Code != "absent") return registry;
+            absentRegistryPlan = registry;
+        }
+
+        const string prefix = "openapi_";
+        if (capability.StartsWith(prefix, StringComparison.Ordinal) &&
+            ReviewedOpenApiContractStore.IsValidOperationId(capability[prefix.Length..]))
+        {
+            // A reviewed API candidate is never promoted when the explicitly supplied registry is invalid.
+            if (await ReadCatalogOrNullAsync(catalogPath, cancellationToken) is null)
+                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                    "catalog_invalid_or_unavailable", "The explicitly supplied reviewed catalog is missing, stale, malformed, or unavailable.");
+            var contract = await ReviewedOpenApiContractStore.ReadCurrentAsync(reviewedOpenApiContractPath, cancellationToken);
+            if (contract is null)
+                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                    "reviewed_contract_invalid_or_stale", "The explicitly supplied reviewed OpenAPI contract is missing, stale, malformed, or unavailable.");
+            if (!StringComparer.Ordinal.Equals(contract.ToolName, capability))
+                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                    "absent", "No exact operation exists in the explicitly supplied reviewed OpenAPI contract.");
+            return new CapabilityPlan(1, capability, "candidate",
+                new CapabilityPlanSelection(ReviewedOpenApiContractStore.Digest(contract),
+                    contract.SpecSha256, "reviewed_openapi_get", "reviewed_openapi_api",
+                    "unique_current_reviewed_openapi_contract_match"),
+                ["explicit_client_grant", "explicit_operator_consent"],
+                [new("grant_not_checked", "An exact active grant was not checked and no credential was requested or read."),
+                 new("consent_required", "Explicit operator consent and the existing exact OpenAPI grant are required before a separate call."),
+                 new("read_only_plan", "Planning revalidated only the explicitly supplied reviewed contract and its source pin.")],
+                "not_started");
+        }
+
+        if (absentRegistryPlan is not null) return absentRegistryPlan;
+
+        return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"], "no_backend",
+            "No reviewed registry or supported reviewed OpenAPI adapter supports this exact capability.");
+    }
+
     internal static async Task<CapabilityPlan> CreateAsync(string capability, string catalogPath,
         CancellationToken cancellationToken = default)
     {
@@ -51,18 +109,7 @@ internal static class CapabilityPlanner
         if (!GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null)
             return Refuse(capability, required, "no_backend", "The reviewed MCP adapter is unavailable in this runtime.");
 
-        IReadOnlyList<ScopedIntegration>? catalog;
-        try
-        {
-            catalog = await ScopedIntegrationCatalog.ReadAsync(catalogPath, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
-                                          ArgumentException or NotSupportedException or InvalidOperationException or
-                                          System.Security.SecurityException)
-        {
-            catalog = null;
-        }
+        var catalog = await ReadCatalogOrNullAsync(catalogPath, cancellationToken);
 
         if (catalog is null)
             return Refuse(capability, required, "catalog_invalid_or_unavailable",
@@ -89,6 +136,22 @@ internal static class CapabilityPlanner
              new("consent_required", "Explicit operator consent and an exact client grant are required before any separate runtime launch."),
              new("read_only_plan", "Planning inspected only the supplied catalog and pinned executable identity.")],
             "not_started");
+    }
+
+    private static async Task<IReadOnlyList<ScopedIntegration>?> ReadCatalogOrNullAsync(string catalogPath,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ScopedIntegrationCatalog.ReadAsync(catalogPath, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
+                                          ArgumentException or NotSupportedException or InvalidOperationException or
+                                          System.Security.SecurityException)
+        {
+            return null;
+        }
     }
 
     private static async Task<bool> PinIsCurrentAsync(ScopedIntegration entry, CancellationToken cancellationToken)
