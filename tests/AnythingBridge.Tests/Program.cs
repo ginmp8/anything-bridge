@@ -363,6 +363,38 @@ if (args is ["--registry-save-stage-fixture", var stageDirectory, var stageReady
     return 0;
 }
 
+if (args is ["--registry-direct-save-fixture", var directDirectory, var directReadyPath,
+        var directExecutablePath, var directSha256])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+    var lockContended = false;
+    try
+    {
+        using var unexpected = new FileStream(Path.Combine(directDirectory, ".registry.lock"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+    catch (IOException) { lockContended = true; }
+    if (!lockContended) return 3;
+    var write = Registry.SaveAsync(directDirectory, new Integration("gh", directExecutablePath, directSha256));
+    await RegistryRecoveryTests.WriteSignalAsync(directReadyPath, "lock-contended", deadline.Token);
+    await write.WaitAsync(deadline.Token);
+    return 0;
+}
+
+if (args is ["--registry-export-fixture", var exportDirectory, var exportPath])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    await File.WriteAllTextAsync(exportPath, await Registry.ExportAsync(exportDirectory), deadline.Token);
+    return 0;
+}
+
+if (args is ["--registry-restore-fixture", var restoreDirectory])
+{
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    await Registry.RestoreExactAsync(restoreDirectory).WaitAsync(deadline.Token);
+    return 0;
+}
+
 if (args is ["--stdio-fixture"])
 {
     var dispatchCount = 0;

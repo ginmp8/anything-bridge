@@ -257,6 +257,7 @@ internal static class RegistryManifestStrictTests
             "missing exact-restore backup cannot alter or invent manifest state");
 
         await VerifyConcurrentCatalogOperationsAsync(root, original, replacement, exactV2, token, check);
+        await VerifyIndependentCrashRecoveryAsync(root, executableName, token, check);
         try
         {
             var restoredPin = GhExecutableIdentity.TryCreate((await Registry.LoadAsync(exactV1Directory)).Single()).Value!;
@@ -277,6 +278,112 @@ internal static class RegistryManifestStrictTests
             CryptographicOperations.ZeroMemory(noGrantControl.Digest);
             CryptographicOperations.ZeroMemory(noGrantControl.PositiveDigest);
         }
+    }
+
+    private static async Task VerifyIndependentCrashRecoveryAsync(
+        string root, string executableName, CancellationToken token, Action<bool, string> check)
+    {
+        var directory = Path.Combine(root, "independent-crash-registry");
+        var generationA = new Integration("gh", Path.Combine(directory, "generation-a", executableName), new string('a', 64));
+        var generationB = new Integration("gh", Path.Combine(directory, "generation-b", executableName), new string('b', 64));
+        var orphan = new Integration("gh", Path.Combine(directory, "orphan", executableName), new string('c', 64));
+        var fresh = new Integration("gh", Path.Combine(directory, "fresh", executableName), new string('d', 64));
+        await Registry.SaveAsync(directory, generationA);
+        await Registry.SaveAsync(directory, generationB);
+        var livePath = Path.Combine(directory, "registry.json");
+        var backupPath = Path.Combine(directory, "registry.previous.json");
+        var liveB = await File.ReadAllBytesAsync(livePath, token);
+        var backupA = await File.ReadAllBytesAsync(backupPath, token);
+        var rendezvous = Path.Combine(root, "independent-crash-rendezvous");
+        Directory.CreateDirectory(rendezvous);
+        var stageReady = Path.Combine(rendezvous, "stage.ready");
+        var neverRelease = Path.Combine(rendezvous, "stage.release");
+        var writerReady = Path.Combine(rendezvous, "writer.ready");
+        var exportPath = Path.Combine(rendezvous, "export.json");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(25));
+
+        using var owner = StartRegistryFixture("--registry-save-stage-fixture", directory, stageReady, neverRelease,
+            orphan.ExecutablePath, orphan.Sha256);
+        Process? writer = null;
+        Process? exporter = null;
+        Process? restore = null;
+        try
+        {
+            await RegistryRecoveryTests.WaitForSignalAsync(stageReady, deadline.Token);
+            var stagePath = (await File.ReadAllTextAsync(stageReady, deadline.Token)).Trim();
+            var stageFullPath = Path.GetFullPath(stagePath);
+            var safeStage = Path.GetDirectoryName(stageFullPath) == Path.GetFullPath(directory) &&
+                            Path.GetFileName(stageFullPath).StartsWith(".registry-", StringComparison.Ordinal) &&
+                            stageFullPath.EndsWith(".tmp", StringComparison.Ordinal) && File.Exists(stageFullPath);
+            check(safeStage, "independent stage owner publishes a durable marker for its closed owned stage");
+
+            writer = StartRegistryFixture("--registry-direct-save-fixture", directory, writerReady,
+                fresh.ExecutablePath, fresh.Sha256);
+            await RegistryRecoveryTests.WaitForSignalAsync(writerReady, deadline.Token);
+            check((await File.ReadAllTextAsync(writerReady, deadline.Token)) == "lock-contended" && !writer.HasExited, "independent writer remains blocked while stage owner holds the registry lock");
+
+            exporter = StartRegistryFixture("--registry-export-fixture", directory, exportPath);
+            await exporter.WaitForExitAsync(deadline.Token);
+            var exportedPrior = exporter.ExitCode == 0 && File.Exists(exportPath) &&
+                                (await File.ReadAllBytesAsync(exportPath, deadline.Token)).SequenceEqual(liveB);
+            check(exportedPrior && (await File.ReadAllBytesAsync(livePath, deadline.Token)).SequenceEqual(liveB) &&
+                  (await File.ReadAllBytesAsync(backupPath, deadline.Token)).SequenceEqual(backupA),
+                "independent export sees prior B while owner is paused and writer cannot promote");
+
+            owner.Kill(entireProcessTree: false);
+            await owner.WaitForExitAsync(deadline.Token);
+            await writer.WaitForExitAsync(deadline.Token);
+            check(writer.ExitCode == 0 && (await File.ReadAllBytesAsync(livePath, deadline.Token)).Length > 0,
+                "owned child termination releases the lock for an independent writer process");
+
+            var liveFresh = await File.ReadAllBytesAsync(livePath, deadline.Token);
+            var backupBytesB = await File.ReadAllBytesAsync(backupPath, deadline.Token);
+            var liveCatalog = await Registry.LoadAsync(directory, deadline.Token);
+            check(liveCatalog.SequenceEqual([fresh]) && !liveFresh.SequenceEqual(liveB) &&
+                  backupBytesB.SequenceEqual(liveB),
+                "fresh process promotes D over B and preserves B bytes as backup");
+
+            restore = StartRegistryFixture("--registry-restore-fixture", directory);
+            await restore.WaitForExitAsync(deadline.Token);
+            check(restore.ExitCode == 0 &&
+                  (await File.ReadAllBytesAsync(livePath, deadline.Token)).SequenceEqual(backupBytesB) &&
+                  (await File.ReadAllBytesAsync(backupPath, deadline.Token)).SequenceEqual(liveB) &&
+                  (await Registry.LoadAsync(directory, deadline.Token)).SequenceEqual([generationB]),
+                "independent restore copies exact promoted backup bytes and never imports orphan stage");
+
+            var stages = Directory.GetFiles(directory, ".registry-*.tmp");
+            check(stages.Length == 1 && Path.GetFullPath(stages[0]) == stageFullPath,
+                "only the owned orphan stage remains and recovery does not promote or delete it");
+            check(!File.Exists(Path.Combine(directory, "grants.json")) &&
+                  !File.Exists(Path.Combine(directory, "registry.grants.json")),
+                "registry crash recovery creates no implicit grant state");
+        }
+        finally
+        {
+            foreach (var process in new[] { writer, exporter, restore, owner })
+            {
+                if (process is null) continue;
+                try { if (!process.HasExited) process.Kill(entireProcessTree: false); }
+                catch (InvalidOperationException) { }
+                try { await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3)); }
+                catch { }
+                process.Dispose();
+            }
+        }
+    }
+
+    private static Process StartRegistryFixture(params string[] arguments)
+    {
+        var processPath = Environment.ProcessPath ?? throw new InvalidOperationException("Test host path is unavailable.");
+        var start = new ProcessStartInfo(processPath)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+        };
+        if (string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        return Process.Start(start) ?? throw new InvalidOperationException("Could not start owned registry fixture process.");
     }
 
     private static async Task VerifyExactRestoreAsync(

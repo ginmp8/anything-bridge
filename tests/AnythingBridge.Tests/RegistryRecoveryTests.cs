@@ -244,14 +244,21 @@ internal static class RegistryRecoveryTests
         return validPending;
     }
 
-    private static async Task WriteSignalAsync(string path, string contents, CancellationToken cancellationToken)
+    internal static async Task WriteSignalAsync(string path, string contents, CancellationToken cancellationToken)
     {
         var temporary = path + ".pending";
-        await File.WriteAllTextAsync(temporary, contents, cancellationToken);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(contents);
+        await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                         bufferSize: 4096, FileOptions.Asynchronous))
+        {
+            await stream.WriteAsync(bytes, cancellationToken);
+            await stream.FlushAsync(cancellationToken);
+            stream.Flush(flushToDisk: true);
+        }
         File.Move(temporary, path);
     }
 
-    private static async Task WaitForSignalAsync(string path, CancellationToken cancellationToken)
+    internal static async Task WaitForSignalAsync(string path, CancellationToken cancellationToken)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))
             ?? throw new InvalidOperationException("Signal directory is unavailable.");

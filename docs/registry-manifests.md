@@ -165,3 +165,12 @@ cooperative serialization, orphan stage behavior and recovery. Verify
 the exact hosted CI results before claiming execution or a platform pass;
 the tests do not invoke a live authenticated gh account, establish a
 production security boundary, or close the roadmap on their own.
+
+The strict manifest suite also runs an independent-process crash acceptance
+fixture. One owned test child pauses after closing a staged generation while
+holding the registry lock; a second process attempts a save and a third exports
+the still-promoted bytes. The test terminates only the stage-owner process
+handle, verifies the waiting writer proceeds, then starts a separate exact
+restore process and compares live and backup bytes. The orphan stage remains
+unpromoted, and the fixture checks that no grant files were created. All
+processes and files are bounded to a disposable synthetic registry directory.
