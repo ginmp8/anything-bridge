@@ -171,7 +171,8 @@ internal static class DotnetSdkHostProbeTests
     private static async Task VerifyIdentityFingerprintAsync(
         string root, string executable, Action<bool, string> check)
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows() &&
+            (!OperatingSystem.IsMacOS() || !MacOsRegularFile.IsSupportedArchitecture))
         {
             check(await DotnetSdkHostPin.FingerprintAsync(executable, default) is null,
                 "unsupported hosts fail closed for SDK host fingerprinting");
@@ -179,14 +180,38 @@ internal static class DotnetSdkHostProbeTests
         }
 
         var originalBytes = await File.ReadAllBytesAsync(executable);
+        var expectedHash = originalBytes.ToSha256();
         var replacement = Path.Combine(root, "replacement-host");
         await File.WriteAllBytesAsync(replacement, Enumerable.Repeat((byte)0x5a, originalBytes.Length).ToArray());
+        var heldOriginal = Path.Combine(root, "held-original-host");
         var replaced = await DotnetSdkHostPin.FingerprintAsync(executable, default, () =>
         {
-            File.Delete(executable);
+            // Keep the original inode allocated so the replacement cannot
+            // inherit its inode on Linux filesystems with immediate reuse.
+            File.Move(executable, heldOriginal);
             File.Copy(replacement, executable);
         });
         check(replaced is null, "same-length replacement between identity capture and open is rejected");
+        File.Delete(executable);
+        File.Move(heldOriginal, executable);
+        check((await File.ReadAllBytesAsync(executable)).SequenceEqual(originalBytes),
+            "identity replacement fixture restores the original file by move");
+
+        var inPlaceBytes = Enumerable.Repeat((byte)0x3c, originalBytes.Length).ToArray();
+        var inPlaceFingerprint = await DotnetSdkHostPin.FingerprintAsync(executable, default,
+            () =>
+            {
+                File.WriteAllBytes(executable, inPlaceBytes);
+                if (OperatingSystem.IsMacOS())
+                    File.SetLastWriteTimeUtc(executable, DateTime.UtcNow.AddHours(-2));
+            });
+        var inPlaceRejected = OperatingSystem.IsMacOS()
+            ? inPlaceFingerprint is null
+            : inPlaceFingerprint is not null &&
+              !string.Equals(inPlaceFingerprint, expectedHash, StringComparison.Ordinal) &&
+              await DotnetSdkHostPin.TryCreateAsync(executable, expectedHash) is null;
+        check(inPlaceRejected,
+            "same-size in-place rewrite is rejected by file identity or expected SHA-256");
         await File.WriteAllBytesAsync(executable, originalBytes);
 
         using (var cancellation = new CancellationTokenSource())

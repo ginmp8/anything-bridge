@@ -91,6 +91,7 @@ internal sealed class DotnetSdkHostPin
             cancellationToken.ThrowIfCancellationRequested();
             LinuxRegularFile.Identity? linuxIdentity = null;
             WindowsRegularFile.Identity? windowsIdentity = null;
+            MacOsRegularFile.Identity? macOsIdentity = null;
             long initialLength;
             if (OperatingSystem.IsLinux())
             {
@@ -108,6 +109,14 @@ internal sealed class DotnetSdkHostPin
                 windowsIdentity = identity;
                 initialLength = identity.Length;
             }
+            else if (OperatingSystem.IsMacOS())
+            {
+                if (!MacOsRegularFile.TryGetIdentity(fullPath, out var identity) || identity.Length <= 0 ||
+                    identity.Length > MaximumExecutableBytes)
+                    return null;
+                macOsIdentity = identity;
+                initialLength = identity.Length;
+            }
             else
             {
                 return null;
@@ -119,7 +128,9 @@ internal sealed class DotnetSdkHostPin
             byte[] hash;
             await using (var stream = linuxIdentity is { } linux
                              ? LinuxRegularFile.OpenRead(fullPath, linux)
-                             : WindowsRegularFile.OpenRead(fullPath, windowsIdentity!.Value))
+                             : windowsIdentity is { } windows
+                                 ? WindowsRegularFile.OpenRead(fullPath, windows)
+                                 : MacOsRegularFile.OpenRead(fullPath, macOsIdentity!.Value))
             {
                 if (stream.Length != initialLength)
                     return null;
@@ -132,6 +143,7 @@ internal sealed class DotnetSdkHostPin
             cancellationToken.ThrowIfCancellationRequested();
             if ((linuxIdentity is { } linuxAfter && !LinuxRegularFile.MatchesPath(fullPath, linuxAfter)) ||
                 (windowsIdentity is { } windowsAfter && !WindowsRegularFile.MatchesPath(fullPath, windowsAfter)) ||
+                (macOsIdentity is { } macOsAfter && !MacOsRegularFile.MatchesPath(fullPath, macOsAfter)) ||
                 !TryGetSafeExecutablePath(fullPath, out _))
                 return null;
             return Convert.ToHexString(hash).ToLowerInvariant();
