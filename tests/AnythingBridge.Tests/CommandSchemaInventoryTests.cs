@@ -250,6 +250,32 @@ internal static class CommandSchemaInventoryTests
             check(File.Exists(schemaPath) && new FileInfo(linkedSchema).LinkTarget is not null,
                 "rejected schema inputs leave original data and link intact");
         }
+        if (OperatingSystem.IsWindows())
+        {
+            // Reject lexical device and UNC paths before any attempt at opening them.
+            foreach (var candidate in new[] { @"\\.\pipe\anything-bridge-inert-schema-fixture", @"\\invalid-host\never-read\schema.json" })
+            {
+                var output = new StringWriter();
+                check(await BridgeCommand.RunAsync(["command-schema", "coverage", candidate], output, TextWriter.Null) == 1 &&
+                    output.ToString().Length == 0, "Windows schema input refuses device/UNC paths before filesystem access");
+            }
+            var link = Path.Combine(root, "windows-linked-command-schema.json");
+            var linkCreated = false;
+            try { File.CreateSymbolicLink(link, schemaPath); linkCreated = true; }
+            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException or NotSupportedException)
+            { Console.WriteLine("Windows schema final-link check skipped: link creation unavailable."); }
+            if (linkCreated)
+            {
+                try
+                {
+                    check(await BridgeCommand.RunAsync(["command-schema", "coverage", link], TextWriter.Null, TextWriter.Null) == 1,
+                        "Windows schema input refuses final reparse link to valid data");
+                    check(File.Exists(schemaPath) && new FileInfo(link).LinkTarget is not null,
+                        "Windows schema link refusal preserves valid original data and link");
+                }
+                finally { File.Delete(link); }
+            }
+        }
         var overwriteRejected = false;
         try { await CommandSchemaInventory.SaveNewAsync(schemaPath, schema); }
         catch (IOException) { overwriteRejected = true; }

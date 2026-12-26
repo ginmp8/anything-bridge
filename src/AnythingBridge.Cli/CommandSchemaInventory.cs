@@ -394,10 +394,16 @@ internal static class CommandSchemaInventory
     {
         if (!Path.IsPathFullyQualified(path) || path.Length > GhDiscovery.MaximumPathLength)
             throw new ArgumentException("Command schema paths must be absolute and bounded.", nameof(path));
+        if (OperatingSystem.IsWindows() && WindowsRegularFile.IsNetworkOrDevicePath(path))
+            throw new IOException("Command schema input must be a local regular file.");
         await using var stream = OperatingSystem.IsLinux()
             ? LinuxRegularFile.OpenRead(path)
-            : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            : OperatingSystem.IsWindows()
+                ? WindowsRegularFile.TryGetIdentity(path, out var identity)
+                    ? WindowsRegularFile.OpenRead(path, identity)
+                    : throw new IOException("Command schema input is not a regular file.")
+                : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (stream.Length < 1 || stream.Length > maximumBytes)
             throw new IOException("Command schema input exceeds its size limit.");
         var bytes = new byte[(int)stream.Length];

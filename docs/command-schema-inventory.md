@@ -45,7 +45,10 @@ and explicit review.
 On supported Linux x64/arm64 hosts, all explicit schema, capture and correction
 inputs must also be identity-checked regular files. Final symbolic links and
 special files (including a FIFO without a writer) are rejected before reading.
-This guard does not establish equivalent filesystem containment on other hosts.
+On Windows, explicit schema, capture and correction inputs reject network/device
+paths and final reparse points and use the existing same-file identity check
+before reading. These guards do not establish complete ancestor containment or
+equivalent macOS filesystem containment. The registry reader is separate.
 
 ## Review capture coverage
 
