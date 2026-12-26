@@ -42,6 +42,11 @@ already captured version; it does not launch the executable. A stale result
 does not update or authorize the record. Updating requires a new schema file
 and explicit review.
 
+On supported Linux x64/arm64 hosts, all explicit schema, capture and correction
+inputs must also be identity-checked regular files. Final symbolic links and
+special files (including a FIFO without a writer) are rejected before reading.
+This guard does not establish equivalent filesystem containment on other hosts.
+
 ## Passive executable detection
 
 After building the CLI, identify one explicit executable path without starting

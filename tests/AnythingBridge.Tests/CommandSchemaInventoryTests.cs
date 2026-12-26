@@ -196,6 +196,29 @@ internal static class CommandSchemaInventoryTests
         var loaded = await CommandSchemaInventory.ReadAsync(schemaPath);
         check(CommandSchemaInventory.ToJson(loaded) == CommandSchemaInventory.ToJson(schema),
             "versioned command schema persists and reloads with strict identity");
+        if (OperatingSystem.IsLinux())
+        {
+            var linkedSchema = Path.Combine(root, "linked-command-schema.json");
+            File.CreateSymbolicLink(linkedSchema, schemaPath);
+            async Task<bool> Accepted(string path)
+            {
+                try { return (await CommandSchemaInventory.ReadAsync(path)).SchemaVersion == 1; }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
+            }
+            check(!await Accepted(linkedSchema), "schema document refuses final symbolic link to valid input");
+            var fifo = Path.Combine(root, "inert-command-schema.fifo");
+            using (var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/usr/bin/mkfifo")
+            { UseShellExecute = false, ArgumentList = { fifo } })!)
+            {
+                await process.WaitForExitAsync();
+                check(process.ExitCode == 0, "inert schema FIFO created");
+            }
+            check(!await Task.Run(() => Accepted(fifo)).WaitAsync(TimeSpan.FromSeconds(3)),
+                "schema input refuses FIFO without waiting for a writer");
+            check(File.Exists(schemaPath) && new FileInfo(linkedSchema).LinkTarget is not null,
+                "rejected schema inputs leave original data and link intact");
+        }
         var overwriteRejected = false;
         try { await CommandSchemaInventory.SaveNewAsync(schemaPath, schema); }
         catch (IOException) { overwriteRejected = true; }
