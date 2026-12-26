@@ -26,7 +26,10 @@ anything command-schema registry unregister <absolute-registry-file> <stable-id>
 
 IDs are 1–64 ASCII letters, digits, periods, underscores, or hyphens, and must
 start with a letter or digit. The version 1 registry stores up to 128 records
-in at most 4 MiB. Each record stores review, registration, and update UTC
+in at most 4 MiB. On supported Linux x64/arm64 hosts, registry reads
+require identity-checked regular files; final links and special files are rejected
+without waiting for a FIFO writer. Missing files retain their existing empty-store
+semantics. Each record stores review, registration, and update UTC
 timestamps plus the complete validated version 1 inventory-only schema,
 including executable fingerprint, capture provenance, and observed version.
 Readers reject unsupported versions, unknown or duplicate JSON properties,

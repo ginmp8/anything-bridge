@@ -15,7 +15,9 @@ internal sealed class HttpClientGrants(string file, TimeProvider clock)
             return false;
         try
         {
-            await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            await using var stream = OperatingSystem.IsLinux()
+                ? LinuxRegularFile.OpenRead(file)
+                : new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             var data = new byte[MaxBytes + 1];
             var count = await stream.ReadAtLeastAsync(data, data.Length, false, cancellationToken);
             return count <= MaxBytes && Validate(data.AsMemory(0, count), digest, clock.GetUtcNow());

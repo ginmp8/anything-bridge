@@ -107,6 +107,12 @@ admitted operations are not guaranteed to be stopped by external file
 replacement; same-user/administrator tampering and filesystem races remain
 outside the trust model.
 
+On supported Linux x64/arm64 hosts, scoped catalog and grant reads (including
+legacy HTTP credentials) require an identity-checked regular file. Final
+symbolic links, FIFOs and device files are rejected without waiting for a FIFO
+writer. This does not replace operator-owned, private parent directories or
+change client authorization, grant formats, writer locks or atomic updates.
+
 ## Opt-in local scoped gateway
 
 After explicitly enabling intended integrations and provisioning the separate

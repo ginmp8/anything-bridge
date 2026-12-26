@@ -36,9 +36,11 @@ internal sealed class ScopedIntegrationGrants(string file, TimeProvider clock)
             if (!TryGetSafeLocalPath(file, out var fullPath) || ContainsReparsePoint(fullPath))
                 return null;
             cancellationToken.ThrowIfCancellationRequested();
-            await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
-                FileShare.Read | FileShare.Delete, bufferSize: 4096,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await using var stream = OperatingSystem.IsLinux()
+                ? LinuxRegularFile.OpenRead(fullPath)
+                : new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                    FileShare.Read | FileShare.Delete, bufferSize: 4096,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (stream.Length > MaxBytes)
                 return null;
             var count = await stream.ReadAtLeastAsync(data, data.Length, false, cancellationToken);

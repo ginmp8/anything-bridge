@@ -167,9 +167,11 @@ internal static class ScopedIntegrationCatalog
             return null;
         try
         {
-            await using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
-                FileShare.Read | FileShare.Delete, bufferSize: 4096,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await using var stream = OperatingSystem.IsLinux()
+                ? LinuxRegularFile.OpenRead(fullPath)
+                : new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                    FileShare.Read | FileShare.Delete, bufferSize: 4096,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
             cancellationToken.ThrowIfCancellationRequested();
             if (stream.Length > MaximumBytes)
                 return null;

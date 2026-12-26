@@ -125,8 +125,12 @@ internal static class CommandSchemaRegistry
 
     private static async Task<byte[]> ReadBytesAsync(string path)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
-            4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (OperatingSystem.IsLinux())
+            _ = File.GetAttributes(path); // Preserve missing-file semantics without treating a link as absent.
+        await using var stream = OperatingSystem.IsLinux()
+            ? LinuxRegularFile.OpenRead(path)
+            : new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+                4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (stream.Length is < 1 or > MaximumBytes) throw new JsonException("Schema registry size is invalid.");
         var bytes = new byte[(int)stream.Length];
         await stream.ReadExactlyAsync(bytes);

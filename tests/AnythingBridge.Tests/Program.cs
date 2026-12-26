@@ -142,6 +142,26 @@ if (args is ["--notification-adapter-tests-only"])
     }
 }
 
+if (args is ["--scoped-read-file-tests-only", var kind])
+{
+    var scopedReadRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-scoped-read-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(scopedReadRoot);
+    var scopedReadChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.ScopedReadRegularFileTests.RunAsync(CheckScopedRead, scopedReadRoot, kind);
+        Console.WriteLine($"All {scopedReadChecks} scoped regular-file checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(scopedReadRoot, recursive: true); }
+
+    void CheckScopedRead(bool condition, string description)
+    {
+        scopedReadChecks++;
+        if (!condition) throw new Exception("Failed: " + description);
+    }
+}
+
 if (args is ["--command-schema-tests-only"])
 {
     var commandSchemaRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-command-schema-" + Guid.NewGuid().ToString("N"));
@@ -936,6 +956,7 @@ try
     await AnythingBridge.Tests.HttpReceiptGrantRevocationTests.RunAsync(Check, root);
     await AnythingBridge.Tests.StreamableHttpSdkIntegrationTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.ScopedReadRegularFileTests.RunAsync(Check, root);
     await AnythingBridge.Tests.CapabilityPlannerTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogCommandTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync(Check, root);
