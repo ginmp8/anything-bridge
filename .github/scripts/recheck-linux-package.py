@@ -20,6 +20,10 @@ def main() -> None:
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     print(f"Linux x64 stage matches the reviewed artifact: {arguments.stage}")
+    print(
+        f"Unsigned consistency verified for build {arguments.build_sha} on linux-x64; "
+        "this does not authenticate the publisher or establish a release."
+    )
 
 
 if __name__ == "__main__":

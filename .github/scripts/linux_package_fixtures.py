@@ -10,6 +10,8 @@ from pathlib import Path
 import tarfile
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 
@@ -133,8 +135,8 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
 
     payload_a = b"A" * 128
     payload_b = b"B" * 128
-    artifacts_a = make_artifacts("earlier", commit_a, payload_a)
-    artifacts_b = make_artifacts("later", commit_b, payload_b)
+    artifacts_a = make_artifacts("a", commit_a, payload_a)
+    artifacts_b = make_artifacts("b", commit_b, payload_b)
     if (artifacts_a / f"anything-bridge-linux-x64-{commit_a}.tar.gz").read_bytes() == (
         artifacts_b / f"anything-bridge-linux-x64-{commit_b}.tar.gz"
     ).read_bytes():
@@ -143,21 +145,79 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
     private_parent = fixture_root / "private-stages"
     private_parent.mkdir(mode=0o700)
     private_parent.chmod(0o700)
-    stage_a = private_parent / f"stage-{commit_a}"
-    stage_b = private_parent / f"stage-{commit_b}"
-    stage_package(artifacts_a, commit_a, stage_a)
-    stage_package(artifacts_b, commit_b, stage_b)
+    stage_a = private_parent / "stage-a"
+    stage_b = private_parent / "stage-b"
+    initial_artifacts_a = snapshot(artifacts_a)
+    initial_artifacts_b = snapshot(artifacts_b)
+
+    def run_cli(script: str, *arguments: Path | str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(Path(__file__).with_name(script)), *(str(argument) for argument in arguments)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def require_cli_success(
+        label: str,
+        result: subprocess.CompletedProcess[str],
+        first_line: str,
+        commit: str,
+    ) -> None:
+        identity_line = (
+            f"Unsigned consistency verified for build {commit} on linux-x64; "
+            "this does not authenticate the publisher or establish a release."
+        )
+        if result.returncode != 0 or result.stdout.splitlines() != [first_line, identity_line] or result.stderr:
+            raise SystemExit(f"{label} CLI did not preserve the path line and report exact unsigned build identity")
+
+    def require_cli_failure_without_identity(label: str, result: subprocess.CompletedProcess[str]) -> None:
+        if result.returncode == 0 or "Unsigned consistency verified for build " in result.stdout:
+            raise SystemExit(f"{label} CLI failure returned success or printed success identity")
+
+    stage_a_result = run_cli("stage-linux-package.py", artifacts_a, commit_a, stage_a)
+    require_cli_success(
+        "Build A stage",
+        stage_a_result,
+        f"Verified Linux x64 package staged at {stage_a}",
+        commit_a,
+    )
+    stage_b_result = run_cli("stage-linux-package.py", artifacts_b, commit_b, stage_b)
+    require_cli_success(
+        "Build B stage",
+        stage_b_result,
+        f"Verified Linux x64 package staged at {stage_b}",
+        commit_b,
+    )
     if (stage_a / "AnythingBridge.Cli").read_bytes() != payload_a or (
         stage_b / "AnythingBridge.Cli"
     ).read_bytes() != payload_b:
         raise SystemExit("Side-by-side stages did not preserve their distinct inert payloads")
+    if (snapshot(artifacts_a), snapshot(artifacts_b)) != (initial_artifacts_a, initial_artifacts_b):
+        raise SystemExit("CLI staging modified original artifact inputs")
 
-    initial_artifacts_a = snapshot(artifacts_a)
-    initial_artifacts_b = snapshot(artifacts_b)
+    mismatch_stage = private_parent / "stage-mismatch"
+    mismatch_result = run_cli("stage-linux-package.py", artifacts_a, commit_b, mismatch_stage)
+    require_cli_failure_without_identity("Mismatched build stage", mismatch_result)
+    if mismatch_stage.exists():
+        raise SystemExit("Mismatched build stage CLI left a final target")
+
     initial_stage_a = snapshot(stage_a)
     initial_stage_b = snapshot(stage_b)
-    recheck_staged_package(artifacts_a, commit_a, stage_a)
-    recheck_staged_package(artifacts_b, commit_b, stage_b)
+    recheck_a_result = run_cli("recheck-linux-package.py", artifacts_a, commit_a, stage_a)
+    require_cli_success(
+        "Build A recheck",
+        recheck_a_result,
+        f"Linux x64 stage matches the reviewed artifact: {stage_a}",
+        commit_a,
+    )
+    recheck_b_result = run_cli("recheck-linux-package.py", artifacts_b, commit_b, stage_b)
+    require_cli_success(
+        "Build B recheck",
+        recheck_b_result,
+        f"Linux x64 stage matches the reviewed artifact: {stage_b}",
+        commit_b,
+    )
     if (snapshot(artifacts_a), snapshot(artifacts_b), snapshot(stage_a), snapshot(stage_b)) != (
         initial_artifacts_a, initial_artifacts_b, initial_stage_a, initial_stage_b
     ):
@@ -165,6 +225,14 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
 
     require_recheck_failure("Wrong build pairing", artifacts_b, commit_b, stage_a)
     require_recheck_failure("Wrong commit identity", artifacts_a, commit_b, stage_a)
+    require_cli_failure_without_identity(
+        "Wrong build pairing recheck",
+        run_cli("recheck-linux-package.py", artifacts_b, commit_b, stage_a),
+    )
+    require_cli_failure_without_identity(
+        "Wrong commit identity recheck",
+        run_cli("recheck-linux-package.py", artifacts_a, commit_b, stage_a),
+    )
     if (snapshot(artifacts_a), snapshot(artifacts_b), snapshot(stage_a), snapshot(stage_b)) != (
         initial_artifacts_a, initial_artifacts_b, initial_stage_a, initial_stage_b
     ):
@@ -174,6 +242,10 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
     later_executable.write_bytes(b"C" * len(payload_b))
     tampered_stage_b = snapshot(stage_b)
     require_recheck_failure("Tampered later", artifacts_b, commit_b, stage_b)
+    require_cli_failure_without_identity(
+        "Tampered stage recheck",
+        run_cli("recheck-linux-package.py", artifacts_b, commit_b, stage_b),
+    )
     if (snapshot(stage_a), snapshot(stage_b), snapshot(artifacts_a), snapshot(artifacts_b)) != (
         initial_stage_a, tampered_stage_b, initial_artifacts_a, initial_artifacts_b
     ):
@@ -187,6 +259,7 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
     ) != (initial_stage_a, tampered_stage_b, initial_artifacts_a, initial_artifacts_b):
         raise SystemExit("Earlier-stage rollback selection changed a stage or original inputs")
     print("Offline distinct-build side-by-side staging, pairing, rollback selection, and preservation fixture passed")
+    print("Offline Linux stage/recheck CLI identity and failure fixtures passed")
 
 
 def run_linux_package_fixtures() -> None:
