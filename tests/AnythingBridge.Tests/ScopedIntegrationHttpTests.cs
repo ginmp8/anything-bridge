@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using AnythingBridge;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -366,6 +367,124 @@ internal static class ScopedIntegrationHttpTests
             check(persistedReceiptBytes.Length == new FileInfo(
                           Path.Combine(receiptDirectory, "scoped-execution-receipts.bin")).Length,
                     "restart duplicate denials do not append or replay");
+
+            var saturationDirectory = Path.Combine(root, "scoped-receipt-saturation");
+            HttpReceiptStorage.Initialize(saturationDirectory, scoped: true);
+            var saturationDispatcher = new ReceiptFixtureDispatcher();
+            var saturationIds = Enumerable.Range(0, 64).Select(_ => Guid.NewGuid()).ToArray();
+            async Task<(WebApplication App, HttpClient HttpA, HttpClient HttpB,
+                HttpClientTransport TransportA, HttpClientTransport TransportB,
+                McpClient ClientA, McpClient ClientB)> StartSaturationAsync(
+                ExecutionReceiptJournal journal)
+            {
+                var app = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
+                    saturationDispatcher, clock, journal);
+                await app.StartAsync(token);
+                var address = app.Services.GetRequiredService<IServer>().Features
+                    .Get<IServerAddressesFeature>()!.Addresses.Single();
+                var endpoint = new Uri(new Uri(address.TrimEnd('/') + "/"), "mcp");
+                var httpA = new HttpClient(new HttpClientHandler
+                    { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
+                    { Timeout = Timeout.InfiniteTimeSpan };
+                var httpB = new HttpClient(new HttpClientHandler
+                    { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
+                    { Timeout = Timeout.InfiniteTimeSpan };
+                var transportA = new HttpClientTransport(CreateTransportOptions(endpoint, tokenA), httpA);
+                var transportB = new HttpClientTransport(CreateTransportOptions(endpoint, tokenB), httpB);
+                return (app, httpA, httpB, transportA, transportB,
+                    await McpClient.CreateAsync(transportA, cancellationToken: token),
+                    await McpClient.CreateAsync(transportB, cancellationToken: token));
+            }
+
+            // Verify invalid tool arguments before filling the independent journal.
+            using (var saturationJournal = HttpReceiptStorage.Open(saturationDirectory, scoped: true))
+            {
+                var fixture = await StartSaturationAsync(saturationJournal);
+                try
+                {
+                    fixture.HttpA.DefaultRequestHeaders.TryAddWithoutValidation(
+                        "Anything-Bridge-Operation-Id", saturationIds[0].ToString("N"));
+                    var invalid = await fixture.ClientA.CallToolAsync(repoA.Id,
+                        new Dictionary<string, object?> { ["unexpected"] = true }, cancellationToken: token);
+                    check(IsGenericDenial(invalid) && saturationDispatcher.Calls == 0,
+                        "scoped pre-admission argument denial leaves its key available");
+                    for (var index = 0; index < saturationIds.Length; index++)
+                    {
+                        var http = index % 2 == 0 ? fixture.HttpA : fixture.HttpB;
+                        var client = index % 2 == 0 ? fixture.ClientA : fixture.ClientB;
+                        http.DefaultRequestHeaders.Remove("Anything-Bridge-Operation-Id");
+                        http.DefaultRequestHeaders.TryAddWithoutValidation(
+                            "Anything-Bridge-Operation-Id", saturationIds[index].ToString("N"));
+                        var result = await client.CallToolAsync(index % 2 == 0 ? repoA.Id : repoB.Id,
+                            cancellationToken: token);
+                        check(IsMetadataSuccess(result, index % 2 == 0
+                                ? GhHttpBackendTests.MarkerA : GhHttpBackendTests.MarkerB),
+                            $"scoped receipt admits independent synthetic client key {index + 1}/64");
+                    }
+                    fixture.HttpA.DefaultRequestHeaders.Remove("Anything-Bridge-Operation-Id");
+                    fixture.HttpA.DefaultRequestHeaders.TryAddWithoutValidation(
+                        "Anything-Bridge-Operation-Id", Guid.NewGuid().ToString("N"));
+                    var fullDenied = await fixture.ClientA.CallToolAsync(repoA.Id, cancellationToken: token);
+                    fixture.HttpB.DefaultRequestHeaders.Remove("Anything-Bridge-Operation-Id");
+                    fixture.HttpB.DefaultRequestHeaders.TryAddWithoutValidation(
+                        "Anything-Bridge-Operation-Id", saturationIds[0].ToString("N"));
+                    var duplicateDenied = await fixture.ClientB.CallToolAsync(repoB.Id, cancellationToken: token);
+                    check(IsGenericDenial(fullDenied) && IsGenericDenial(duplicateDenied) &&
+                          saturationDispatcher.Calls == 64,
+                        "scoped 65th key and cross-client duplicate deny before dispatch");
+                }
+                finally
+                {
+                    await fixture.ClientA.DisposeAsync();
+                    await fixture.ClientB.DisposeAsync();
+                    await fixture.TransportA.DisposeAsync();
+                    await fixture.TransportB.DisposeAsync();
+                    fixture.HttpA.Dispose();
+                    fixture.HttpB.Dispose();
+                    await fixture.App.DisposeAsync();
+                }
+            }
+            var saturationBytes = await File.ReadAllBytesAsync(
+                Path.Combine(saturationDirectory, "scoped-execution-receipts.bin"), token);
+            check(saturationBytes.Length == 40 + 128 * 80 &&
+                  Enumerable.Range(0, 128).All(index =>
+                      saturationBytes[40 + index * 80 + 5] == (byte)(index % 2 == 0
+                          ? ExecutionReceiptState.Pending : ExecutionReceiptState.Completed)),
+                "scoped saturation persists exactly 64 completed keys and 128 records");
+            using (var reopenedSaturation = HttpReceiptStorage.Open(saturationDirectory, scoped: true))
+            {
+                check(saturationIds.Select((id, index) => new { id, index }).All(item =>
+                          saturationBytes.AsSpan(40 + item.index * 2 * 80 + 32, 16)
+                              .SequenceEqual(item.id.ToByteArray())),
+                    "reopened scoped journal preserves all 64 exact operation IDs");
+                var fixture = await StartSaturationAsync(reopenedSaturation);
+                try
+                {
+                    fixture.HttpA.DefaultRequestHeaders.TryAddWithoutValidation(
+                        "Anything-Bridge-Operation-Id", Guid.NewGuid().ToString("N"));
+                    var fullDenied = await fixture.ClientA.CallToolAsync(repoA.Id, cancellationToken: token);
+                    fixture.HttpB.DefaultRequestHeaders.TryAddWithoutValidation(
+                        "Anything-Bridge-Operation-Id", saturationIds[^1].ToString("N"));
+                    var duplicateDenied = await fixture.ClientB.CallToolAsync(repoB.Id, cancellationToken: token);
+                    check(IsGenericDenial(fullDenied) && IsGenericDenial(duplicateDenied) &&
+                          saturationDispatcher.Calls == 64,
+                        "reopened full scoped journal denies new and duplicate keys without dispatch");
+                }
+                finally
+                {
+                    await fixture.ClientA.DisposeAsync();
+                    await fixture.ClientB.DisposeAsync();
+                    await fixture.TransportA.DisposeAsync();
+                    await fixture.TransportB.DisposeAsync();
+                    fixture.HttpA.Dispose();
+                    fixture.HttpB.Dispose();
+                    await fixture.App.DisposeAsync();
+                }
+            }
+
+            check((await File.ReadAllBytesAsync(Path.Combine(saturationDirectory, "scoped-execution-receipts.bin"), token))
+                      .SequenceEqual(saturationBytes),
+                "full and duplicate denials after reopen preserve the entire saturated journal byte for byte");
 
             if (hasSupportedDotnetHost)
             {

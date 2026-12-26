@@ -68,7 +68,9 @@ restarts; do not delete or replace it to clear an interrupted receipt.
   interrupted operation is not replayed, and a failing journal write cannot
   result in a successful keyed response. After restart a previously pending
   operation is interrupted, meaning its external outcome may be unknown.
-  A fresh operation ID requests a new operation, not recovery of the old one.
+  If a keyed response is ambiguous, do not retry with a fresh ID or fall back
+  to an unkeyed request: either action can dispatch another operation. Keep the
+  original ID for duplicate denial and resolve the external outcome separately.
 
 ## Boundaries
 
@@ -85,6 +87,17 @@ current maximum is 64 distinct operations with terminal record space reserved.
 At capacity new keyed attempts receive a generic MCP denial, as do journal
 errors discovered during a tool invocation. There is no automatic compaction,
 deletion, reset or repair. Existing unkeyed calls remain outside this protection.
+
+Pilot guarantee is bounded to one initialized journal and one operation ID:
+after durable admission, that ID cannot be admitted again, including after
+restart, while completed and interrupted records remain in the 64-key lifetime
+capacity. A pending receipt recovered after process restart is marked
+interrupted; the effect may have happened, the result is not stored, and the
+service cannot determine the outcome. This does not guarantee exactly-once
+external effects, power-loss durability, rollback resistance, or capacity beyond
+64 IDs. Operators must stop keyed use at capacity. A separately initialized journal
+requires an explicit operational change to a distinct operation domain; it is
+not recovery of prior keys and must never be used to retry ambiguous operations.
 
 The format detects partial records and checks sequences and hashes. Without an
 independent trusted anchor it cannot detect rollback to a valid earlier
@@ -105,8 +118,16 @@ dotnet build AnythingBridge.slnx --no-restore --configuration Release
 dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
 ```
 
-Separate inert test processes exercise the receipt primitive and the actual
-loopback HTTP dispatch path. The grant-rotation fixture uses a synthetic grant
+Separate inert test processes exercise the legacy receipt primitive and legacy
+loopback HTTP dispatch path. Scoped saturation is exercised through its own
+initialized scoped journal, two independently authorized synthetic clients,
+and the production scoped endpoint with an inert dispatcher; it checks all 64
+admissions, exact persisted record count and states, pre-admission denial,
+duplicate denial, and denial at capacity after reopen. The scoped gateway's
+current tests do not yet kill an independently launched scoped endpoint child
+after its dispatcher side effect and before response settlement. Therefore,
+the scoped crash-after-effect boundary has no process-level test evidence; the
+legacy child-process fixtures do not establish it. The grant-rotation fixture uses a synthetic grant
 file with the same logical client ID and replaced credential, verifying old-key
 rejection, distinct persisted principals, bounded receipt consumption and legacy
 compatibility. A separate cancellation fixture runs the production repository
