@@ -1,5 +1,6 @@
 """Run tiny offline fixtures for package evidence mismatch handling."""
 
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -9,6 +10,8 @@ from package_evidence import (
     BUILD_METADATA_NAME,
     DEPENDENCY_INVENTORY_NAME,
     DEPENDENCY_MANIFEST_NAME,
+    SBOM_NAME,
+    dependency_sbom,
     verify_artifact_binding,
     verify_artifact_evidence,
     verify_embedded_evidence,
@@ -55,6 +58,9 @@ def run_offline_mismatch_fixture() -> None:
                     "AnythingBridge.Cli/0.0.0": {"runtime": {"AnythingBridge.Cli.dll": {}}},
                     "Fixture.Package/1.2.3": {"runtime": {"lib/net10.0/Fixture.Package.dll": {}}},
                 },
+                ".NETCoreApp,Version=v10.0/other-rid": {
+                    "Unselected.Package/8.8.8": {"runtime": {"other.dll": {}}},
+                },
             },
             "libraries": {
                 "AnythingBridge.Cli/0.0.0": {"type": "project"},
@@ -64,6 +70,34 @@ def run_offline_mismatch_fixture() -> None:
         (package_directory / "AnythingBridge.Cli.deps.json").write_text(
             json.dumps(dependency_manifest), encoding="utf-8"
         )
+
+        expected_sbom = dependency_sbom(package_directory, commit, runtime_identifier)
+        if expected_sbom != dependency_sbom(package_directory, commit, runtime_identifier):
+            raise SystemExit("CycloneDX output was not deterministic")
+        components = expected_sbom.get("components")
+        if (expected_sbom.get("bomFormat") != "CycloneDX" or expected_sbom.get("specVersion") != "1.6"
+                or not isinstance(components, list) or [item["name"] for item in components] != ["Fixture.Package"]
+                or components[0].get("version") != "1.2.3"):
+            raise SystemExit("CycloneDX fixture did not describe the exact selected package")
+        if expected_sbom["metadata"]["properties"] != [
+            {"name": "anything-bridge:build-commit", "value": commit},
+            {"name": "anything-bridge:runtime-identifier", "value": runtime_identifier},
+            {"name": "anything-bridge:runtime-target", "value": runtime_target},
+        ]:
+            raise SystemExit("CycloneDX metadata did not bind the expected build and runtime")
+
+        # A version containing build metadata must be percent encoded in the PURL,
+        # while the component version itself remains literal.
+        alternate_manifest = json.loads(json.dumps(dependency_manifest))
+        target_libraries = alternate_manifest["targets"][runtime_target]
+        target_libraries["Fixture.Package/1.2.3+build.7"] = target_libraries.pop("Fixture.Package/1.2.3")
+        alternate_manifest["libraries"]["Fixture.Package/1.2.3+build.7"] = alternate_manifest["libraries"].pop("Fixture.Package/1.2.3")
+        alternate_dir = package_directory / "purl-encoding"
+        alternate_dir.mkdir()
+        (alternate_dir / DEPENDENCY_MANIFEST_NAME).write_text(json.dumps(alternate_manifest), encoding="utf-8")
+        escaped = dependency_sbom(alternate_dir, commit, runtime_identifier)["components"][0]
+        if escaped["version"] != "1.2.3+build.7" or escaped["purl"] != "pkg:nuget/Fixture.Package@1.2.3%2Bbuild.7":
+            raise SystemExit("CycloneDX PURL did not percent encode build metadata")
 
         write_embedded_evidence(package_directory, commit, runtime_identifier)
         embedded = verify_embedded_evidence(package_directory, commit, runtime_identifier)
@@ -81,6 +115,7 @@ def run_offline_mismatch_fixture() -> None:
             BUILD_METADATA_NAME,
             DEPENDENCY_INVENTORY_NAME,
             DEPENDENCY_MANIFEST_NAME,
+            SBOM_NAME,
         }
         positive_extracted_directory = package_directory / "positive-extracted"
         with zipfile.ZipFile(archive, "r") as zipped:
@@ -92,6 +127,73 @@ def run_offline_mismatch_fixture() -> None:
             positive_extracted_directory, commit, runtime_identifier
         )
         verify_artifact_binding(verified, embedded_from_zip)
+
+        missing_sbom_directory = package_directory / "missing-sbom"
+        missing_sbom_directory.mkdir()
+        for name, payload in positive_members.items():
+            if name != SBOM_NAME:
+                (missing_sbom_directory / name).write_bytes(payload)
+        try:
+            verify_embedded_evidence(missing_sbom_directory, commit, runtime_identifier)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Missing CycloneDX SBOM was accepted")
+
+        wrong_sidecar = dict(verified)
+        wrong_sidecar["sbom"] = {"file": SBOM_NAME, "sha256": "0" * 64}
+        try:
+            verify_artifact_binding(wrong_sidecar, embedded_from_zip)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Package evidence with a wrong SBOM hash was accepted")
+
+        malformed_sidecar_path = package_directory / "malformed-sbom-evidence.json"
+        malformed_sidecar = dict(verified)
+        malformed_sidecar["sbom"] = {"file": SBOM_NAME, "sha256": 123}
+        malformed_sidecar_path.write_text(json.dumps(malformed_sidecar), encoding="utf-8")
+        try:
+            verify_artifact_evidence(malformed_sidecar_path, archive, commit, runtime_identifier)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Non-string CycloneDX hash was accepted")
+
+        legacy_sidecar_path = package_directory / "legacy-package-evidence.json"
+        legacy_sidecar = json.loads(evidence_path.read_text(encoding="utf-8"))
+        legacy_sidecar["schemaVersion"] = 1
+        legacy_sidecar_path.write_text(json.dumps(legacy_sidecar), encoding="utf-8")
+        try:
+            verify_artifact_evidence(legacy_sidecar_path, archive, commit, runtime_identifier)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Version 1 package evidence without SBOM binding was accepted")
+
+        # An attacker can rewrite unsigned embedded metadata alongside the SBOM;
+        # the artifact sidecar must still pin the exact SBOM bytes.
+        attacked_directory = package_directory / "attacked-extracted"
+        attacked_directory.mkdir()
+        for name, payload in positive_members.items():
+            (attacked_directory / name).write_bytes(payload)
+        attacked_sbom = json.loads((attacked_directory / SBOM_NAME).read_text(encoding="utf-8"))
+        attacked_sbom["components"][0]["version"] = "9.9.9"
+        (attacked_directory / SBOM_NAME).write_text(json.dumps(attacked_sbom), encoding="utf-8")
+        attacked_metadata_path = attacked_directory / BUILD_METADATA_NAME
+        attacked_metadata = json.loads(attacked_metadata_path.read_text(encoding="utf-8"))
+        attacked_metadata["sbom"]["sha256"] = hashlib.sha256(
+            (attacked_directory / SBOM_NAME).read_bytes()
+        ).hexdigest()
+        attacked_metadata_path.write_text(json.dumps(attacked_metadata), encoding="utf-8")
+        try:
+            verify_embedded_evidence(attacked_directory, commit, runtime_identifier)
+            verify_artifact_binding(verified, verify_embedded_evidence(attacked_directory, commit, runtime_identifier))
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Updated unsigned metadata hash accepted a modified SBOM")
+        print("Offline SBOM metadata and sidecar mismatch fixture passed")
         print("Offline intact ZIP embedded evidence and binding fixture passed")
 
         mismatched_archive = package_directory / "dependency-inventory-mismatch.zip"

@@ -6,9 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from urllib.parse import quote
 
 DEPENDENCY_MANIFEST_NAME = "AnythingBridge.Cli.deps.json"
 DEPENDENCY_INVENTORY_NAME = "anything-bridge.dependency-inventory.json"
+SBOM_NAME = "anything-bridge.sbom.cdx.json"
 BUILD_METADATA_NAME = "anything-bridge.build-metadata.json"
 ARTIFACT_EVIDENCE_NAME = "package-evidence.json"
 
@@ -76,6 +78,35 @@ def dependency_inventory(dependency_manifest: Path) -> dict:
     }
 
 
+def dependency_sbom(package_directory: Path, commit: str, runtime_identifier: str) -> dict:
+    """Return the deterministic CycloneDX 1.6 package-library subset for this publish."""
+    _validate_build_inputs(commit, runtime_identifier)
+    inventory = dependency_inventory(package_directory / DEPENDENCY_MANIFEST_NAME)
+    components = [
+        {
+            "type": "library",
+            "name": package["id"],
+            "version": package["version"],
+            "purl": f"pkg:nuget/{quote(package['id'], safe='')}@{quote(package['version'], safe='')}",
+        }
+        for package in inventory["packages"]
+    ]
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {
+            "component": {"type": "application", "name": "AnythingBridge.Cli"},
+            "properties": [
+                {"name": "anything-bridge:build-commit", "value": commit},
+                {"name": "anything-bridge:runtime-identifier", "value": runtime_identifier},
+                {"name": "anything-bridge:runtime-target", "value": inventory["runtimeTarget"]},
+            ],
+        },
+        "components": components,
+    }
+
+
 def _validate_build_inputs(commit: str, runtime_identifier: str) -> None:
     if re.fullmatch(r"[0-9a-f]{40}", commit) is None:
         raise ValueError("Build commit must be a 40-character lowercase Git SHA")
@@ -90,10 +121,13 @@ def write_embedded_evidence(package_directory: Path, commit: str, runtime_identi
     inventory_path = package_directory / DEPENDENCY_INVENTORY_NAME
     _write_json(inventory_path, inventory)
 
+    sbom_path = package_directory / SBOM_NAME
+    _write_json(sbom_path, dependency_sbom(package_directory, commit, runtime_identifier))
+
     metadata_path = package_directory / BUILD_METADATA_NAME
     _write_json(metadata_path, {
         "format": "anything-bridge.build-metadata",
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "signed": False,
         "commit": commit,
         "runtimeIdentifier": runtime_identifier,
@@ -105,6 +139,7 @@ def write_embedded_evidence(package_directory: Path, commit: str, runtime_identi
             "file": DEPENDENCY_INVENTORY_NAME,
             "sha256": sha256_file(inventory_path),
         },
+        "sbom": {"file": SBOM_NAME, "sha256": sha256_file(sbom_path)},
     })
     return verify_embedded_evidence(package_directory, commit, runtime_identifier)
 
@@ -113,11 +148,12 @@ def verify_embedded_evidence(package_directory: Path, commit: str, runtime_ident
     _validate_build_inputs(commit, runtime_identifier)
     dependency_manifest = package_directory / DEPENDENCY_MANIFEST_NAME
     inventory_path = package_directory / DEPENDENCY_INVENTORY_NAME
+    sbom_path = package_directory / SBOM_NAME
     metadata_path = package_directory / BUILD_METADATA_NAME
     metadata = _read_json(metadata_path)
     inventory = _read_json(inventory_path)
 
-    if metadata.get("format") != "anything-bridge.build-metadata" or metadata.get("schemaVersion") != 1:
+    if metadata.get("format") != "anything-bridge.build-metadata" or metadata.get("schemaVersion") != 2:
         raise ValueError("Unsupported embedded build metadata format")
     if metadata.get("signed") is not False:
         raise ValueError("Build metadata must state that it is unsigned")
@@ -127,10 +163,13 @@ def verify_embedded_evidence(package_directory: Path, commit: str, runtime_ident
     dependency_manifest_sha256 = sha256_file(dependency_manifest)
     dependency_inventory_sha256 = sha256_file(inventory_path)
     expected_inventory = dependency_inventory(dependency_manifest)
+    expected_sbom = dependency_sbom(package_directory, commit, runtime_identifier)
     if expected_inventory["runtimeTarget"].rsplit("/", 1)[-1] != runtime_identifier:
         raise ValueError("Extracted dependency manifest does not match the expected runtime")
     if inventory != expected_inventory:
         raise ValueError("Embedded dependency inventory does not match the extracted dependency manifest")
+    if _read_json(sbom_path) != expected_sbom:
+        raise ValueError("Embedded CycloneDX SBOM does not match the extracted dependency manifest and build")
     if metadata.get("dependencyManifest") != {
         "file": DEPENDENCY_MANIFEST_NAME,
         "sha256": dependency_manifest_sha256,
@@ -141,11 +180,14 @@ def verify_embedded_evidence(package_directory: Path, commit: str, runtime_ident
         "sha256": dependency_inventory_sha256,
     }:
         raise ValueError("Embedded build metadata does not match the extracted dependency inventory")
+    if metadata.get("sbom") != {"file": SBOM_NAME, "sha256": sha256_file(sbom_path)}:
+        raise ValueError("Embedded build metadata does not match the extracted CycloneDX SBOM")
 
     return {
         "metadataSha256": sha256_file(metadata_path),
         "dependencyInventorySha256": dependency_inventory_sha256,
         "dependencyManifestSha256": dependency_manifest_sha256,
+        "sbomSha256": sha256_file(sbom_path),
     }
 
 
@@ -160,7 +202,7 @@ def write_artifact_evidence(
     evidence_path = artifact_directory / ARTIFACT_EVIDENCE_NAME
     _write_json(evidence_path, {
         "format": "anything-bridge.package-evidence",
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "signed": False,
         "archive": {"file": archive.name, "sha256": sha256_file(archive)},
         "commit": commit,
@@ -173,6 +215,7 @@ def write_artifact_evidence(
             "file": DEPENDENCY_INVENTORY_NAME,
             "sha256": embedded["dependencyInventorySha256"],
         },
+        "sbom": {"file": SBOM_NAME, "sha256": embedded["sbomSha256"]},
     })
     return evidence_path
 
@@ -185,7 +228,7 @@ def verify_artifact_evidence(
 ) -> dict:
     _validate_build_inputs(expected_commit, expected_runtime_identifier)
     evidence = _read_json(evidence_path)
-    if evidence.get("format") != "anything-bridge.package-evidence" or evidence.get("schemaVersion") != 1:
+    if evidence.get("format") != "anything-bridge.package-evidence" or evidence.get("schemaVersion") != 2:
         raise ValueError("Unsupported package evidence format")
     if evidence.get("signed") is not False:
         raise ValueError("Package evidence must state that it is unsigned")
@@ -197,6 +240,11 @@ def verify_artifact_evidence(
         raise ValueError("Package evidence names an unexpected embedded build metadata file")
     if evidence.get("dependencyInventory", {}).get("file") != DEPENDENCY_INVENTORY_NAME:
         raise ValueError("Package evidence names an unexpected dependency inventory file")
+    sbom = evidence.get("sbom")
+    if (not isinstance(sbom, dict) or sbom.get("file") != SBOM_NAME
+            or not isinstance(sbom.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", sbom["sha256"]) is None):
+        raise ValueError("Package evidence does not bind the CycloneDX SBOM")
     return evidence
 
 
@@ -205,3 +253,5 @@ def verify_artifact_binding(evidence: dict, embedded: dict) -> None:
         raise ValueError("Package evidence does not match the extracted build metadata")
     if evidence["dependencyInventory"].get("sha256") != embedded["dependencyInventorySha256"]:
         raise ValueError("Package evidence does not match the extracted dependency inventory")
+    if evidence["sbom"].get("sha256") != embedded["sbomSha256"]:
+        raise ValueError("Package evidence does not match the extracted CycloneDX SBOM")
