@@ -15,7 +15,7 @@ Mutations require explicit confirmation and never repair corrupt state.
 anything gateway-catalog init <absolute-catalog-file> --confirm
 anything gateway-catalog list <absolute-catalog-file>
 anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm
-anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-windows-dotnet-sha256> --confirm
+anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
 anything gateway-catalog enable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog disable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog remove <absolute-catalog-file> <id> --confirm
@@ -24,7 +24,7 @@ anything gateway-catalog remove <absolute-catalog-file> <id> --confirm
 Registration checks the selected executable identity without launching it.
 Only the fixed repository metadata and SDK inventory integration kinds
 are accepted. The .NET operator command checks the standard administrator-managed
-Windows host; it does not accept a caller-selected executable, project,
+Windows or Debian/Linux host for the current platform; it does not accept a caller-selected executable, project,
 build/test command, arguments, or execution directory. GH registration pins
 the resolved executable and exact account/owner/repository scope; it does
 not authenticate an account or create a grant.
@@ -126,8 +126,9 @@ handlers list only tools matching current bindings; their names are exact catalo
 registered in a global `ToolCollection`. Calls select the current exact
 integration and reauthorize immediately before typed adapter dispatch. The
 repository metadata adapter targets only its operator-pinned CLI, profile,
-account and repository; the .NET adapter targets only the standard Windows
-host and its fixed `--list-sdks` operation. Unknown or unauthorized tool IDs
+account and repository; the .NET adapter targets only the standard Windows or
+Debian/Linux host for the current platform and its fixed `--list-sdks`
+operation. Unsupported platforms fail before process start. Unknown or unauthorized tool IDs
 and invalid arguments fail closed. No generic shell, caller-selected commands,
 raw stored tokens, or automatic execution authority is added here.
 
@@ -152,11 +153,11 @@ separate exact bearer grants. Both call the production repository-metadata
 adapter with distinct pinned inert test files and a credential-free profile;
 its test-only starter checks the exact real invocation before substituting
 an inert local fixture process, and the real backend captures and parses
-its output. On Windows, B additionally calls the actual standard pinned
-.NET host through the real bounded runner; the fixture checks the fixed
-`--list-sdks` invocation and the parsed inventory. On non-Windows an inert
-.NET descriptor is discoverable to its explicitly authorized client, but
-its call is denied before launch. SDK discovery, guessed IDs, malformed
+its output. On supported Windows and Debian/Linux hosts, the independent
+client calls the actual standard pinned .NET host through the real bounded
+runner; the fixture checks the fixed `--list-sdks` invocation and parsed
+inventory. Unsupported platforms deny before launch. SDK discovery, guessed
+IDs, malformed
 arguments, hot changes to scope and generation, revocation, disabled/removed
 items, the no-wait backend gate, the bearer POST limit, and receipt-header
 rejection are exercised. These are local/hosted fixture tests, not evidence

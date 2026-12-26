@@ -160,7 +160,7 @@ anything serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalo
 ```
 
 Generation returns a versioned inventory-only schema for the reviewed
-GitHub repository metadata, standard Windows .NET SDK inventory, or reviewed
+GitHub repository metadata, standard Windows or Debian/Linux .NET SDK inventory, or reviewed
 Git first-parent history adapter (standard Git on Linux and Windows).
 It does not run a CLI, select an executable, store a credential or grant
 permission. To serve it, the trusted local launcher uses an enabled entry in
@@ -346,17 +346,18 @@ explicit response-field allowlist. A separate expiring grant is required by
 both the CLI and official MCP SDK stdio tool. See the [supported subset,
 commands, and auth limits](docs/reviewed-openapi.md).
 
-### Live .NET SDK inventory over local stdio (Windows)
+### Live .NET SDK inventory over local stdio (Windows and Debian/Linux)
 
-A separate server can list the installed SDKs on Windows:
+A separate server can list installed SDKs on the reviewed standard host for
+Windows or Debian/Linux:
 
 ```text
 anything serve-dotnet-sdk-inventory <sha256> --confirm
 ```
 
-Use the SHA-256 of the trusted machine-wide `dotnet.exe` in the Windows
-Program Files `dotnet` directory. The server does not accept an installation
-path from the client or from the command line. The local operator must verify
+Use the SHA-256 of trusted `dotnet.exe` in Windows Program Files or
+`/usr/share/dotnet/dotnet` on Debian/Linux. The server does not accept an
+installation path from the client or from the command line. The local operator must verify
 and pin a trusted install before launching this stdio server for a trusted
 client. The single tool, `dotnet_sdk_inventory`, takes no arguments and runs
 only the fixed `--list-sdks` operation, without a shell or inherited

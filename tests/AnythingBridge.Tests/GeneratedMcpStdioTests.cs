@@ -58,13 +58,15 @@ internal static class GeneratedMcpStdioTests
 
             string dotnetPath;
             string dotnetSha;
-            if (OperatingSystem.IsWindows())
+            var standardDotnetHost = DotnetSdkHostPin.DefaultHost();
+            var hasSupportedDotnetHost = standardDotnetHost is not null && File.Exists(standardDotnetHost) &&
+                (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() &&
+                    LinuxRegularFile.TryGetIdentity(standardDotnetHost, out _));
+            if (OperatingSystem.IsWindows() && !hasSupportedDotnetHost)
+                throw new InvalidOperationException("The standard Windows dotnet host is missing.");
+            if (hasSupportedDotnetHost)
             {
-                dotnetPath = DotnetSdkHostPin.DefaultWindowsHost() ?? throw new InvalidOperationException(
-                    "Windows generated stdio evidence requires the standard Program Files dotnet host.");
-                dotnetPath = Path.GetFullPath(dotnetPath);
-                if (!File.Exists(dotnetPath))
-                    throw new InvalidOperationException("The standard Windows dotnet host is missing.");
+                dotnetPath = Path.GetFullPath(standardDotnetHost!);
                 dotnetSha = await HashFileAsync(dotnetPath, ct);
             }
             else
@@ -181,37 +183,57 @@ internal static class GeneratedMcpStdioTests
             var stderrDotnet = new ConcurrentQueue<string>();
             stderr.Add(stderrDotnet);
             await WriteGrantsAsync(grantsPath,
-                [new ClientGrant("stdio-dotnet", dotnetToken, expiry, [Bind(sdk)])], ct);
+                [new ClientGrant("stdio-dotnet", dotnetToken, expiry, Array.Empty<ScopedIntegrationBinding>())], ct);
             {
                 var transport = CreateTransport(runtimePin, assembly, "dotnet", DotnetId,
                     catalogPath, grantsPath, root, dotnetToken, stderrDotnet);
                 await using var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+                check((await client.ListToolsAsync(cancellationToken: ct)).Count == 0 &&
+                      IsDenied(await client.CallToolAsync(dotnetContract.ToolName, cancellationToken: ct), dotnetToken),
+                    "an independent official client without the exact .NET grant sees no tool and is denied");
+                await WriteGrantsAsync(grantsPath,
+                    [new ClientGrant("stdio-dotnet", dotnetToken, expiry, [Bind(sdk)])], ct);
                 var tools = await client.ListToolsAsync(cancellationToken: ct);
+                var extraArguments = await client.CallToolAsync(dotnetContract.ToolName,
+                    new Dictionary<string, object?> { ["argv"] = new[] { "build", "/arbitrary/project.csproj" } },
+                    cancellationToken: ct);
+                check(IsDenied(extraArguments, dotnetToken) && Lines(dotnetCalls).Length == 0,
+                    "unexpected .NET arguments are denied before the standard host starts");
                 var result = await client.CallToolAsync(dotnetContract.ToolName, cancellationToken: ct);
                 check(HasExactTool(tools, dotnetContract),
                     "the generated .NET tool is exposed only for its explicit scope");
-                if (OperatingSystem.IsWindows())
+                if (hasSupportedDotnetHost)
                     check(IsDotnetSuccess(result, dotnetSha, dotnetToken),
-                        "Windows generated stdio returns an inventory from the standard pinned dotnet host");
+                        "generated stdio returns an inventory from the standard pinned platform dotnet host");
                 else
                     check(IsDenied(result, dotnetToken),
-                        "a non-Windows granted dotnet scope is denied before execution");
+                        "an unsupported-platform granted dotnet scope is denied before execution");
             }
 
             var observation = ReadDotnetObservation(Path.Combine(root, "dotnet-observation.json"));
-            if (OperatingSystem.IsWindows())
+            if (hasSupportedDotnetHost)
                 check(Lines(dotnetCalls).SequenceEqual(["called"]) &&
                       Lines(dotnetStarts).SequenceEqual(["started"]) &&
                       observation is { Calls: 1, Exact: true, Started: true },
-                    "Windows used one exact sanitized --list-sdks invocation through the real runner");
+                    "the supported platform used one exact sanitized --list-sdks invocation through the real runner");
             else
                 check(Lines(dotnetCalls).Length == 0 && Lines(dotnetStarts).Length == 0 &&
                       observation is { Calls: 0, Exact: false, Started: false },
-                    "non-Windows denial happens before the dotnet process runner is called");
+                    "unsupported platforms deny before the dotnet process runner is called");
+
+            var wrongPinRunner = new FixtureDotnetRunner(dotnetCalls, dotnetStarts, dotnetObservation);
+            var wrongPin = await new ScopedIntegrationDispatcher(_ => null, dotnetRunner: wrongPinRunner)
+                .DispatchAsync(sdk with { Enabled = true, Sha256 = new string('0', 64) }, ct);
+            check(wrongPin.IsError is true && wrongPinRunner.Calls == 0,
+                "a wrong executable digest is rejected before the pinned host process runner");
+            var wrongPath = await new ScopedIntegrationDispatcher(_ => null, dotnetRunner: wrongPinRunner)
+                .DispatchAsync(sdk with { Enabled = true, ExecutablePath = Path.Combine(root, "other-dotnet") }, ct);
+            check(wrongPath.IsError is true && wrongPinRunner.Calls == 0,
+                "a nonstandard executable path is rejected before the pinned host process runner");
 
             check(Lines(launcherCleared).SequenceEqual([GhA, GhB, DotnetId]),
                 "every fixture launcher consumes and clears its bearer environment before dispatch");
-            if (OperatingSystem.IsWindows())
+            if (hasSupportedDotnetHost)
             {
                 // Also use the published production CLI parser and default
                 // dispatcher rather than the test-only child for this real host.
@@ -224,7 +246,7 @@ internal static class GeneratedMcpStdioTests
                 check(HasExactTool(await client.ListToolsAsync(cancellationToken: ct), dotnetContract) &&
                       IsDotnetSuccess(await client.CallToolAsync(dotnetContract.ToolName, cancellationToken: ct),
                           dotnetSha, dotnetToken),
-                    "the actual generated production stdio CLI executes the standard Windows SDK inventory with a scoped grant");
+                    "the actual generated production stdio CLI executes the standard platform SDK inventory with a scoped grant");
             }
             check(stderr.All(lines => lines.All(line =>
                     !tokens.Any(secret => line.Contains(secret, StringComparison.Ordinal)))),
@@ -655,16 +677,14 @@ internal static class GeneratedMcpStdioTests
         private int _calls;
         private bool _exact;
         private bool _started;
+        internal int Calls => Volatile.Read(ref _calls);
 
         public async Task<DotnetSdkProcessCapture> RunAsync(
             DotnetSdkHostPin pin, ProcessStartInfo info, CancellationToken ct)
         {
             Interlocked.Increment(ref _calls);
             await File.AppendAllTextAsync(callsPath, "called\n", new UTF8Encoding(false), ct);
-            if (!OperatingSystem.IsWindows())
-                return new DotnetSdkProcessCapture(-1, "", "", "windows_host_required");
-
-            var comparer = StringComparer.OrdinalIgnoreCase;
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             var expected = new Dictionary<string, string?>(comparer)
             {
                 ["DOTNET_ROOT"] = Path.GetDirectoryName(pin.ExecutablePath),
@@ -674,13 +694,18 @@ internal static class GeneratedMcpStdioTests
                 ["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "1",
                 ["DOTNET_NOLOGO"] = "1"
             };
-            var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            if (!string.IsNullOrWhiteSpace(windowsDir))
-                expected["SystemRoot"] = windowsDir;
-            expected["TEMP"] = Path.GetTempPath();
-            expected["TMP"] = Path.GetTempPath();
+            if (OperatingSystem.IsWindows())
+            {
+                var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                if (!string.IsNullOrWhiteSpace(windowsDir))
+                    expected["SystemRoot"] = windowsDir;
+                expected["TEMP"] = Path.GetTempPath();
+                expected["TMP"] = Path.GetTempPath();
+            }
+            else
+                expected["TMPDIR"] = Path.GetTempPath();
 
-            var defaultHost = DotnetSdkHostPin.DefaultWindowsHost();
+            var defaultHost = DotnetSdkHostPin.DefaultHost();
             var exact = defaultHost is not null &&
                         comparer.Equals(pin.ExecutablePath, Path.GetFullPath(defaultHost)) &&
                         comparer.Equals(info.FileName, pin.ExecutablePath) &&

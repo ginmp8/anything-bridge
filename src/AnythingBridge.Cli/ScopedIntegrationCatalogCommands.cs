@@ -11,7 +11,7 @@ internal static class ScopedIntegrationCatalogCommands
         "  anything gateway-catalog init <absolute-catalog-file> --confirm\n" +
         "  anything gateway-catalog list <absolute-catalog-file>\n" +
         "  anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm\n" +
-        "  anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-windows-dotnet-sha256> --confirm\n" +
+        "  anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm\n" +
         "  anything gateway-catalog register-git <absolute-catalog-file> <id> <absolute-schema-registry-file> <schema-id> <absolute-repository-root> --confirm\n" +
         "  anything gateway-catalog enable <absolute-catalog-file> <id> --confirm\n" +
         "  anything gateway-catalog disable <absolute-catalog-file> <id> --confirm\n" +
@@ -83,7 +83,7 @@ internal static class ScopedIntegrationCatalogCommands
                 if (!ValidDigest(sdkHash))
                     return await InvalidAsync(error);
                 // No caller-provided .NET executable or project/build args.
-                var standardHost = DotnetSdkHostPin.DefaultWindowsHost();
+                var standardHost = DotnetSdkHostPin.DefaultHost();
                 if (standardHost is null ||
                     await DotnetSdkHostPin.TryCreateAsync(standardHost, sdkHash, token) is not { } pin)
                     return await DeniedAsync(error);

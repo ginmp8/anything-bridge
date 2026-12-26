@@ -20,12 +20,12 @@ generated file and turn it into commands.
 | Generator | MCP tool | Adapter |
 | --- | --- | --- |
 | `gh` | `github_repository_metadata` | Fixed `gh repo view github.com/<owner>/<repo> --json name,description,url,visibility,isPrivate,defaultBranchRef`; the executable, account and repository are exact operator-selected pins. |
-| `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard administrator-managed Windows host. Generated integration registration remains Windows-only in this slice. |
+| `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard Windows or Debian/Linux host (`/usr/share/dotnet/dotnet` on Linux). |
 | `git` plus a reviewed registry record for `rev-list` | `git_recent_first_parent_commits` | Existing typed `GitHeadProbe` adapter runs fixed `git -C <pinned-root> --no-pager --no-optional-locks rev-list --first-parent --max-count=5 HEAD --` with the standard Git host. |
 
-The scoped generated .NET adapter rejects non-Windows hosts before process
-start. This is separate from the standalone pinned .NET inventory route tested
-on Debian/Linux.
+The scoped generated .NET adapter accepts only the reviewed standard host for
+the current Windows or Debian/Linux platform. Unsupported platforms fail
+before process start. The operation remains the fixed `--list-sdks` inventory.
 
 All three operations take **no caller arguments**. Nested flags like `repo`
 or `owner`, unexpected properties, arbitrary command names, unsupported
@@ -143,11 +143,12 @@ only an inert local metadata-producing subprocess at the start seam; it
 uses no live account. The reviewed Git fixture creates one local commit in a
 temporary repository, pins `/usr/bin/git`, then calls the production CLI over
 stdio through the official SDK client. It uses no remote, account, or
-credentials. The focused .NET SDK test exercises the actual standard Windows
-or Debian/Linux host through the bounded runner and official C# MCP SDK stdio
-client. It checks missing, malformed and wrong pins before server startup,
-fixed tool discovery and arguments, a successful inventory, executable drift,
-malformed and oversized output, and cancellation. Other platforms are not
+credentials. The focused .NET SDK test exercises the actual generated
+production stdio CLI with the standard Windows or Debian/Linux host through
+the bounded runner and an independent official C# MCP SDK client. It checks
+missing, malformed and wrong pins, denied grants, fixed tool discovery and
+arguments, a successful inventory, executable drift, malformed and oversized
+output, and cancellation. Other platforms are not
 claimed as supported. The tests exercise the exact closed contract and
 scope/authorization negatives, including a grant change between list and
 call; consult exact CI results before claiming execution/pass.

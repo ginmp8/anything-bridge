@@ -76,24 +76,27 @@ internal static class ScopedIntegrationCatalogCommandTests
               !renewed.Enabled,
             "registering the same ID again creates a fresh disabled generation with a different binding");
 
-        // Dotnet registration can only take a sha for the existing standard
-        // Windows host, not an executable path, command, or project.
+        // Dotnet registration takes only a sha for the reviewed platform host,
+        // not an executable path, command, or project.
         check((await RunAsync(["gateway-catalog", "register-dotnet", catalog, "sdk", ghPath, sha, "--confirm"])).Exit == 2,
             "dotnet registration rejects an arbitrary executable path");
-        if (DotnetSdkHostPin.DefaultWindowsHost() is { } standardHost && File.Exists(standardHost))
+        if (DotnetSdkHostPin.DefaultHost() is { } standardHost && File.Exists(standardHost) &&
+            (!OperatingSystem.IsLinux() || LinuxRegularFile.TryGetIdentity(standardHost, out _)))
         {
             await using var stream = new FileStream(standardHost, FileMode.Open, FileAccess.Read, FileShare.Read);
             var expected = Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant();
+            check((await RunAsync(["gateway-catalog", "register-dotnet", catalog, "wrong-pin", new string('0', 64), "--confirm"])).Exit != 0,
+                "dotnet registration rejects a mismatched standard-host digest");
             var sdk = await RunAsync(["gateway-catalog", "register-dotnet", catalog, "sdk", expected, "--confirm"]);
             var sdkEntry = (await ScopedIntegrationCatalog.ReadAsync(catalog))?.SingleOrDefault(x => x.Id == "sdk");
             check(sdk.Exit == 0 && sdkEntry is { Kind: "dotnet_sdk_inventory", Enabled: false } &&
                   sdkEntry.Sha256 == expected && sdkEntry.Account is null && sdkEntry.Owner is null && sdkEntry.Repository is null,
-                "standard Windows SDK host registration is pinned and disabled with no project scope or execution");
+                "standard platform SDK host registration is pinned and disabled with no project scope or execution");
         }
         else
         {
             check((await RunAsync(["gateway-catalog", "register-dotnet", catalog, "sdk", sha, "--confirm"])).Exit != 0,
-                "dotnet adapter cannot be registered without the supported standard Windows host");
+                "dotnet adapter cannot be registered without the supported standard platform host");
         }
     }
 

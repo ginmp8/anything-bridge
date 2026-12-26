@@ -33,7 +33,7 @@ internal sealed class DotnetSdkHostPin
         return OperatingSystem.IsLinux() ? "/usr/share/dotnet/dotnet" : null;
     }
 
-    // Existing generated-integration registration remains Windows-only in this slice.
+    // Kept for Windows-specific acceptance fixtures; scoped inventory uses DefaultHost.
     internal static string? DefaultWindowsHost() => OperatingSystem.IsWindows() ? DefaultHost() : null;
 
     internal static async Task<DotnetSdkHostPin?> TryCreateAsync(

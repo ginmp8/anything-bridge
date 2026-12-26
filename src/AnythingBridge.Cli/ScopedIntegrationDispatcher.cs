@@ -130,9 +130,9 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
         ScopedIntegration integration,
         CancellationToken cancellationToken)
     {
-        // Registration is restricted to the standard Windows installation. Repeat
-        // that check here so a hand-edited catalog cannot select another host.
-        var standardHost = DotnetSdkHostPin.DefaultWindowsHost();
+        // Repeat the reviewed per-platform host check so a hand-edited catalog
+        // cannot select another executable or a host from another platform.
+        var standardHost = DotnetSdkHostPin.DefaultHost();
         if (standardHost is null ||
             integration.Account is not null ||
             integration.Owner is not null ||

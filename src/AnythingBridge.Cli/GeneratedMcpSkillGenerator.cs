@@ -42,7 +42,7 @@ internal static class GeneratedMcpSkillGenerator
         builder.AppendLine(contract.Kind switch
         {
             GeneratedMcpKind.GitHubRepositoryMetadata => "Read metadata for the one GitHub.com repository selected and pinned by the local operator.",
-            GeneratedMcpKind.DotnetSdkInventory => "List SDKs from the standard Windows .NET host pinned by the local operator.",
+            GeneratedMcpKind.DotnetSdkInventory => "List SDKs from the standard Windows or Debian/Linux .NET host pinned by the local operator.",
             GeneratedMcpKind.GitRecentFirstParentCommits => "Read up to five recent first-parent commit IDs from the one local Git repository pinned by the local operator.",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         });

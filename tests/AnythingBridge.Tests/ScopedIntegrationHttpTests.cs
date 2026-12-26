@@ -68,13 +68,15 @@ internal static class ScopedIntegrationHttpTests
 
         string dotnetPath;
         string dotnetSha;
-        if (OperatingSystem.IsWindows())
+        var standardDotnetHost = DotnetSdkHostPin.DefaultHost();
+        var hasSupportedDotnetHost = standardDotnetHost is not null && File.Exists(standardDotnetHost) &&
+            (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() &&
+                LinuxRegularFile.TryGetIdentity(standardDotnetHost, out _));
+        if (OperatingSystem.IsWindows() && !hasSupportedDotnetHost)
+            throw new InvalidOperationException("The standard Windows dotnet host is missing.");
+        if (hasSupportedDotnetHost)
         {
-            dotnetPath = DotnetSdkHostPin.DefaultWindowsHost() ?? throw new InvalidOperationException(
-                "Windows must expose the standard Program Files dotnet host for this fixture.");
-            dotnetPath = Path.GetFullPath(dotnetPath);
-            if (!File.Exists(dotnetPath))
-                throw new InvalidOperationException("The standard Windows dotnet host is missing.");
+            dotnetPath = Path.GetFullPath(standardDotnetHost!);
             dotnetSha = await HashFileAsync(dotnetPath, token);
         }
         else
@@ -250,17 +252,17 @@ internal static class ScopedIntegrationHttpTests
                     "receipt operation IDs are rejected with HTTP 400 and never reach a backend");
             }
 
-            if (OperatingSystem.IsWindows())
+            if (hasSupportedDotnetHost)
             {
                 var sdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
                 check(IsDotnetSuccess(sdk, dotnetSha) && dotnetRunner.HasOnlyFixedRealInvocation,
-                    "Windows B executes only the pinned standard dotnet --list-sdks host and returns its hashed inventory");
+                    "B executes only the pinned standard platform dotnet --list-sdks host and returns its hashed inventory");
             }
             else
             {
                 var deniedSdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
                 check(IsGenericDenial(deniedSdk) && dotnetRunner.Calls == 0,
-                    "non-Windows dotnet descriptor is denied before any process launch");
+                    "unsupported-host dotnet descriptor is denied before any process launch");
             }
 
             // Same ID and same generation, but the catalog changes the pinned
@@ -381,12 +383,12 @@ internal static class ScopedIntegrationHttpTests
                   Volatile.Read(ref ghStarts) == 8 && invalidGhStartInfo == 0,
                 "new generation requires its own grant and still reaches the real validated adapter");
 
-            if (OperatingSystem.IsWindows())
+            if (hasSupportedDotnetHost)
                 check(dotnetRunner.Calls == 1 && dotnetRunner.HasOnlyFixedRealInvocation,
                     "the .NET runner executed exactly one fixed real standard-host inventory call");
             else
                 check(dotnetRunner.Calls == 0,
-                    "the non-Windows test never launches its inert .NET descriptor");
+                    "the unsupported-host test never launches its inert .NET descriptor");
 
             // Hold exactly one authorized SDK dispatch before the real adapter.
             // The independent B call must be rejected rather than queued, while
@@ -683,6 +685,8 @@ internal static class ScopedIntegrationHttpTests
                 expectedEnvironment["TEMP"] = Path.GetTempPath();
                 expectedEnvironment["TMP"] = Path.GetTempPath();
             }
+            else
+                expectedEnvironment["TMPDIR"] = Path.GetTempPath();
 
             var exact = comparer.Equals(startInfo.FileName, pin.ExecutablePath) &&
                         comparer.Equals(startInfo.WorkingDirectory, Path.GetDirectoryName(pin.ExecutablePath)) &&

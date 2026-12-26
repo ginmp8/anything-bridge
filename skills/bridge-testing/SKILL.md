@@ -27,7 +27,7 @@ dotnet run --project tests/AnythingBridge.Tests --configuration Release -- --rev
 
 This runs the production stdio server against a disposable local Git repository and credential-free test grant, checking an ungranted denial, exact tool discovery, successful first-parent history, invalid-input denials, and revocation. It is portable to supported Linux Git hosts. The separate `--git-head-e2e` path is Windows-gated and must not be reported as passed on Linux. Neither path proves external client pairing, live GitHub access, or production authorization.
 
-The full suite exercises generated .NET denial before process start on non-Windows. The focused Windows-only host gate is a separate result and is not established by that denial.
+The focused generated .NET stdio fixture uses the actual pinned standard Windows or Debian/Linux host with the official C# MCP client and checks denied and permitted grants, wrong pins, and the fixed invocation. Unsupported platforms deny before process start. Report host evidence only for the platform actually exercised.
 
 The broader credential-free suite also starts its own `fixture/approved` stdio fixture, rejects a repository override, checks that an empty call dispatches once, verifies a redacted backend denial, and covers expired/revoked HTTP clients. Never replace these fixtures with a live account.
 
