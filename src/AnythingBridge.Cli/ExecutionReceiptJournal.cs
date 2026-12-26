@@ -26,6 +26,34 @@ internal sealed class ExecutionReceiptJournal : IDisposable
     private const int MaximumRecords = 128;
     private const int MaximumOperations = MaximumRecords / 2;
     private const long MaximumJournalLength = HeaderLength + (long)MaximumRecords * RecordLength;
+    internal const int Capacity = MaximumOperations;
+
+    internal static ReceiptCapacitySnapshot InspectReadOnly(FileStream stream, bool scoped)
+    {
+        ValidateLength(stream.Length);
+        var records = (int)((stream.Length - HeaderLength) / RecordLength);
+        Span<byte> header = stackalloc byte[HeaderLength];
+        stream.Position = 0;
+        stream.ReadExactly(header);
+        ValidateHeader(header, scoped);
+
+        var receipts = new Dictionary<Guid, Receipt>();
+        Span<byte> bytes = stackalloc byte[RecordLength];
+        var applied = 0;
+        for (var index = 0; index < records; index++)
+        {
+            stream.ReadExactly(bytes);
+            var record = ParseRecord(bytes, (ulong)index + 1);
+            ApplyLoadedRecord(receipts, ref applied, record);
+        }
+
+        var pending = receipts.Values.Count(receipt => receipt.State == ExecutionReceiptState.Pending);
+        if (records + pending > MaximumRecords)
+            throw new InvalidDataException("Receipt journal has insufficient reserved recovery capacity.");
+        return new ReceiptCapacitySnapshot(Capacity, receipts.Count, Capacity - receipts.Count, pending,
+            receipts.Values.Count(receipt => receipt.State == ExecutionReceiptState.Completed),
+            receipts.Values.Count(receipt => receipt.State == ExecutionReceiptState.Interrupted));
+    }
 
     private static readonly byte[] HeaderMagic = "ABRJ"u8.ToArray();
     private static readonly byte[] RecordMagic = "ABRR"u8.ToArray();
@@ -192,7 +220,7 @@ internal sealed class ExecutionReceiptJournal : IDisposable
             {
                 _stream.ReadExactly(recordBytes);
                 var record = ParseRecord(recordBytes, expectedSequence: (ulong)index + 1);
-                ApplyLoadedRecord(record);
+                ApplyLoadedRecord(_receipts, ref _recordCount, record);
             }
 
             _stream.Position = _stream.Length;
@@ -217,31 +245,31 @@ internal sealed class ExecutionReceiptJournal : IDisposable
         }
     }
 
-    private void ApplyLoadedRecord(ParsedRecord record)
+    private static void ApplyLoadedRecord(Dictionary<Guid, Receipt> receipts, ref int recordCount, ParsedRecord record)
     {
-        if (record.Sequence != (ulong)_recordCount + 1)
+        if (record.Sequence != (ulong)recordCount + 1)
             throw new InvalidDataException("Receipt journal sequence is invalid.");
 
         switch (record.State)
         {
             case ExecutionReceiptState.Pending:
-                if (_receipts.Count >= MaximumOperations)
+                if (receipts.Count >= MaximumOperations)
                     throw new InvalidDataException("Receipt journal exceeds its operation limit.");
-                if (!_receipts.TryAdd(record.OperationId,
+                if (!receipts.TryAdd(record.OperationId,
                         new Receipt(record.ClientId, ExecutionReceiptState.Pending)))
                     throw new InvalidDataException("Receipt operation was admitted more than once.");
                 break;
             case ExecutionReceiptState.Completed:
             case ExecutionReceiptState.Interrupted:
-                if (!_receipts.TryGetValue(record.OperationId, out var prior) ||
+                if (!receipts.TryGetValue(record.OperationId, out var prior) ||
                     prior.ClientId != record.ClientId || prior.State != ExecutionReceiptState.Pending)
                     throw new InvalidDataException("Receipt journal contains an invalid state transition.");
-                _receipts[record.OperationId] = new Receipt(record.ClientId, record.State);
+                receipts[record.OperationId] = new Receipt(record.ClientId, record.State);
                 break;
             default:
                 throw new InvalidDataException("Receipt journal state is invalid.");
         }
-        _recordCount++;
+        recordCount++;
     }
 
     private void AppendRecord(ExecutionReceiptState state, Guid clientId, Guid operationId)
@@ -406,3 +434,6 @@ internal sealed class ExecutionReceiptJournal : IDisposable
     private sealed record ParsedRecord(
         ulong Sequence, ExecutionReceiptState State, Guid ClientId, Guid OperationId);
 }
+
+internal sealed record ReceiptCapacitySnapshot(int Capacity, int Occupied, int Remaining,
+    int Pending, int Completed, int Interrupted);

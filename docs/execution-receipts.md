@@ -22,6 +22,24 @@ state exclusively, checks storage and permissions, and durably marks surviving
 pending operations interrupted. Missing, invalid, inaccessible or locked state
 must fail closed; starting the service must not recreate it.
 
+On Linux, an operator can inspect aggregate capacity without opening the recovery
+path:
+
+```text
+anything http-receipt-status <absolute-directory>
+anything scoped-http-receipt-status <absolute-directory>
+```
+
+The command takes a nonblocking exclusive lock compatible with the journal writer,
+validates the existing protected journal, and returns schema-versioned JSON counts
+only (`mode`, `capacity`, `occupied`, `remaining`, `pending`, `completed`, and
+`interrupted`). It does not mark pending receipts interrupted. A missing journal,
+wrong mode, malformed journal, active writer, or unsupported platform fails closed.
+Inspection is currently supported only on Linux; Windows and other platforms return
+an explicit unsupported-platform error. Counts do not establish whether an external
+effect occurred. No receipt identifiers, client identifiers, paths, contents, or
+credentials are returned.
+
 For legacy `serve-http`, unset the environment variable to retain existing
 unkeyed behavior. Scoped receipts remain disabled by default and its operation
 header receives HTTP 400. Enable them only with

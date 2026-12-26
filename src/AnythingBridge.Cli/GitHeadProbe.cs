@@ -457,6 +457,7 @@ internal static class LinuxRegularFile
     // Linux x86-64 and arm64 use the asm-generic open flag values. Other
     // architectures are not advertised by this adapter; fail closed on them.
     private const int NonBlockingNoFollowCloseOnExec = 0x800 | 0x20000 | 0x80000;
+    private const int LockExclusiveNonBlocking = 2 | 4;
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct Statx
@@ -477,6 +478,9 @@ internal static class LinuxRegularFile
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
     private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
+    private static extern int Flock(int descriptor, int operation);
 
     private static bool SupportedArchitecture =>
         RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
@@ -524,6 +528,28 @@ internal static class LinuxRegularFile
         {
             if (!TryGetHandleIdentity(descriptor, out var actual) || actual != expected)
                 throw new IOException("Opened file identity changed.");
+            return new FileStream(handle, FileAccess.Read);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    internal static FileStream OpenReadExclusiveNonBlocking(string path, Identity expected)
+    {
+        if (!SupportedArchitecture)
+            throw new IOException("Regular-file identity is unavailable on this Linux architecture.");
+        var descriptor = Open(path, NonBlockingNoFollowCloseOnExec);
+        if (descriptor < 0)
+            throw new IOException("Cannot open regular file.");
+        var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        try
+        {
+            if (!TryGetHandleIdentity(descriptor, out var actual) || actual != expected ||
+                Flock(descriptor, LockExclusiveNonBlocking) != 0)
+                throw new IOException("Regular file is locked or its identity changed.");
             return new FileStream(handle, FileAccess.Read);
         }
         catch

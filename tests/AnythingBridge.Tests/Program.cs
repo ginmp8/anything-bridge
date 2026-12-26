@@ -162,6 +162,24 @@ if (args is ["--scoped-read-file-tests-only", var kind])
     }
 }
 
+if (args is ["--receipt-capacity-inspection-tests-only"])
+{
+    var capacityRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-receipt-inspection-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(capacityRoot);
+    var capacityChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.HttpReceiptCapacityInspectionTests.RunAsync((condition, description) =>
+        {
+            if (!condition) throw new InvalidOperationException("Failed: " + description);
+            capacityChecks++;
+        }, capacityRoot);
+        Console.WriteLine($"All {capacityChecks} receipt capacity inspection checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(capacityRoot, recursive: true); }
+}
+
 if (args is ["--scoped-integration-http-tests-only"])
 {
     var scopeRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-scoped-http-" + Guid.NewGuid().ToString("N"));
@@ -1022,6 +1040,7 @@ try
     await AnythingBridge.Tests.ProcessWaitBoundedTests.RunAsync(Check);
     await AnythingBridge.Tests.ExecutionReceiptJournalTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.HttpReceiptCapacityInspectionTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptRecoveryTests.VerifyGrantRotationAsync(Check, root);
     await AnythingBridge.Tests.GhHttpBackendTests.RunAsync(Check, root);
     await AnythingBridge.Tests.HttpReceiptGrantRevocationTests.RunAsync(Check, root);

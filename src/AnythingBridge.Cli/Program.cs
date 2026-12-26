@@ -134,6 +134,41 @@ if (args.Length > 0 && args[0] is "init-http-receipts" or "init-scoped-http-rece
     }
 }
 
+if (args.Length > 0 && args[0] is "http-receipt-status" or "scoped-http-receipt-status")
+{
+    var command = args[0];
+    if (args is not [_, var directory])
+    {
+        Console.Error.WriteLine($"Usage: anything {command} <absolute-directory>");
+        return 2;
+    }
+
+    try
+    {
+        var scoped = command == "scoped-http-receipt-status";
+        var snapshot = HttpReceiptStorage.InspectCapacity(directory, scoped);
+        Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            mode = scoped ? "scoped-http" : "http",
+            capacity = snapshot.Capacity,
+            occupied = snapshot.Occupied,
+            remaining = snapshot.Remaining,
+            pending = snapshot.Pending,
+            completed = snapshot.Completed,
+            interrupted = snapshot.Interrupted
+        }));
+        return 0;
+    }
+    catch (Exception exception) when (exception is ArgumentException or IOException or InvalidDataException or
+        UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException or
+        InvalidOperationException)
+    {
+        Console.Error.WriteLine("HTTP receipt capacity inspection failed.");
+        return 2;
+    }
+}
+
 if (args.Length > 0 && args[0] == "serve-http-scoped")
 {
     if (args.Length < 5 || args[0] != "serve-http-scoped" || args[^1] != "--confirm" ||
@@ -454,7 +489,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + ReviewedSkillCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm | serve-stdio-mcp-reference <absolute-imported-manifest-file> <absolute-client-grant-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + ReviewedSkillCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | http-receipt-status <absolute-directory> | scoped-http-receipt-status <absolute-directory> | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm | serve-stdio-mcp-reference <absolute-imported-manifest-file> <absolute-client-grant-file> --confirm");
                 return 0;
             }
 
@@ -593,7 +628,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | http-receipt-status <absolute-directory> | scoped-http-receipt-status <absolute-directory> | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

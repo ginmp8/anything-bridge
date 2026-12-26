@@ -8,6 +8,31 @@ internal static class HttpReceiptStorage
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
+    internal static ReceiptCapacitySnapshot InspectCapacity(string directory, bool scoped = false)
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("Read-only receipt inspection is supported only on Linux.");
+        var fullDirectory = ValidateLocalAbsoluteDirectory(directory);
+        ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
+        ValidateProtectedDirectory(fullDirectory);
+        EnsureSeparateJournal(fullDirectory, scoped);
+        var path = Path.Combine(fullDirectory, ExecutionReceiptJournal.FileName(scoped));
+        if (!LinuxRegularFile.TryGetIdentity(path, out var identity) ||
+            (identity.Mode & 0xfff) != (ushort)PrivateFileMode)
+            throw new UnauthorizedAccessException("Receipt journal is not a private regular file.");
+
+        using var stream = LinuxRegularFile.OpenReadExclusiveNonBlocking(path, identity);
+        if (!LinuxRegularFile.MatchesPath(path, identity))
+            throw new IOException("Receipt journal identity changed during inspection.");
+        var snapshot = ExecutionReceiptJournal.InspectReadOnly(stream, scoped);
+        ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
+        ValidateProtectedDirectory(fullDirectory);
+        EnsureSeparateJournal(fullDirectory, scoped);
+        if (!LinuxRegularFile.MatchesPath(path, identity))
+            throw new IOException("Receipt journal identity changed during inspection.");
+        return snapshot;
+    }
+
     /// <summary>Explicit initialization: only the final directory and a new journal.</summary>
     internal static void Initialize(string directory, bool scoped = false)
     {
