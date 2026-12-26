@@ -78,8 +78,7 @@ static global tool collection), request-derived authenticated bearer digests,
 exact reauthorization immediately before typed adapter dispatch, and verifies
 actual executable pins at the adapter. The original single-tool endpoint is
 unchanged. File revocation during later adapter preflight or after admission
-is not atomic with execution, and the scoped endpoint does not implement the
-legacy receipt journal or a new external pairing protocol.
+is not atomic with execution. The scoped endpoint has an opt-in, separately initialized [receipt journal](execution-receipts.md); it is not the legacy mode or an external pairing protocol. Receipt state does not establish an external effect.
 
 The generated stdio mode uses the same closed adapter contract for the
 inventory-only generator and dynamic SDK handlers. The separate local

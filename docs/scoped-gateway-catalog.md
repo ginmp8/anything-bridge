@@ -17,6 +17,7 @@ anything gateway-catalog list <absolute-catalog-file>
 anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm
 anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
 anything gateway-catalog register-dotnet-version <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
+anything gateway-catalog register-git <absolute-catalog-file> <id> <absolute-schema-registry-file> <schema-id> <absolute-repository-root> --confirm
 anything gateway-catalog register-git-metadata <absolute-catalog-file> <id> <standard-git-sha256> <absolute-repository-root> --confirm
 anything gateway-catalog enable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog disable <absolute-catalog-file> <id> --confirm
@@ -24,8 +25,12 @@ anything gateway-catalog remove <absolute-catalog-file> <id> --confirm
 ```
 
 Registration checks the selected executable identity without launching it.
-Only the fixed repository metadata, SDK inventory, and SDK version integration kinds
-are accepted. The .NET operator command checks the standard administrator-managed
+The accepted fixed integration kinds are GitHub repository metadata, SDK
+inventory, SDK version, reviewed Git first-parent commit IDs, and Git
+first-parent metadata. The commit-ID route requires an existing reviewed schema
+registry record for the fixed Git adapter; metadata pins the standard Git
+executable and exact repository root. The .NET operator command checks the
+standard administrator-managed
 Windows or Debian/Linux host for the current platform; it does not accept a caller-selected executable, project,
 build/test command, arguments, or execution directory. GH registration pins
 the resolved executable and exact account/owner/repository scope; it does
@@ -39,7 +44,10 @@ grant file are unaffected. A bounded version-1 catalog (32 KiB, at most 16 entri
 The catalog file has exactly `version` and `integrations`; each row has `id`,
 `generation`, `kind`, `enabled`, `executablePath`, and `sha256`, plus
 `account`, `owner`, and `repository` only for `github_repository_metadata`.
-The recognized .NET kinds are `dotnet_sdk_inventory` and `dotnet_sdk_version`;
+The Git kinds are `git_recent_first_parent_commits` (adds `repositoryRoot`,
+`schemaId`, and `schemaSha256`) and `git_recent_first_parent_metadata` (adds
+only `repositoryRoot`). The recognized .NET kinds are `dotnet_sdk_inventory`
+and `dotnet_sdk_version`;
 they have the same closed six-field catalog row shape but distinct kind,
 generation, fingerprint, and exact client grant. No caller argument mapping
 or additional fields are recognized. File parsing validates descriptor shape,
@@ -148,8 +156,10 @@ registered in a global `ToolCollection`. Calls select the current exact
 integration and reauthorize immediately before typed adapter dispatch. The
 repository metadata adapter targets only its operator-pinned CLI, profile,
 account and repository; the .NET adapter targets only the standard Windows or
-Debian/Linux host for the current platform and its fixed `--list-sdks`
-operation. Unsupported platforms fail before process start. Unknown or unauthorized tool IDs
+Debian/Linux host for the current platform and its fixed `--list-sdks` or
+`--version` operation. The Git first-parent adapters use fixed reviewed
+commands against the pinned repository root, not arbitrary Git arguments.
+Unsupported platforms fail before process start. Unknown or unauthorized tool IDs
 and invalid arguments fail closed. No generic shell, caller-selected commands,
 raw stored tokens, or automatic execution authority is added here.
 

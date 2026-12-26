@@ -16,18 +16,30 @@ gateway is required.
    for one root listed unambiguously in complete built-in root help. Its scope
    metadata names the selected root and makes no claim outside that subtree.
 2. **Inventory** holds local executable metadata, not credentials or permissions.
-   Schema 1 remains readable. Schema 2 records inventory trust and source.
+   Legacy schema 1 remains readable; schema 2 records inventory trust and source. A separate [portable v3 inventory](registry-manifests.md) stores closed metadata-only descriptors.
    Updates share a writer lock and atomically replace the live file; a previous
    valid state is available for explicit recovery. Import only replaces inventory.
 3. **Authorization and execution** are separate from inventory and help.
-   The only operation, `github.repository.metadata`, validates the exact
-   repository, the local operator's expected GitHub account, and the executable
-   fingerprint. It uses fixed `gh repo view` arguments and an ephemeral in-process
-   grant rechecked at dispatch. Output and lifetime are bounded.
-4. **Transport** exposes only that operation, with no caller-supplied tool
-   arguments. Stdio trusts the local launcher. HTTP is stateless and accepts a
-   single operator-provisioned bearer token or distinct local client grants on IPv4 loopback. Each server admits
-   one backend call at a time. No transport can broaden the configured repository.
+   The legacy GitHub operation uses fixed `gh repo view` arguments for the
+   exact operator-pinned repository, profile/account and executable fingerprint.
+   The [scoped catalog](scoped-gateway-catalog.md) registers closed GitHub, Git
+   first-parent and standard-host SDK metadata adapters, disabled initially.
+   Separate client bindings require the exact integration ID, generation and
+   scope fingerprint; runtime paths reauthorize before dispatch.
+4. **Transport** keeps legacy single-tool stdio and HTTP separate from the
+   opt-in scoped HTTP gateway and [generated stdio](generated-mcp-stdio.md).
+   Stdio trusts its local launcher; generated/reference mode additionally checks
+   exact local client grants. HTTP stays on literal IPv4 loopback. Scoped HTTP
+   admits at most one POST per bearer and two in total; no arbitrary queue or
+   caller-selected target is accepted.
+5. **Reviewed integrations** include bounded loopback OpenAPI GET, one reviewed
+   MCP reference tool and local notification metadata; each has its own
+   [OpenAPI](reviewed-openapi.md), [reference](reviewed-mcp-reference.md), or
+   [notification](notification-adapter.md) contract.
+6. **Planning, generation and recovery** remain separate. [Capability planning](capability-planning.md)
+   and [reviewed Skill rendering](reviewed-skill-generator.md) create no authority.
+   Optional [execution receipts](execution-receipts.md) reserve operation IDs
+   durably and treat interrupted outcomes as unknown, never automatically replaying them.
 
 Adding a new operation requires a reviewed typed request/response, explicit
 scope and authorization, a fixed executor, and contract tests for allowed and

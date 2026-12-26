@@ -1,0 +1,16 @@
+# Unreleased implementation notes
+
+These are source checkpoints for [PR #29](https://github.com/ginmp8/anything-bridge/pull/29), not a release announcement or a supported-version promise. See the [acceptance matrix](acceptance-matrix.md) for revision-pinned evidence, negative cases, and limitations.
+
+## Reviewed capabilities
+
+- [Discovery and schema inventory](command-schema-inventory.md): bounded passive discovery, explicit reviewed help capture, no authorization from inventory.
+- [Registry](registry-manifests.md) and [scoped gateway](scoped-gateway-catalog.md): separate metadata-only v3 inventory and typed disabled-on-registration catalog, exact per-client grants, dynamic visibility and revocation checks.
+- [Generated MCP](generated-mcp-stdio.md), [reviewed Skill generator](reviewed-skill-generator.md), and [planning](capability-planning.md): closed known adapters and exact metadata, no authority created by rendering or planning.
+- [Reviewed OpenAPI](reviewed-openapi.md), [local MCP reference](reviewed-mcp-reference.md), and [notification metadata](notification-adapter.md): distinct constrained operation contracts.
+- [Runtime receipts](execution-receipts.md): optional keyed dispatch and interruption handling, no automatic replay or inferred external outcome.
+- [Package verification](../.github/packaging.md): native self-contained artifacts, checksums and unsigned SBOM subset with independent consumers.
+
+## Outstanding release boundaries
+
+No release or clean-machine pairing is certified by these notes. Separate live client and setup/removal evidence, stronger process containment after leader exit, authenticated reference identity, isolated project builds and tests, and signed distribution remain open. No capability authorizes arbitrary commands or writes. Keep real credentials and private repository data out of examples and support reports; follow the [security policy](../SECURITY.md).

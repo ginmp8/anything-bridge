@@ -33,15 +33,15 @@ For runtime changes, preserve the boundaries in the [threat model](docs/threat-m
 - Discovery and manifests record local inventory. They do not establish publisher trust or grant execution.
 - Help output and offline adapter inventories are untrusted input for review. They do not authorize tools.
 - A new operation needs a typed request and response, explicit scope and authorization, a fixed executor, and tests for allowed and denied paths.
-- The current MCP operation is fixed to one configured GitHub.com repository. Requests cannot select a different repository.
-- Stdio trusts its local launcher. HTTP stays on literal IPv4 loopback and requires operator-provisioned credentials.
+- The legacy GitHub MCP operation is fixed to one configured repository. The opt-in scoped gateway and generated stdio use separately granted, immutable typed scopes; requests cannot select arbitrary repositories or executables.
+- Stdio trusts its local launcher. Generated and reference stdio require their own exact grants. HTTP stays on literal IPv4 loopback with operator-provisioned credentials.
 - Do not add arbitrary command execution, external network access, or broader transport exposure as an incidental part of a change.
 
 Keep automated tests independent of live accounts and external targets. For authorization changes, include a positive case and relevant denial cases. Do not use real credentials in tests, fixtures, logs, or example output.
 
 ## Integration authoring
 
-The only live integration operation in this snapshot is fixed, read-only GitHub repository metadata through the local GitHub CLI. The OpenAPI and .NET SDK features read supplied data into offline inventories. They do not generate adapters or MCP tools. There is no generic integration-authoring interface yet.
+The legacy integration is fixed read-only GitHub repository metadata. Reviewed fixed Git and .NET adapters, the scoped gateway, bounded local OpenAPI GET, local MCP reference proxy, and notification metadata adapters have separate contracts. Offline inventories remain non-executing. The [reviewed generator](docs/reviewed-skill-generator.md) renders deterministic Skills for supported contracts; [generated MCP stdio](docs/generated-mcp-stdio.md) serves closed reviewed adapters only. There is no generic arbitrary-command integration-authoring interface.
 
 For a proposed operation, describe its exact input and output, permitted scope, authorization source, fixed execution path, and denial behavior. Keep discovery and metadata review separate from execution. Follow the typed request, explicit authorization, fixed executor, and allowed-and-denied test pattern in the [architecture](docs/architecture.md). Do not describe an inventory as a working integration.
 
@@ -59,4 +59,4 @@ For a suspected security issue, follow [SECURITY.md](SECURITY.md). Do not includ
 
 ## Releases
 
-This repository does not publish release notes, a release schedule, a supported-version policy, or a release process. GitHub Actions artifacts are short-lived CI outputs. They are not a promise of a supported or production-ready release.
+The [unreleased implementation notes](docs/unreleased.md) describe verified source checkpoints, not a release. There is no supported-version policy, release schedule, or production support commitment. GitHub Actions artifacts are short-lived CI outputs; the [packaging checks](.github/packaging.md) do not establish a clean installation or publisher authenticity.

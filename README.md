@@ -8,7 +8,7 @@ This repository is an early prototype, **not a production-ready bridge**.
 Start with the [credential-free fixture checks](docs/roadmap.md#reproduce-the-checks).
 The [roadmap issue matrix](docs/roadmap.md#issue-matrix) tracks feature work;
 the [acceptance evidence matrix](docs/acceptance-matrix.md) records pinned
-hosted, local, fixture and runtime results. The
+hosted, local, fixture and runtime results; see [unreleased implementation notes](docs/unreleased.md) for recent changes and remaining acceptance gaps. The
 [portable Skill](skills/anything-bridge/SKILL.md) covers one fixed GitHub
 operation. For an authorized live read, follow the
 [Windows quickstart](docs/windows-quickstart.md). Its development smoke report
@@ -336,10 +336,7 @@ See the [capability planning contract](docs/capability-planning.md). Planning ne
 ## Not implemented
 
 Command discovery is bounded, review-only, and skips aliases and extensions.
-There is no execution of discovered commands, per-resource grants, or
-interactive HTTP pairing.
-Arbitrary command execution, general-purpose generated adapters and application-specific
-Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
+There is no execution of arbitrary discovered commands, interactive HTTP pairing, or caller-selected repository authority. Exact per-client integration bindings are limited to the reviewed scoped gateway. Arbitrary command execution and general-purpose generated adapters are unsupported. The [reviewed Skill generator](docs/reviewed-skill-generator.md) covers specific bounded contracts only. See [parked features](docs/roadmap.md#parked-capabilities).
 The GitHub transports expose only the fixed repository metadata operation.
 The separate `serve-dotnet-sdk-inventory` command is read-only and supports the standard Windows and Debian/Linux SDK hosts. Project
 build/test execution and write operations are unavailable. This prototype does not yet satisfy the
