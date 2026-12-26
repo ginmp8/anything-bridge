@@ -285,6 +285,18 @@ if (args is ["--command-schema-tests-only"])
     }
 }
 
+if (args is ["--docker-azure-classifier-tests-only"])
+{
+    var classifierChecks = 0;
+    await AnythingBridge.Tests.DockerAzureCommandClassifierTests.RunAsync((condition, description) =>
+    {
+        classifierChecks++;
+        if (!condition) throw new Exception("Failed: " + description);
+    });
+    Console.WriteLine($"All {classifierChecks} Docker/Azure classifier checks passed.");
+    return 0;
+}
+
 if (args is ["--reviewed-mcp-tests-only"])
 {
     var reviewedMcpRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-reviewed-mcp-" + Guid.NewGuid().ToString("N"));
@@ -1168,6 +1180,7 @@ try
     SyntheticCliExampleInventoryTests.Run(Check);
     DotnetSlnHelpInventoryTests.Run(Check);
     await AnythingBridge.Tests.CommandSchemaInventoryTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.DockerAzureCommandClassifierTests.RunAsync(Check);
     using (var descriptorOutput = new StringWriter())
     {
         Check(await BridgeCommand.RunAsync(["inventory", "github-metadata-descriptor"], descriptorOutput, TextWriter.Null) == 0 &&

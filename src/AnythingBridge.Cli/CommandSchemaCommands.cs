@@ -5,10 +5,11 @@ namespace AnythingBridge;
 
 internal static class CommandSchemaCommands
 {
-    internal const string Usage = "command-schema <detect|capture-help|capture-version|create|show|check|registry> ...";
+    internal const string Usage = "command-schema <detect|classify|capture-help|capture-version|create|show|check|registry> ...";
     private const string Help = "Usage:\n" +
         "  anything command-schema detect --executable <absolute-path>\n" +
         "  anything command-schema detect --name <name> --approved-path-entry <absolute-directory>... --approve-path-candidates\n" +
+        "  anything command-schema classify <docker|az> <command-shape...>\n" +
         "  anything command-schema capture-help <absolute-executable> <sha256> <new-absolute-capture-file> --confirm-code-execution -- <command...> --help\n" +
         "  anything command-schema capture-version <absolute-executable> <sha256> <new-absolute-capture-file> --confirm-code-execution\n" +
         "  anything command-schema create <new-absolute-schema-file> <capture-file>... [--corrections <absolute-file>]\n" +
@@ -40,6 +41,8 @@ internal static class CommandSchemaCommands
                 return await DetectExplicitAsync(executablePath, output, error);
             if (args.Length >= 6 && args[0] == "command-schema" && args[1] == "detect" && args[2] == "--name")
                 return await DetectApprovedPathAsync(args, output, error);
+            if (args.Length >= 3 && args[0] == "command-schema" && args[1] == "classify")
+                return await DockerAzureCommandClassifier.RunAsync(args, output, error);
             if (args.Length >= 8 && args[0] == "command-schema" && args[1] == "capture-help")
                 return await CaptureHelpAsync(args, output, error);
             if (args is ["command-schema", "capture-version", var versionPath, var versionHash,

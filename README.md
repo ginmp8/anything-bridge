@@ -138,6 +138,15 @@ passes request cancellation through registry, executable and profile reads.
 No live account was used
 for fixture validation.
 
+## Passive Docker/Azure operation classification (#23)
+
+`command-schema classify <docker|az> <command-shape...>` reviews exact literal
+argv shapes without launching the named CLI. It distinguishes recognized
+read-only shapes from denied write, destructive, privileged and credential-sensitive
+shapes, rejects unknown or malformed input, and grants no execution. See the
+[Docker/Azure classification guide](docs/docker-azure-command-classification.md).
+Live CLI validation and scoped adapters remain outstanding.
+
 ## Read-only desktop notification adapter (#16)
 
 Anything Bridge includes a reviewed Linux adapter for Debian

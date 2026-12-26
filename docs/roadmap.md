@@ -65,7 +65,7 @@ The remaining operation below is deferred. Issue #26 provides planning only; it 
 
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
-| #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
+| #23 | Docker and Azure CLI | [Passive fixed-shape classification](docker-azure-command-classification.md) available; live opt-in adapters with tested dispatch and side-effect controls remain deferred |
 | #26 | [Read-only capability planning](capability-planning.md) | Deterministic selection/refusal against reviewed scoped catalog; grant evaluation and execution remain deferred |
 
 The reference projects listed in the issue have not yet been comprehensively
