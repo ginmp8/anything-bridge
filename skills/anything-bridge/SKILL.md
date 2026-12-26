@@ -7,11 +7,7 @@ description: Use Anything Bridge to inspect supported local CLI inventory, revie
 
 Use this index to select a companion skill for a concrete task:
 
-- [CLI discovery](../cli-discovery/SKILL.md) for passive executable and help inventory.
-- [MCP generation](../mcp-generator/SKILL.md) for the fixed reviewed adapters.
-- [Security](../bridge-security/SKILL.md) for consent, scope, grants, and denial behavior.
-- [Testing](../bridge-testing/SKILL.md) for deterministic fixture checks and package validation.
-- [Runtime](../bridge-runtime/SKILL.md) for host prerequisites, launch modes, and platform limits.
+- Companion skills: [CLI discovery](https://github.com/ginmp8/anything-bridge/tree/main/skills/cli-discovery), [MCP generation](https://github.com/ginmp8/anything-bridge/tree/main/skills/mcp-generator), [security](https://github.com/ginmp8/anything-bridge/tree/main/skills/bridge-security), [testing](https://github.com/ginmp8/anything-bridge/tree/main/skills/bridge-testing), and [runtime](https://github.com/ginmp8/anything-bridge/tree/main/skills/bridge-runtime). For offline use, this skill's [local contract](references/contract.md) summarizes the shared boundaries.
 
 ## Activation and boundaries
 
@@ -23,7 +19,7 @@ Do not use this skill for arbitrary shell execution, unreviewed command dispatch
 
 Passive `discover gh`, `list`, command-schema detection, and generated contract output do not grant execution. `register gh` persists local inventory. Reviewed schema registration and gateway-catalog registration persist separate operator state. Enabling a catalog item and provisioning its exact client grant are distinct explicit authorization steps. Ask for authorization before any persistent registration, enablement, grant change, or live operation unless the user already authorized that exact action.
 
-The fixed generated adapters cover GitHub repository metadata, standard Windows or Debian/Linux .NET SDK inventory, and reviewed Git first-parent history. The separate [reviewed OpenAPI adapter](../../docs/reviewed-openapi.md) supports one typed, explicitly reviewed GET on a pinned IPv4 loopback origin, with a separate expiring/revocable grant. The [reviewed MCP reference adapter](../../docs/reviewed-mcp-reference.md) supports one imported closed-scalar tool on one trusted local loopback endpoint, through a separate stdio server and an exact per-client grant. Its server identity is self-reported; do not claim process authentication or infer harmless behavior from hints. Neither surface accepts caller-selected argv or arbitrary endpoints. Never infer general CLI execution or external client compatibility.
+The fixed generated adapters cover GitHub repository metadata, standard Windows or Debian/Linux .NET SDK inventory, and reviewed Git first-parent history. The separate reviewed OpenAPI adapter supports one typed, explicitly reviewed GET on a pinned IPv4 loopback origin, with a separate expiring/revocable grant. The reviewed MCP reference adapter supports one imported closed-scalar tool on one trusted local loopback endpoint, through a separate stdio server and an exact per-client grant. Its server identity is self-reported; do not claim process authentication or infer harmless behavior from hints. Neither surface accepts caller-selected argv or arbitrary endpoints. Never infer general CLI execution or external client compatibility. See the [offline operation contract](references/contract.md); canonical source: [OpenAPI](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/reviewed-openapi.md), [MCP reference](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/reviewed-mcp-reference.md).
 
 ## Existing GitHub CLI workflow
 
@@ -34,8 +30,8 @@ Preserve the earlier hand-written workflow when the task specifically targets GH
 - Legacy `serve-stdio <registered-sha256> <account> <owner> <repository> --confirm` exposes one fixed no-argument metadata tool to a trusted local launcher. Stdio does not authenticate a remote client.
 - Legacy `serve-http <port> <registered-sha256> <account> <owner> <repository> --confirm` is an authenticated IPv4-loopback endpoint. Keep its bearer out of argv, files, logs, and chat; never proxy it or expose it beyond loopback.
 
-Use [the Windows quickstart](../../docs/windows-quickstart.md) for exact host setup and cleanup. The split adds companion skills for discovery, generation, security, testing, and runtime; it retains these GH operation rules and does not change the bridge implementation.
+Use the [offline operation contract](references/contract.md) for the portable summary. Canonical Windows quickstart: [source](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/windows-quickstart.md). This skill retains these GH operation rules and does not change the bridge implementation.
 
 ## Version and references
 
-The source snapshot uses .NET 10 (`global.json` requests 10.0.100 with latest-feature roll-forward). Generated MCP descriptors are contract version 1; command-schema registry is version 1; portable inventory manifest is version 3. These are format versions, not release promises. Start with the [CLI help implementation](../../src/AnythingBridge.Cli/Program.cs), [generated stdio contract](../../docs/generated-mcp-stdio.md), and [roadmap evidence](../../docs/roadmap.md).
+The source snapshot uses .NET 10 (`global.json` requests 10.0.100 with latest-feature roll-forward). Generated MCP descriptors are contract version 1; command-schema registry is version 1; portable inventory manifest is version 3. These are format versions, not release promises. See the [offline operation contract](references/contract.md). Canonical source: [CLI help](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/src/AnythingBridge.Cli/Program.cs), [generated stdio contract](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/generated-mcp-stdio.md), and [roadmap evidence](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/roadmap.md).

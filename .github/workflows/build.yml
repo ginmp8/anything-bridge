@@ -25,6 +25,22 @@ jobs:
       - run: dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
       - name: Validate offline dependency provenance fixtures
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} .github/scripts/dependency_provenance_fixtures.py
+      - name: Validate and export all standalone skills
+        if: runner.os == 'Linux'
+        run: |
+          python3 tests/skills/validate.py
+          mkdir -p skill-artifact
+          for skill in anything-bridge cli-discovery mcp-generator bridge-security bridge-testing bridge-runtime; do
+            python3 tests/skills/package.py "$skill" "skill-artifact/$skill.zip" || exit 1
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: runner.os == 'Linux'
+        with:
+          name: portable-skill-${{ github.sha }}
+          path: skill-artifact/*.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
       - name: Require real Git HEAD MCP evidence on Windows
         if: runner.os == 'Windows'
         run: dotnet run --project tests/AnythingBridge.Tests --no-restore --no-build --configuration Release -- --git-head-e2e
@@ -126,3 +142,21 @@ jobs:
           BUILD_SHA: ${{ github.sha }}
           RUNNER_ARCH: ${{ runner.arch }}
         run: python3 .github/scripts/consume-macos-package.py packaged-artifact
+
+  portable-skill-consumer:
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: portable-skill-${{ github.sha }}
+          path: downloaded-skill
+      - name: Validate downloaded skill archive independently
+        run: |
+          for skill in anything-bridge cli-discovery mcp-generator bridge-security bridge-testing bridge-runtime; do
+            python3 tests/skills/consume.py "$skill" "downloaded-skill/$skill.zip" --source-match || exit 1
+          done

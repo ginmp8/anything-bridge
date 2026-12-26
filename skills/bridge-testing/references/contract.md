@@ -1,0 +1,9 @@
+# Offline testing contract
+
+Use credential-free fixtures. Never substitute a live account, weaken assertions, or package raw child/session logs. The generated Git workflow uses a disposable local repository and test grant; it checks denial, tool discovery, first-parent history, invalid input, and revocation. Windows-only paths must not be reported as passed elsewhere. Report only host/platform paths exercised; fixtures do not prove production client pairing or account success.
+
+For local HTTP and MCP reference coverage, use the repository test suite's inert loopback fixtures. Check denied and permitted requests, expiry/revocation, schema drift, closed input, redirect rejection, output bounds, per-client grants, same-session pin checks, structured output, denial before contact, removal, and cancellation as applicable.
+
+`python3 tests/skills/validate.py` checks source metadata, exact package members/bytes, deterministic archives, local links, and declared workflow evidence using the standard library. `python3 tests/skills/package.py bridge-testing /path/to/new/bridge-testing.zip` exports one skill and refuses an existing destination. `python3 -m zipfile -t` checks an exported ZIP independently. These checks establish archive/source integrity only; they do not install the skill or establish native agent-host activation or acceptance.
+
+Canonical suite instructions: [roadmap](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/roadmap.md), [generated stdio verification](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/generated-mcp-stdio.md#verification-and-remaining-boundaries), and [MCP reference verification](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/reviewed-mcp-reference.md).

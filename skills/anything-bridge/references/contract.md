@@ -1,0 +1,9 @@
+# Offline operation contract
+
+Use the CLI only from a reviewed checkout and confirm current `anything --help`. Discovery and descriptor generation are passive; registration writes operator state. Enabling an integration, creating a client grant, launching a service, or reading a live account are separate actions and need exact operator authorization.
+
+Supported fixed generated adapters cover GitHub repository metadata, Windows or Debian/Linux .NET SDK inventory, and reviewed Git first-parent history. Caller input cannot select arbitrary argv, endpoints, accounts, repositories, or grants. Reviewed OpenAPI permits one typed GET at a pinned IPv4 loopback origin. Imported MCP reference tools require a trusted exact loopback endpoint and separate owner-private per-client grants. Reference identity is self-reported, not process-authenticated.
+
+The legacy GH workflow uses a registered executable hash. `inspect-gh` inventories bounded recognized help/version behavior; `repo-view` is a one-shot read for the exact authorized account, owner, and repository. Legacy stdio does not authenticate a remote client. HTTP is IPv4 loopback only; keep bearer material out of argv, files, logs, and chat.
+
+Inventory hashes do not prove publisher trust or make execution atomic. Grants are not tamper-proof audit anchors or OS-start barriers. Report only the operation, transport, host, and platform actually verified. Canonical detailed docs live at [generated stdio](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/generated-mcp-stdio.md), [security model](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/threat-model.md), and [Windows quickstart](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/windows-quickstart.md); internet access is optional and not needed for this summary.
