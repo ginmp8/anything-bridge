@@ -19,7 +19,7 @@ internal static class CapabilityPlanner
         WriteIndented = true
     };
 
-    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|git_recent_first_parent_commits> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file>";
+    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|git_recent_first_parent_commits> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -32,14 +32,14 @@ internal static class CapabilityPlanner
 
         if (args is ["auto", "--help"] or ["auto", "-h"])
         {
-            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file>");
+            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]");
             return 0;
         }
 
-        if (args is ["auto", var autoCapability, var autoCatalogPath, var contractPath] &&
-            Path.IsPathFullyQualified(autoCatalogPath) && Path.IsPathFullyQualified(contractPath))
+        if (args.Length >= 4 && args[0] == "auto" && Path.IsPathFullyQualified(args[2]) &&
+            Path.IsPathFullyQualified(args[3]) && TryReadSourceOptions(args, out var mcpPath, out var notificationPath))
         {
-            var autoResult = await CreateAutoAsync(autoCapability, autoCatalogPath, contractPath, cancellationToken);
+            var autoResult = await CreateAutoAsync(args[1], args[2], args[3], mcpPath, notificationPath, cancellationToken);
             await output.WriteLineAsync(JsonSerializer.Serialize(autoResult, JsonOptions));
             return 0;
         }
@@ -57,7 +57,37 @@ internal static class CapabilityPlanner
 
     internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
         string reviewedOpenApiContractPath, CancellationToken cancellationToken = default)
+        => await CreateAutoAsync(capability, catalogPath, reviewedOpenApiContractPath, null, null, cancellationToken);
+
+    internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
+        string reviewedOpenApiContractPath, string? mcpReferencePath, string? notificationManifestPath,
+        CancellationToken cancellationToken = default)
     {
+        // The mandatory catalog is the first authority boundary even for capabilities
+        // that are not supported by the current fixed runtime catalog kinds.
+        if (await ReadCatalogOrNullAsync(catalogPath, cancellationToken) is null)
+            return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                "catalog_invalid_or_unavailable", "The explicitly supplied reviewed catalog is missing, stale, malformed, or unavailable.");
+
+        // Validate every explicitly supplied source that addresses this capability before selecting
+        // a higher-priority candidate, so bad lower-priority state cannot be silently ignored.
+        McpReferenceManifest? suppliedReference = null;
+        if (mcpReferencePath is not null)
+        {
+            suppliedReference = await ReadMcpReferenceAsync(mcpReferencePath, cancellationToken);
+            if (suppliedReference is null)
+                return Refuse(capability, ["independent_mcp_permission_grant", "explicit_operator_consent"], "mcp_reference_invalid_or_stale",
+                    "The explicitly supplied MCP reference inventory is missing, malformed, or unavailable.");
+        }
+        var notificationMatches = notificationManifestPath is not null &&
+                                  (capability is "notification_get_server_information" or "notification_get_capabilities");
+        var notificationState = notificationMatches
+            ? await ReadNotificationAsync(notificationManifestPath!, cancellationToken)
+            : "absent";
+        if (notificationState == "invalid")
+            return Refuse(capability, ["explicit_operator_consent"], "notification_manifest_invalid_or_stale",
+                "The explicitly supplied notification manifest is malformed, revoked, unavailable, or its fixed backend pin is stale.");
+
         // Preserve registry precedence: only a definite absence can move to the reviewed OpenAPI source.
         CapabilityPlan? absentRegistryPlan = null;
         if (TryMap(capability, out _, out _))
@@ -67,14 +97,28 @@ internal static class CapabilityPlanner
             absentRegistryPlan = registry;
         }
 
+        if (suppliedReference is not null)
+        {
+            if (StringComparer.Ordinal.Equals(suppliedReference.Review.ToolName, capability))
+                return Refuse(capability, ["independent_mcp_permission_grant", "explicit_operator_consent"],
+                    "inventory_only_unsupported", "An exact MCP reference is inventory-only metadata; no compatible executable adapter is implemented.");
+        }
+
+        if (notificationState == "valid")
+        {
+            return new CapabilityPlan(1, capability, "candidate",
+                new CapabilityPlanSelection("reviewed_notification_manifest", "1", "notification_read_only",
+                    "notification_gdbus", "exact_active_manifest_and_current_gdbus_pin"),
+                ["explicit_operator_consent"],
+                [new("consent_required", "Explicit operator consent is required before a separate notification read."),
+                 new("read_only_plan", "Planning checked the local manifest and fixed executable fingerprint; it did not access the session bus.")],
+                "not_started");
+        }
+
         const string prefix = "openapi_";
         if (capability.StartsWith(prefix, StringComparison.Ordinal) &&
             ReviewedOpenApiContractStore.IsValidOperationId(capability[prefix.Length..]))
         {
-            // A reviewed API candidate is never promoted when the explicitly supplied registry is invalid.
-            if (await ReadCatalogOrNullAsync(catalogPath, cancellationToken) is null)
-                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
-                    "catalog_invalid_or_unavailable", "The explicitly supplied reviewed catalog is missing, stale, malformed, or unavailable.");
             var contract = await ReviewedOpenApiContractStore.ReadCurrentAsync(reviewedOpenApiContractPath, cancellationToken);
             if (contract is null)
                 return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
@@ -96,7 +140,49 @@ internal static class CapabilityPlanner
         if (absentRegistryPlan is not null) return absentRegistryPlan;
 
         return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"], "no_backend",
-            "No reviewed registry or supported reviewed OpenAPI adapter supports this exact capability.");
+            "No explicitly supplied reviewed executable source supports this exact capability.");
+    }
+
+    private static bool TryReadSourceOptions(string[] args, out string? mcpPath, out string? notificationPath)
+    {
+        mcpPath = null;
+        notificationPath = null;
+        for (var index = 4; index < args.Length; index += 2)
+        {
+            if (index + 1 >= args.Length || !Path.IsPathFullyQualified(args[index + 1])) return false;
+            if (args[index] == "--mcp-reference" && mcpPath is null) mcpPath = args[index + 1];
+            else if (args[index] == "--notification-manifest" && notificationPath is null) notificationPath = args[index + 1];
+            else return false;
+        }
+        return true;
+    }
+
+    private static async Task<McpReferenceManifest?> ReadMcpReferenceAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!OpenApiLocalFiles.TryGetCanonicalPath(path, mustExist: true, out var canonical)) return null;
+            var bytes = await OpenApiLocalFiles.ReadBoundedAsync(canonical, McpReferenceImport.MaximumManifestBytes, cancellationToken);
+            return McpReferenceImport.TryParseManifest(bytes, out var manifest) ? manifest : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (OpenApiLocalFiles.IsExpectedFailure(exception) || exception is JsonException) { return null; }
+    }
+
+    private static async Task<string> ReadNotificationAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!OperatingSystem.IsLinux()) return "invalid";
+            var manifest = await NotificationAdapterManifestStore.ReadAsync(path);
+            if (manifest.Status != "active") return "invalid";
+            var current = await NotificationAdapter.FingerprintExecutableAsync(NotificationAdapterManifestStore.BackendPath, cancellationToken);
+            return current is not null && StringComparer.Ordinal.Equals(current, manifest.BackendSha256) ? "valid" : "invalid";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or
+                                          InvalidOperationException or NotSupportedException or System.Security.SecurityException or NotificationAdapterException)
+        { return "invalid"; }
     }
 
     internal static async Task<CapabilityPlan> CreateAsync(string capability, string catalogPath,

@@ -309,7 +309,7 @@ internal static class McpReferenceImport
         IsSha256(review.SchemaSha256) && IsSha256(review.InputSchemaSha256) && IsSha256(review.OutputSchemaSha256) &&
         IsValidShape(review.InputSchema, allowEmpty: true) && IsValidShape(review.OutputSchema, allowEmpty: false);
 
-    private static bool TryParseManifest(ReadOnlySpan<byte> bytes, out McpReferenceManifest? manifest)
+    internal static bool TryParseManifest(ReadOnlySpan<byte> bytes, out McpReferenceManifest? manifest)
     {
         manifest = null;
         try

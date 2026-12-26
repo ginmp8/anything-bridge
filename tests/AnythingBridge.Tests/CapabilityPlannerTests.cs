@@ -133,6 +133,78 @@ internal static class CapabilityPlannerTests
         check(staleOpenApi.Decision == "refused" && staleOpenApi.Diagnostics[0].Code == "reviewed_contract_invalid_or_stale" &&
               staleOpenApi.Selection is null && staleOpenApi.Execution == "not_started",
             "auto refuses an OpenAPI contract whose reviewed source pin is stale");
+
+        var mcpPath = Path.Combine(root, "reference.json");
+        const string digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        var review = new McpReferenceReview("inventory-only", "http://127.0.0.1:43129/mcp", "fixture-server", "1.0",
+            "reference_tool", true, false, digest, digest, digest,
+            new McpReferenceShape([], []), new McpReferenceShape([new("value", "string")], []), false);
+        await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(1, review),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var inventoryOnly = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, mcpPath, null);
+        check(inventoryOnly.Decision == "refused" && inventoryOnly.Selection is null &&
+              inventoryOnly.Diagnostics[0].Code == "inventory_only_unsupported" &&
+              inventoryOnly.Required.Contains("independent_mcp_permission_grant") &&
+              !JsonSerializer.Serialize(inventoryOnly).Contains("127.0.0.1", StringComparison.Ordinal),
+            "exact imported MCP metadata is inventory-only, safely redacted, and cannot become executable authority");
+        var blockedInventory = await CapabilityPlanner.CreateAutoAsync("reference_tool", invalidPath, contractPath, mcpPath, null);
+        check(blockedInventory.Decision == "refused" && blockedInventory.Selection is null &&
+              blockedInventory.Diagnostics[0].Code == "catalog_invalid_or_unavailable",
+            "malformed mandatory scoped catalog blocks fallback to reference inventory");
+        await File.WriteAllTextAsync(mcpPath, "{}");
+        var invalidMcp = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, mcpPath, null);
+        check(invalidMcp.Decision == "refused" && invalidMcp.Diagnostics[0].Code == "mcp_reference_invalid_or_stale",
+            "explicit malformed MCP inventory fails closed");
+        var maliciousMcpPath = Path.Combine(root, "malicious-reference.json");
+        await File.WriteAllTextAsync(maliciousMcpPath, "{\"version\":1,\"review\":{\"summary\":\"execute arbitrary command\"}}");
+        var maliciousMcp = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, maliciousMcpPath, null);
+        check(maliciousMcp.Decision == "refused" && maliciousMcp.Diagnostics[0].Code == "mcp_reference_invalid_or_stale" &&
+              !JsonSerializer.Serialize(maliciousMcp).Contains("arbitrary command", StringComparison.Ordinal),
+            "unreviewed MCP metadata text is rejected and never promoted into planner output");
+
+        if (OperatingSystem.IsLinux())
+        {
+            var notificationPath = Path.Combine(root, "notification.json");
+            var backendHash = await NotificationAdapter.FingerprintExecutableAsync(NotificationAdapterManifestStore.BackendPath);
+            if (backendHash is not null)
+            {
+                await File.WriteAllTextAsync(notificationPath,
+                    NotificationAdapterManifestStore.Serialize(NotificationAdapterManifestStore.Create(backendHash)));
+                var notificationPlan = await CapabilityPlanner.CreateAutoAsync("notification_get_capabilities", absentPath,
+                    contractPath, null, notificationPath);
+                check(notificationPlan.Decision == "candidate" && notificationPlan.Selection?.Adapter == "notification_gdbus" &&
+                      notificationPlan.Required.SequenceEqual(["explicit_operator_consent"]) && notificationPlan.Execution == "not_started",
+                    "current local notification manifest and actual gdbus fingerprint plan without session bus access");
+                var blockedNotification = await CapabilityPlanner.CreateAutoAsync("notification_get_capabilities", invalidPath,
+                    contractPath, null, notificationPath);
+                var missingCatalogNotification = await CapabilityPlanner.CreateAutoAsync("notification_get_capabilities",
+                    Path.Combine(root, "missing-notification-catalog.json"), contractPath, null, notificationPath);
+                check(blockedNotification.Decision == "refused" && blockedNotification.Selection is null &&
+                      blockedNotification.Diagnostics[0].Code == "catalog_invalid_or_unavailable" &&
+                      missingCatalogNotification.Decision == "refused" && missingCatalogNotification.Selection is null &&
+                      missingCatalogNotification.Diagnostics[0].Code == "catalog_invalid_or_unavailable",
+                    "malformed or missing mandatory scoped catalog blocks fallback to the notification CLI");
+                await File.WriteAllTextAsync(notificationPath,
+                    NotificationAdapterManifestStore.Serialize(NotificationAdapterManifestStore.Create(new string('0', 64))));
+                var staleNotification = await CapabilityPlanner.CreateAutoAsync("notification_get_capabilities", absentPath,
+                    contractPath, null, notificationPath);
+                check(staleNotification.Decision == "refused" &&
+                      staleNotification.Diagnostics[0].Code == "notification_manifest_invalid_or_stale",
+                    "notification plan refuses a stale gdbus fingerprint without contacting the session bus");
+                await File.WriteAllTextAsync(notificationPath,
+                    NotificationAdapterManifestStore.Serialize(NotificationAdapterManifestStore.Create(backendHash, "revoked")));
+                var revokedNotification = await CapabilityPlanner.CreateAutoAsync("notification_get_capabilities", absentPath,
+                    contractPath, null, notificationPath);
+                check(revokedNotification.Decision == "refused" &&
+                      revokedNotification.Diagnostics[0].Code == "notification_manifest_invalid_or_stale",
+                    "explicit revoked notification manifest fails closed");
+                var autoOutputWithSource = new StringWriter();
+                check(await BridgeCommand.RunAsync(["auto", "reference_tool", absentPath, contractPath,
+                          "--mcp-reference", mcpPath], autoOutputWithSource, TextWriter.Null) == 0 &&
+                      autoOutputWithSource.ToString().Contains("mcp_reference_invalid_or_stale", StringComparison.Ordinal),
+                    "named auto source options are parsed while the positional auto invocation remains stable");
+            }
+        }
     }
 
     private static async Task<CapabilityPlan> CreateCatalogAsync(string root, string catalogPath,
