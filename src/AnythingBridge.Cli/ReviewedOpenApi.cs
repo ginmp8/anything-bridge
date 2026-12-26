@@ -576,8 +576,7 @@ internal static class OpenApiLocalFiles
             var attributes = TryGetAttributes(full);
             if (attributes is null && mustExist || attributes is { } found &&
                 (found & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
-            if (OperatingSystem.IsLinux() && attributes is not null && !LinuxRegularFile.IsRegularPath(full))
-                return false;
+            if (attributes is not null && !TryGetIdentity(full, out _)) return false;
             canonical = full;
             return true;
         }
@@ -589,8 +588,8 @@ internal static class OpenApiLocalFiles
 
     internal static bool IsProtectedFile(string path)
     {
+        if (!TryGetIdentity(path, out _)) return false;
         if (OperatingSystem.IsWindows()) return HasPrivateWindowsAcl(path);
-        if (OperatingSystem.IsLinux() && !LinuxRegularFile.IsRegularPath(path)) return false;
         try
         {
             var mode = File.GetUnixFileMode(path);
@@ -607,12 +606,16 @@ internal static class OpenApiLocalFiles
     }
 
     internal static async Task<byte[]> ReadBoundedAsync(
-        string path, int limit, CancellationToken cancellationToken)
+        string path, int limit, CancellationToken cancellationToken, Action? beforeFinalOpen = null)
     {
+        if (limit < 0 || limit == int.MaxValue) throw new ArgumentOutOfRangeException(nameof(limit));
         if (!TryGetCanonicalPath(path, mustExist: true, out var canonical)) throw new IOException("Invalid local file.");
-        await using var stream = OperatingSystem.IsLinux() ? LinuxRegularFile.OpenRead(canonical) :
-            new FileStream(canonical, FileMode.Open, FileAccess.Read,
-                FileShare.Read | FileShare.Delete, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TryGetIdentity(canonical, out var identity)) throw new IOException("Local regular-file identity is unavailable.");
+        if (IdentityLength(identity) > limit) throw new InvalidDataException("Local file exceeds its size bound.");
+        beforeFinalOpen?.Invoke();
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var stream = OpenReadVerified(canonical, identity);
         if (stream.Length > limit) throw new InvalidDataException("Local file exceeds its size bound.");
         var buffer = new byte[limit + 1];
         var total = 0;
@@ -623,7 +626,50 @@ internal static class OpenApiLocalFiles
             total += read;
         }
         if (total > limit) throw new InvalidDataException("Local file exceeds its size bound.");
+        if (!HandleMatches(stream, identity) || !PathMatches(canonical, identity))
+            throw new IOException("Local file identity changed while reading.");
         return buffer.AsSpan(0, total).ToArray();
+    }
+
+    private static long IdentityLength(object identity) => identity switch
+    {
+        LinuxRegularFile.Identity linux => linux.Length,
+        MacOsRegularFile.Identity mac => mac.Length,
+        WindowsRegularFile.Identity windows => windows.Length,
+        _ => throw new IOException("Local regular-file identity is unavailable.")
+    };
+
+    private static Stream OpenReadVerified(string path, object identity) => identity switch
+    {
+        LinuxRegularFile.Identity linux => LinuxRegularFile.OpenRead(path, linux),
+        MacOsRegularFile.Identity mac => MacOsRegularFile.OpenRead(path, mac),
+        WindowsRegularFile.Identity windows => WindowsRegularFile.OpenRead(path, windows),
+        _ => throw new IOException("Local regular-file identity is unavailable.")
+    };
+
+    private static bool HandleMatches(Stream stream, object identity) => identity switch
+    {
+        LinuxRegularFile.Identity expected => LinuxRegularFile.TryGetHandleIdentity(stream, expected),
+        MacOsRegularFile.Identity expected => MacOsRegularFile.TryGetHandleIdentity(stream, expected),
+        WindowsRegularFile.Identity expected => WindowsRegularFile.TryGetHandleIdentity(stream, expected),
+        _ => false
+    };
+
+    private static bool PathMatches(string path, object identity) => identity switch
+    {
+        LinuxRegularFile.Identity expected => LinuxRegularFile.MatchesPath(path, expected),
+        MacOsRegularFile.Identity expected => MacOsRegularFile.MatchesPath(path, expected),
+        WindowsRegularFile.Identity expected => WindowsRegularFile.MatchesPath(path, expected),
+        _ => false
+    };
+
+    private static bool TryGetIdentity(string path, out object identity)
+    {
+        if (OperatingSystem.IsLinux() && LinuxRegularFile.TryGetIdentity(path, out var linux)) identity = linux;
+        else if (OperatingSystem.IsMacOS() && MacOsRegularFile.TryGetIdentity(path, out var mac)) identity = mac;
+        else if (OperatingSystem.IsWindows() && WindowsRegularFile.TryGetIdentity(path, out var windows)) identity = windows;
+        else { identity = default!; return false; }
+        return true;
     }
 
     internal static async Task WriteAtomicAsync(

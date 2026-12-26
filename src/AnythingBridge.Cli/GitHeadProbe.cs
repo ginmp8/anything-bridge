@@ -562,6 +562,9 @@ internal static class LinuxRegularFile
     internal static bool MatchesPath(string path, Identity expected) =>
         TryGetIdentity(path, out var actual) && actual == expected;
 
+    internal static bool TryGetHandleIdentity(Stream stream, Identity expected) =>
+        stream is FileStream file && TryGetHandleIdentity(file.SafeFileHandle.DangerousGetHandle().ToInt32(), out var actual) && actual == expected;
+
     private static bool TryGetHandleIdentity(int descriptor, out Identity identity)
     {
         identity = default;

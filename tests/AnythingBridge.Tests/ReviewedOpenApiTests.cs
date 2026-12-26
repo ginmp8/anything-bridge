@@ -119,24 +119,68 @@ internal static class ReviewedOpenApiTests
 
     private static async Task VerifySpecialFilesAsync(Action<bool, string> check, string root)
     {
-        if (!OperatingSystem.IsLinux()) return;
+        var bounded = Path.GetFullPath(Path.Combine(root, "bounded.bin"));
+        await File.WriteAllBytesAsync(bounded, [1, 2, 3]);
+        check((await OpenApiLocalFiles.ReadBoundedAsync(bounded, 3, CancellationToken.None)).SequenceEqual(new byte[] { 1, 2, 3 }),
+            "OpenAPI bounded read accepts a regular file exactly at its byte limit");
+        var overLimit = false;
+        try { await OpenApiLocalFiles.ReadBoundedAsync(bounded, 2, CancellationToken.None); }
+        catch (InvalidDataException) { overLimit = true; }
+        check(overLimit, "OpenAPI bounded read rejects a regular file above its byte limit");
+
+        var replaced = Path.GetFullPath(Path.Combine(root, "replacement.bin"));
+        var retained = Path.GetFullPath(Path.Combine(root, "replacement-retained.bin"));
+        await File.WriteAllBytesAsync(replaced, [7, 7, 7]);
+        var substitute = Path.GetFullPath(Path.Combine(root, "replacement-new.bin"));
+        await File.WriteAllBytesAsync(substitute, [8, 8, 8]);
+        var replacementDenied = false;
+        var replacedAtSeam = false;
+        try
+        {
+            await OpenApiLocalFiles.ReadBoundedAsync(replaced, 3, CancellationToken.None, () =>
+            {
+                File.Move(replaced, retained);
+                File.Move(substitute, replaced);
+                replacedAtSeam = true;
+            });
+        }
+        catch (IOException) { replacementDenied = true; }
+        check(replacedAtSeam && replacementDenied &&
+              (await File.ReadAllBytesAsync(retained)).SequenceEqual(new byte[] {7, 7, 7}),
+            "OpenAPI bounded read rejects same-length replacement at the identity/open boundary");
+
+        var target = Path.GetFullPath(Path.Combine(root, "symlink-target"));
+        var link = Path.GetFullPath(Path.Combine(root, "symlink-control"));
+        await File.WriteAllBytesAsync(target, [1]);
+        try
+        {
+            File.CreateSymbolicLink(link, target);
+            check(!OpenApiLocalFiles.TryGetCanonicalPath(link, mustExist: true, out _) &&
+                  !OpenApiLocalFiles.IsProtectedFile(link), "OpenAPI control files reject symbolic links");
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or PlatformNotSupportedException or IOException) { }
+
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
         var fifo = Path.GetFullPath(Path.Combine(root, "control.fifo"));
-        var info = new ProcessStartInfo("/usr/bin/mkfifo") { UseShellExecute = false };
-        info.ArgumentList.Add(fifo);
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("Cannot create inert FIFO.");
-        await process.WaitForExitAsync();
-        if (process.ExitCode != 0) throw new InvalidOperationException("Cannot create inert FIFO.");
-        File.SetUnixFileMode(fifo, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        if (NativeMkfifo(fifo, Convert.ToUInt32("600", 8)) != 0)
+            throw new InvalidOperationException("Cannot create inert FIFO.");
         var denied = !OpenApiLocalFiles.TryGetCanonicalPath(fifo, mustExist: true, out _) &&
                      !OpenApiLocalFiles.IsProtectedFile(fifo);
-        check(denied, "Linux OpenAPI control files reject FIFO before opening");
-        if (denied)
-        {
-            bool readDenied = false;
-            try { await OpenApiLocalFiles.ReadBoundedAsync(fifo, 8192, CancellationToken.None); }
-            catch (IOException) { readDenied = true; }
-            check(readDenied, "Linux OpenAPI bounded read rejects a FIFO");
-        }
+        check(denied, "Unix OpenAPI control files reject FIFO before opening");
+        if (!denied) return;
+        var read = OpenApiLocalFiles.ReadBoundedAsync(fifo, 8192, CancellationToken.None);
+        var completed = await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(2)));
+        check(completed == read && await ReadWasDeniedAsync(read),
+            "Unix OpenAPI bounded read rejects a FIFO without blocking");
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int NativeMkfifo(string path, uint mode);
+
+    private static async Task<bool> ReadWasDeniedAsync(Task<byte[]> read)
+    {
+        try { await read; return false; }
+        catch (IOException) { return true; }
     }
 
     private static async Task VerifyCliAndGrantAsync(Action<bool, string> check, string root)

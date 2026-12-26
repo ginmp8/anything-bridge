@@ -57,7 +57,15 @@ source document, and checks the grant immediately before dispatch. A changed
 spec, absent or expired grant, revoked grant, malformed contract, or invalid
 parameter set denies the request before HTTP.
 
-On Linux x64/arm64 the local source, contract, and grant must be regular files; a nonblocking no-follow open verifies the opened object before reading. Other Linux architectures fail closed. These controls do not provide atomic path-to-file binding for every parent-directory race.
+On Linux x64/arm64, macOS x64/arm64, and Windows, the local source, contract,
+and grant must be regular files. Reads capture the existing file identity,
+validate the byte limit, open that same object without following a final
+symlink, enforce the bound while reading, and recheck both the open handle and
+path identity afterward. macOS uses a nonblocking open so a FIFO cannot hang a
+read. Unsupported Linux architectures and unavailable identity APIs fail
+closed. The existing atomic writer for a new destination is unchanged. These
+controls do not provide atomic path-to-file binding for every parent-directory
+race or an atomic check-to-call guarantee.
 
 The CLI reads a bounded JSON object from stdin. MCP exposes one closed tool
 whose input and output schemas come from the contract. Neither can choose an
