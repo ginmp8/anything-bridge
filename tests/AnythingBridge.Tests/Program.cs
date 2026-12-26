@@ -162,6 +162,24 @@ if (args is ["--scoped-read-file-tests-only", var kind])
     }
 }
 
+if (args is ["--scoped-integration-http-tests-only"])
+{
+    var scopeRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-scoped-http-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(scopeRoot);
+    var scopedHttpFixtureChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync((condition, description) =>
+        {
+            scopedHttpFixtureChecks++;
+            if (!condition) throw new Exception("Failed: " + description);
+        }, scopeRoot);
+        Console.WriteLine($"All {scopedHttpFixtureChecks} scoped integration HTTP checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(scopeRoot, recursive: true); }
+}
+
 if (args is ["--command-schema-tests-only"])
 {
     var commandSchemaRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-command-schema-" + Guid.NewGuid().ToString("N"));

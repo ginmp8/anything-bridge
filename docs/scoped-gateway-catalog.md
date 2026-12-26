@@ -125,8 +125,9 @@ anything serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grant
 Connect to `http://127.0.0.1:<port>/mcp` using MCP Streamable HTTP and the
 client's independent 64-hex bearer token. Do not forward or expose the service
 outside literal loopback. The server accepts at most one authenticated POST
-per bearer and two in total; simultaneous backend calls fail busy rather than
-queue. Requests carrying the legacy `Anything-Bridge-Operation-Id` receipt
+per bearer and two in total. Distinct authenticated clients may each occupy
+one backend slot within the same global two-call cap. Excess calls fail busy
+without queueing; the backend independently enforces both limits. Requests carrying the legacy `Anything-Bridge-Operation-Id` receipt
 header are rejected because receipt semantics are not supported here. The SDK
 handlers list only tools matching current bindings; their names are exact catalog IDs, accept no arguments, and are not
 registered in a global `ToolCollection`. Calls select the current exact
@@ -165,8 +166,11 @@ runner; the fixture checks the fixed `--list-sdks` invocation and parsed
 inventory. Unsupported platforms deny before launch. SDK discovery, guessed
 IDs, malformed
 arguments, hot changes to scope and generation, revocation, disabled/removed
-items, the no-wait backend gate, the bearer POST limit, and receipt-header
-rejection are exercised. These are local/hosted fixture tests, not evidence
+items, independent dispatch while another client is held, the one-per-bearer
+and two-total non-queueing POST limits, slot recovery after release, exception
+and cancellation, and receipt-header rejection are exercised. Two distinct
+authorized clients can occupy the full POST cap; a third receives HTTP 429
+without dispatch. These are local/hosted fixture tests, not evidence
 of an authenticated external gh account or clean-machine pairing; consult
 exact-revision CI before claiming a pass. #18 dependencies and release
 acceptance remain open.

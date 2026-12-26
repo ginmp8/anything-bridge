@@ -53,7 +53,7 @@ internal static class ScopedIntegrationHttp
         builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
         var requestDigestKey = new object();
         var activePosts = new List<byte[]>(MaximumActivePosts);
-        var backendActive = 0;
+        var activeBackends = new List<byte[]>(MaximumActivePosts);
 
         builder.Services.AddMcpServer(options =>
         {
@@ -83,10 +83,16 @@ internal static class ScopedIntegrationHttp
                     parameters.Arguments is { Count: > 0 })
                     return Denied();
 
-                // Never wait/queue backend work. One actual backend call at a time.
+                // Independent authorized clients may dispatch concurrently, but
+                // never queue or rely exclusively on transport POST admission.
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Interlocked.CompareExchange(ref backendActive, 1, 0) != 0)
-                    return Denied();
+                lock (activeBackends)
+                {
+                    if (activeBackends.Count >= MaximumActivePosts ||
+                        activeBackends.Any(active => CryptographicOperations.FixedTimeEquals(active, digest)))
+                        return Denied();
+                    activeBackends.Add(digest);
+                }
                 try
                 {
                     var selected = await policy.AuthorizeAsync(digest, parameters.Name, cancellationToken);
@@ -110,7 +116,10 @@ internal static class ScopedIntegrationHttp
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception exception) when (IsExpectedFailure(exception)) { return Denied(); }
-                finally { Volatile.Write(ref backendActive, 0); }
+                finally
+                {
+                    lock (activeBackends) activeBackends.Remove(digest);
+                }
             };
         }).WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
 

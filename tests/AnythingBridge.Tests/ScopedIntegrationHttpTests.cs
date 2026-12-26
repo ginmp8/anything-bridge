@@ -123,43 +123,24 @@ internal static class ScopedIntegrationHttpTests
         var invalidGhStartInfo = 0;
         bool StartInertGh(Process process)
         {
-            // Enforce the expected path for each accepted dispatch. A and B use
-            // separate pinned files; A's v2 path is a same-ID/same-generation
-            // catalog mutation with a separately issued exact grant below.
+            // Preserve the original ordered pin oracle for sequential calls;
+            // only the two concurrent pair members may arrive in either order.
             var invocation = Interlocked.Increment(ref ghStarts);
+            var comparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             var expectedPath = invocation switch
             {
                 1 => ghPath,
-                2 => ghBPath,
-                3 => ghV2Path,
-                4 => ghBPath,
-                5 => ghV2Path,
-                6 => ghBPath,
-                7 => ghV2Path,
-                8 => ghV2Path,
-                9 => ghV2Path,
-                10 => ghBPath,
+                2 or 4 or 6 or 9 or 13 or 16 => ghBPath,
+                3 or 5 or 7 or 8 or 10 or 14 or 15 => ghV2Path,
+                11 or 12 => process.StartInfo.FileName,
                 _ => null
             };
-            var expectedIdentity = invocation switch
-            {
-                1 => executableA,
-                2 => executableB,
-                3 => executableA2,
-                4 => executableB,
-                5 => executableA2,
-                6 => executableB,
-                7 => executableA2,
-                8 => executableA2,
-                9 => executableA2,
-                10 => executableB,
-                _ => null
-            };
-            var exact = expectedPath is not null && expectedIdentity is not null &&
-                        string.Equals(process.StartInfo.FileName, expectedPath,
-                            OperatingSystem.IsWindows()
-                                ? StringComparison.OrdinalIgnoreCase
-                                : StringComparison.Ordinal) &&
+            var expectedIdentity = string.Equals(expectedPath, ghPath, comparison) && invocation == 1
+                ? executableA
+                : string.Equals(expectedPath, ghBPath, comparison) ? executableB
+                : string.Equals(expectedPath, ghV2Path, comparison) ? executableA2 : null;
+            var exact = expectedIdentity is not null && string.Equals(process.StartInfo.FileName, expectedPath, comparison) &&
                         GhHttpBackendTests.HasExactGhStartInfo(process.StartInfo, expectedIdentity, profile);
             if (!exact || !runtimePin.MatchesCurrentAsync(token).GetAwaiter().GetResult())
             {
@@ -189,11 +170,13 @@ internal static class ScopedIntegrationHttpTests
 
         var tokenA = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var tokenB = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var tokenC = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var clock = new LifecycleClock(DateTimeOffset.UtcNow);
         var expiry = clock.GetUtcNow().AddMinutes(10);
         var grantA = new ClientGrant("client-a", tokenA, expiry, [Bind(repoA)]);
         var grantB = new ClientGrant("client-b", tokenB, expiry, [Bind(repoB), Bind(sdkB)]);
-        await WriteGrantsAsync(grantsPath, token, grantA, grantB);
+        var grantC = new ClientGrant("client-c", tokenC, expiry, [Bind(repoB)]);
+        await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
 
         await using var app = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
             dispatcher, clock);
@@ -211,6 +194,10 @@ internal static class ScopedIntegrationHttpTests
         await using var clientA = await McpClient.CreateAsync(transportA, cancellationToken: token);
         await using var transportB = new HttpClientTransport(CreateTransportOptions(endpoint, tokenB), httpB);
         await using var clientB = await McpClient.CreateAsync(transportB, cancellationToken: token);
+        using var handlerC = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+        using var httpC = new HttpClient(handlerC) { Timeout = Timeout.InfiniteTimeSpan };
+        await using var transportC = new HttpClientTransport(CreateTransportOptions(endpoint, tokenC), httpC);
+        await using var clientC = await McpClient.CreateAsync(transportC, cancellationToken: token);
 
         try
         {
@@ -390,32 +377,111 @@ internal static class ScopedIntegrationHttpTests
                 check(dotnetRunner.Calls == 0,
                     "the unsupported-host test never launches its inert .NET descriptor");
 
-            // Hold exactly one authorized SDK dispatch before the real adapter.
-            // The independent B call must be rejected rather than queued, while
-            // another POST by A must fail at the actual HTTP admission boundary.
-            dispatcher.Arm();
+            // Hold A at the exact SDK-to-adapter seam. B's independently scoped
+            // dispatch must finish while A remains held; another A POST is
+            // rejected by bearer admission before the SDK handler.
+            var holdA = dispatcher.Arm(repoA.Id);
             var heldA = clientA.CallToolAsync(repoA.Id, cancellationToken: token).AsTask();
             try
             {
-                await dispatcher.Entered.Task.WaitAsync(token);
+                await holdA.Entered.Task.WaitAsync(token);
                 check(!heldA.IsCompleted && Volatile.Read(ref ghStarts) == 8,
-                    "A holds the scoped backend gate before invoking the typed adapter");
-                var busyB = await clientB.CallToolAsync(repoB.Id, cancellationToken: token);
-                check(IsGenericDenial(busyB) && Volatile.Read(ref ghStarts) == 8 && !heldA.IsCompleted,
-                    "B's independently scoped call fails immediately without queueing or invoking an adapter");
+                    "A holds its authenticated scoped dispatch before the pinned metadata adapter");
+                var independentB = await clientB.CallToolAsync(repoB.Id, cancellationToken: token);
+                check(IsMetadataSuccess(independentB, GhHttpBackendTests.MarkerB) &&
+                      Volatile.Read(ref ghStarts) == 9 && !heldA.IsCompleted,
+                    "B completes its independently pinned real adapter call while A remains held");
                 var sameBearerDenied = await ThrowsStatusAsync(
                     () => clientA.CallToolAsync(repoA.Id, cancellationToken: token).AsTask(),
                     HttpStatusCode.TooManyRequests);
-                check(sameBearerDenied && Volatile.Read(ref ghStarts) == 8 && !heldA.IsCompleted,
+                check(sameBearerDenied && Volatile.Read(ref ghStarts) == 9 && !heldA.IsCompleted,
                     "a concurrent POST by the same SDK bearer receives actual HTTP 429 without dispatch");
             }
             finally
             {
-                dispatcher.Release.TrySetResult(true);
+                holdA.Release.TrySetResult(true);
             }
             check(IsMetadataSuccess(await heldA.WaitAsync(token), GhHttpBackendTests.MarkerA) &&
-                  Volatile.Read(ref ghStarts) == 9,
+                  Volatile.Read(ref ghStarts) == 10,
                 "releasing A completes only A's pinned real adapter invocation");
+
+            // Previous grant replacement intentionally removed C. Restore its
+            // independent verified scope before testing the capacity boundary.
+            await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
+            check(HasOnlyTools(await clientC.ListToolsAsync(cancellationToken: token), repoB.Id),
+                "C is independently authorized before exercising the global POST cap");
+            var pairHoldA = dispatcher.Arm(repoA.Id);
+            var pairHoldB = dispatcher.Arm(repoB.Id);
+            var heldPairA = clientA.CallToolAsync(repoA.Id, cancellationToken: token).AsTask();
+            var heldPairB = clientB.CallToolAsync(repoB.Id, cancellationToken: token).AsTask();
+            try
+            {
+                await Task.WhenAll(pairHoldA.Entered.Task, pairHoldB.Entered.Task).WaitAsync(token);
+                var thirdRejected = await ThrowsStatusAsync(
+                    () => clientC.CallToolAsync(repoB.Id, cancellationToken: token).AsTask(),
+                    HttpStatusCode.TooManyRequests);
+                check(thirdRejected && !heldPairA.IsCompleted && !heldPairB.IsCompleted &&
+                      Volatile.Read(ref ghStarts) == 10,
+                    "two distinct authorized clients occupy the POST cap and C receives prompt HTTP 429 without dispatch");
+            }
+            finally
+            {
+                pairHoldA.Release.TrySetResult(true);
+                pairHoldB.Release.TrySetResult(true);
+            }
+            check(IsMetadataSuccess(await heldPairA.WaitAsync(token), GhHttpBackendTests.MarkerA) &&
+                  IsMetadataSuccess(await heldPairB.WaitAsync(token), GhHttpBackendTests.MarkerB) &&
+                  Volatile.Read(ref ghStarts) == 12,
+                "both admitted client calls complete independently after their own holds release");
+
+            var exceptionControlA = dispatcher.Arm(repoA.Id);
+            var heldDuringException = clientA.CallToolAsync(repoA.Id, cancellationToken: token).AsTask();
+            var exceptionalHold = dispatcher.Arm(repoB.Id, failAfterRelease: true);
+            var exceptionalCall = clientB.CallToolAsync(repoB.Id, cancellationToken: token).AsTask();
+            try
+            {
+                await Task.WhenAll(exceptionControlA.Entered.Task, exceptionalHold.Entered.Task).WaitAsync(token);
+                exceptionalHold.Release.TrySetResult(true);
+                var exceptionalDenied = IsGenericDenial(await exceptionalCall.WaitAsync(token));
+                var recoveredB = await clientB.CallToolAsync(repoB.Id, cancellationToken: token);
+                check(exceptionalDenied && IsMetadataSuccess(recoveredB, GhHttpBackendTests.MarkerB) &&
+                      !heldDuringException.IsCompleted && Volatile.Read(ref ghStarts) == 13,
+                    "B's exception releases only B's slot; B completes again while A remains held");
+            }
+            finally
+            {
+                exceptionalHold.Release.TrySetResult(true);
+                exceptionControlA.Release.TrySetResult(true);
+            }
+            check(IsMetadataSuccess(await heldDuringException.WaitAsync(token), GhHttpBackendTests.MarkerA) &&
+                  Volatile.Read(ref ghStarts) == 14,
+                "A's independent slot remains occupied until A itself is released");
+
+            using (var cancelA = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                var cancellationHold = dispatcher.Arm(repoA.Id);
+                var cancelledCall = clientA.CallToolAsync(repoA.Id, cancellationToken: cancelA.Token).AsTask();
+                await cancellationHold.Entered.Task.WaitAsync(token);
+                await cancelA.CancelAsync();
+                var observedCancellation = false;
+                try { _ = await cancelledCall.WaitAsync(token); }
+                catch (OperationCanceledException) { observedCancellation = true; }
+                await cancellationHold.Exited.Task.WaitAsync(token);
+                CallToolResult? recoveredA = null;
+                // Client cancellation may be observed before Kestrel has completed
+                // the POST finally block. A bounded retry of only HTTP 429 proves
+                // eventual slot release without accepting extra invocations.
+                using var recoveryDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                recoveryDeadline.CancelAfter(TimeSpan.FromSeconds(3));
+                while (recoveredA is null)
+                {
+                    try { recoveredA = await clientA.CallToolAsync(repoA.Id, cancellationToken: recoveryDeadline.Token); }
+                    catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.TooManyRequests)
+                    { await Task.Delay(20, recoveryDeadline.Token); }
+                }
+                check(observedCancellation && IsMetadataSuccess(recoveredA, GhHttpBackendTests.MarkerA) && Volatile.Read(ref ghStarts) == 15,
+                    "cancellation releases A's admission slot and a fresh A dispatch succeeds");
+            }
 
             // Removing A's bearer entirely is distinct from revoking only its
             // integration scope: existing authenticated SDK traffic gets 401.
@@ -427,7 +493,7 @@ internal static class ScopedIntegrationHttpTests
             var bAfterBearerRevoke = await clientB.CallToolAsync(repoB.Id, cancellationToken: token);
             check(aListUnauthorized && aCallUnauthorized &&
                   IsMetadataSuccess(bAfterBearerRevoke, GhHttpBackendTests.MarkerB) &&
-                  Volatile.Read(ref ghStarts) == 10,
+                  Volatile.Read(ref ghStarts) == 16 && invalidGhStartInfo == 0,
                 "revoking A's bearer returns actual HTTP 401 while B retains its own positive control");
         }
         finally
@@ -633,21 +699,40 @@ internal static class ScopedIntegrationHttpTests
 
     private sealed class HoldOnceDispatcher(IScopedIntegrationDispatcher inner) : IScopedIntegrationDispatcher
     {
-        private int _armed;
-        internal TaskCompletionSource<bool> Entered { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource<bool> Release { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal void Arm() => Interlocked.Exchange(ref _armed, 1);
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Hold> _armed = new(StringComparer.Ordinal);
+
+        internal Hold Arm(string integrationId, bool failAfterRelease = false)
+        {
+            var hold = new Hold(failAfterRelease);
+            if (!_armed.TryAdd(integrationId, hold))
+                throw new InvalidOperationException("A hold is already armed for this fixture integration.");
+            return hold;
+        }
 
         public async Task<CallToolResult> DispatchAsync(ScopedIntegration integration, CancellationToken cancellationToken)
         {
-            if (Interlocked.Exchange(ref _armed, 0) == 1)
+            if (_armed.TryRemove(integration.Id, out var hold))
             {
-                Entered.TrySetResult(true);
-                await Release.Task.WaitAsync(cancellationToken);
+                hold.Entered.TrySetResult(true);
+                try
+                {
+                    await hold.Release.Task.WaitAsync(cancellationToken);
+                    if (hold.FailAfterRelease) throw new InvalidOperationException("synthetic fixture failure");
+                }
+                finally { hold.Exited.TrySetResult(true); }
             }
             return await inner.DispatchAsync(integration, cancellationToken);
+        }
+
+        internal sealed class Hold(bool failAfterRelease)
+        {
+            internal bool FailAfterRelease { get; } = failAfterRelease;
+            internal TaskCompletionSource<bool> Entered { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal TaskCompletionSource<bool> Release { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal TaskCompletionSource<bool> Exited { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
