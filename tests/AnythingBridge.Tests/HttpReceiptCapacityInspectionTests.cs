@@ -1,6 +1,8 @@
 using AnythingBridge;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Security.AccessControl;
+using System.Security.Principal;
 
 namespace AnythingBridge.Tests;
 
@@ -8,7 +10,7 @@ internal static class HttpReceiptCapacityInspectionTests
 {
     internal static async Task RunAsync(Action<bool, string> check, string root)
     {
-        if (!OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
         {
             check(Throws(() => HttpReceiptStorage.InspectCapacity(Path.Combine(root, "unsupported-capacity"))),
                 "Capacity inspection fails closed on unsupported platforms.");
@@ -101,27 +103,57 @@ internal static class HttpReceiptCapacityInspectionTests
         var permissionDirectory = Path.Combine(root, "receipt-capacity-insecure-mode");
         HttpReceiptStorage.Initialize(permissionDirectory);
         var permissionPath = Path.Combine(permissionDirectory, ExecutionReceiptJournal.FileName(false));
-        File.SetUnixFileMode(permissionPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
-        check(Throws(() => HttpReceiptStorage.InspectCapacity(permissionDirectory)), "Inspection refuses a non-private journal.");
+        if (OperatingSystem.IsWindows())
+        {
+            var insecureAcl = FileSystemAclExtensions.GetAccessControl(new FileInfo(permissionPath));
+            insecureAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.Read, AccessControlType.Allow));
+            FileSystemAclExtensions.SetAccessControl(new FileInfo(permissionPath), insecureAcl);
+        }
+        else
+            File.SetUnixFileMode(permissionPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        check(Throws(() => HttpReceiptStorage.InspectCapacity(permissionDirectory)), "Inspection refuses a non-private journal ACL or mode.");
         var mixedDirectory = Path.Combine(root, "receipt-capacity-mixed-mode");
         HttpReceiptStorage.Initialize(mixedDirectory);
         File.Copy(Path.Combine(scopedDirectory, ExecutionReceiptJournal.FileName(true)), Path.Combine(mixedDirectory, ExecutionReceiptJournal.FileName(true)));
         check(Throws(() => HttpReceiptStorage.InspectCapacity(mixedDirectory)), "Inspection refuses a mixed-mode directory.");
 
-        var specialDirectory = Path.Combine(root, "receipt-capacity-special");
-        HttpReceiptStorage.Initialize(specialDirectory);
-        var specialPath = Path.Combine(specialDirectory, ExecutionReceiptJournal.FileName(false));
-        File.Delete(specialPath);
-        check(Mkfifo(specialPath, Convert.ToUInt32("600", 8)) == 0 &&
-              (await RunCliAsync("http-receipt-status", specialDirectory)).ExitCode == 2,
-            "Inspection refuses a FIFO journal.");
+        string specialPath;
+        if (OperatingSystem.IsLinux())
+        {
+            var specialDirectory = Path.Combine(root, "receipt-capacity-special");
+            HttpReceiptStorage.Initialize(specialDirectory);
+            specialPath = Path.Combine(specialDirectory, ExecutionReceiptJournal.FileName(false));
+            File.Delete(specialPath);
+            check(Mkfifo(specialPath, Convert.ToUInt32("600", 8)) == 0 &&
+                  (await RunCliAsync("http-receipt-status", specialDirectory)).ExitCode == 2,
+                "Inspection refuses a FIFO journal.");
+        }
+        else
+        {
+            var deviceDirectory = Path.Combine(root, "receipt-capacity-device");
+            HttpReceiptStorage.Initialize(deviceDirectory);
+            specialPath = Path.Combine(deviceDirectory, ExecutionReceiptJournal.FileName(false));
+            File.Delete(specialPath);
+            Directory.CreateDirectory(specialPath);
+            check(Throws(() => HttpReceiptStorage.InspectCapacity(deviceDirectory)),
+                "Inspection refuses a directory in place of a regular journal file.");
+        }
 
         var symlinkDirectory = Path.Combine(root, "receipt-capacity-symlink");
         HttpReceiptStorage.Initialize(symlinkDirectory);
         var symlinkPath = Path.Combine(symlinkDirectory, ExecutionReceiptJournal.FileName(false));
         File.Delete(symlinkPath);
-        File.CreateSymbolicLink(symlinkPath, specialPath);
-        check(Throws(() => HttpReceiptStorage.InspectCapacity(symlinkDirectory)), "Inspection refuses a symlink journal.");
+        try
+        {
+            File.CreateSymbolicLink(symlinkPath, specialPath);
+            check(Throws(() => HttpReceiptStorage.InspectCapacity(symlinkDirectory)), "Inspection refuses a symlink journal.");
+        }
+        catch (Exception exception) when (OperatingSystem.IsWindows() && exception is IOException or UnauthorizedAccessException or
+                                          PlatformNotSupportedException or System.Security.SecurityException)
+        {
+            Console.WriteLine("Symlink inspection fixture skipped: this Windows host does not permit creating symlinks.");
+        }
     }
 
     private static bool Throws(Action action)

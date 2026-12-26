@@ -370,11 +370,17 @@ internal sealed class HttpClientGrantStore(string directory, TimeProvider clock)
     }
 
     [SupportedOSPlatform("windows")]
-    internal static bool HasPrivateFileAcl(string path)
+    internal static bool HasPrivateFileAcl(string path) => IsPrivateFileSecurity(
+        FileSystemAclExtensions.GetAccessControl(new FileInfo(path), AccessControlSections.Owner | AccessControlSections.Access));
+
+    [SupportedOSPlatform("windows")]
+    internal static bool HasPrivateFileAcl(FileStream stream) => IsPrivateFileSecurity(
+        FileSystemAclExtensions.GetAccessControl(stream));
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsPrivateFileSecurity(FileSecurity security)
     {
         var expectedUser = CurrentUserSid();
-        var security = FileSystemAclExtensions.GetAccessControl(
-            new FileInfo(path), AccessControlSections.Owner | AccessControlSections.Access);
         if (!security.AreAccessRulesProtected || security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner ||
             !owner.Equals(expectedUser))
             return false;

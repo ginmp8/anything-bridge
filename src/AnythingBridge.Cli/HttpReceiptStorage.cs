@@ -10,13 +10,32 @@ internal static class HttpReceiptStorage
 
     internal static ReceiptCapacitySnapshot InspectCapacity(string directory, bool scoped = false)
     {
-        if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Read-only receipt inspection is supported only on Linux.");
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Read-only receipt inspection is supported only on Linux and Windows.");
         var fullDirectory = ValidateLocalAbsoluteDirectory(directory);
         ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
         ValidateProtectedDirectory(fullDirectory);
         EnsureSeparateJournal(fullDirectory, scoped);
         var path = Path.Combine(fullDirectory, ExecutionReceiptJournal.FileName(scoped));
+        if (OperatingSystem.IsWindows())
+        {
+            if (!WindowsRegularFile.TryGetIdentity(path, out var windowsIdentity) ||
+                !HttpClientGrantStore.HasPrivateFileAcl(path))
+                throw new UnauthorizedAccessException("Receipt journal is not a private regular file.");
+
+            // The no-share handle prevents writes, deletion, and replacement. Validate
+            // the identity and ACL on that same handle and parse it directly; no query
+            // opens the locked journal by path.
+            using var windowsStream = WindowsRegularFile.OpenReadExclusive(path, windowsIdentity);
+            if (!HttpClientGrantStore.HasPrivateFileAcl(windowsStream))
+                throw new UnauthorizedAccessException("Locked receipt journal ACL is not private.");
+            var windowsSnapshot = ExecutionReceiptJournal.InspectReadOnly(windowsStream, scoped);
+            ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
+            ValidateProtectedDirectory(fullDirectory);
+            EnsureSeparateJournal(fullDirectory, scoped);
+            return windowsSnapshot;
+        }
+
         if (!LinuxRegularFile.TryGetIdentity(path, out var identity) ||
             (identity.Mode & 0xfff) != (ushort)PrivateFileMode)
             throw new UnauthorizedAccessException("Receipt journal is not a private regular file.");

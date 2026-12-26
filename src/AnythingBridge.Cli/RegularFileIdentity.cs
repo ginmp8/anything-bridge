@@ -11,6 +11,7 @@ internal static class WindowsRegularFile
     private const uint FileShareRead = 0x00000001;
     private const uint FileShareWrite = 0x00000002;
     private const uint FileShareDelete = 0x00000004;
+    private const uint FileShareNone = 0;
     private const uint OpenExisting = 3;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
     private const uint FileFlagOverlapped = 0x40000000;
@@ -73,6 +74,33 @@ internal static class WindowsRegularFile
             if (!TryGetHandleIdentity(handle, out var actual) || actual != expected)
                 throw new IOException("Opened executable identity changed.");
             return new FileStream(handle, FileAccess.Read, 64 * 1024, isAsync: true);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Opens a receipt without sharing so the validated file cannot be replaced while read.</summary>
+    internal static FileStream OpenReadExclusive(string path, Identity expected)
+    {
+        if (!OperatingSystem.IsWindows() || !Path.IsPathFullyQualified(path) || IsNetworkOrDevicePath(path))
+            throw new IOException("Receipt path is unavailable for a regular-file read.");
+
+        var handle = CreateFileW(NativePath(path), GenericRead, FileShareNone,
+            IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | FileFlagSequentialScan, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            throw new IOException("Cannot open receipt as an exclusively locked regular file.");
+        }
+
+        try
+        {
+            if (!TryGetHandleIdentity(handle, out var actual) || actual != expected)
+                throw new IOException("Opened receipt identity changed.");
+            return new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
         }
         catch
         {
