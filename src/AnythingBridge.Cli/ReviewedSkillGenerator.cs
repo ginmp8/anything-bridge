@@ -152,7 +152,7 @@ internal static class McpReferenceSkillGenerator
 
 internal static class ReviewedSkillCommands
 {
-    internal const string Usage = "Usage: generate skill openapi <absolute-reviewed-contract-file> | generate skill check-openapi <absolute-reviewed-contract-file> <skill-file> | generate skill notification <absolute-reviewed-manifest-file> | generate skill check-notification <absolute-reviewed-manifest-file> <absolute-skill-file> | generate skill mcp-reference <absolute-reviewed-v2-manifest> | generate skill check-mcp-reference <absolute-reviewed-v2-manifest> <absolute-SKILL.md> | generate skill mcp <gh|dotnet|dotnet-version> | generate skill mcp git <absolute-schema-registry-file> <schema-id> | generate skill check-mcp <gh|dotnet|dotnet-version> <skill-file> | generate skill check-mcp git <absolute-schema-registry-file> <schema-id> <skill-file>";
+    internal const string Usage = "Usage: generate skill openapi <absolute-reviewed-contract-file> | generate skill check-openapi <absolute-reviewed-contract-file> <skill-file> | generate skill notification <absolute-reviewed-manifest-file> | generate skill check-notification <absolute-reviewed-manifest-file> <absolute-skill-file> | generate skill mcp-reference <absolute-reviewed-v2-manifest> | generate skill check-mcp-reference <absolute-reviewed-v2-manifest> <absolute-SKILL.md> | generate skill mcp <gh|dotnet|dotnet-version|git-metadata> | generate skill mcp git <absolute-schema-registry-file> <schema-id> | generate skill check-mcp <gh|dotnet|dotnet-version|git-metadata> <skill-file> | generate skill check-mcp git <absolute-schema-registry-file> <schema-id> <skill-file>";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
     {
@@ -269,7 +269,7 @@ internal static class ReviewedSkillCommands
         var checking = args[0] == "check-mcp";
         var git = args.Length > 1 && args[1] == "git";
         var expectedLength = git ? (checking ? 5 : 4) : (checking ? 3 : 2);
-        if (args.Length != expectedLength || args[1] is not ("gh" or "dotnet" or "git") ||
+        if (args.Length != expectedLength || args[1] is not ("gh" or "dotnet" or "dotnet-version" or "git" or "git-metadata") ||
             (git && !Path.IsPathFullyQualified(args[2])))
             return await DeniedAsync(error, 2);
 

@@ -133,20 +133,24 @@ internal static class ReviewedSkillGeneratorTests
         check((await CheckReferenceAsync(referencePath, invalidUtf8Skill)).Code == 2,
             "reference checker rejects invalid UTF-8 without normalizing drift");
 
-        foreach (var cli in new[] { "gh", "dotnet" })
+        foreach (var cli in new[] { "gh", "dotnet", "dotnet-version", "git-metadata" })
         {
+            check(GeneratedMcpContract.TryCreate(cli, out var expectedContract) && expectedContract is not null, "canonical reviewed contract exists");
+            var canonicalTool = expectedContract!.CreateTool();
             var mcpFirst = await GenerateMcpAsync(cli);
             var mcpSecond = await GenerateMcpAsync(cli);
             check(mcpFirst.Code == 0 && mcpSecond.Code == 0 && mcpFirst.Output == mcpSecond.Output &&
                   mcpFirst.Output.Contains("name: mcp-" + cli, StringComparison.Ordinal) &&
-                  mcpFirst.Output.Contains(cli == "gh" ? "github_repository_metadata" : "dotnet_sdk_inventory", StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains("`" + canonicalTool.Name + "`", StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains(canonicalTool.InputSchema.GetRawText().Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal) &&
+                  mcpFirst.Output.Contains(canonicalTool.OutputSchema!.Value.GetRawText().Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal) &&
                   mcpFirst.Output.Contains("explicit consent", StringComparison.Ordinal) &&
                   mcpFirst.Output.Contains("Input schema:", StringComparison.Ordinal) &&
                   mcpFirst.Output.Contains("Output schema:", StringComparison.Ordinal) &&
                   !mcpFirst.Output.Contains("catalogPath", StringComparison.OrdinalIgnoreCase) &&
                   !mcpFirst.Output.Contains("grantsPath", StringComparison.OrdinalIgnoreCase) &&
                   !mcpFirst.Output.Contains("GITHUB_TOKEN", StringComparison.OrdinalIgnoreCase),
-                "generated MCP Skill is deterministic, names the canonical tool and schema, and omits credentials and local authorization paths");
+                $"generated {cli} MCP Skill is deterministic, names the canonical tool and schema, and omits credentials and local authorization paths");
             var mcpPath = Path.GetFullPath(Path.Combine(root, "SKILL-" + cli + ".md"));
             await File.WriteAllTextAsync(mcpPath, mcpFirst.Output, new UTF8Encoding(false));
             check((await CheckMcpAsync(cli, mcpPath)).Code == 0,

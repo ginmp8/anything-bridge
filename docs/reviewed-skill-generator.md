@@ -13,14 +13,18 @@ The generated Skill contains no local source path, origin, credential, authentic
 
 ## Generated MCP adapter Skills
 
-`generate skill mcp <gh|dotnet>` renders a portable Skill from the canonical closed adapter contract returned by `GeneratedMcpContract.TryCreate`. Git requires an existing reviewed schema registry record and its stable identifier because the adapter accepts only the reviewed `rev-list` descriptor:
+`generate skill mcp <gh|dotnet|dotnet-version|git-metadata>` renders a portable Skill from the canonical closed adapter contract returned by `GeneratedMcpContract.TryCreate`. Git requires an existing reviewed schema registry record and its stable identifier because the adapter accepts only the reviewed `rev-list` descriptor:
 
 ```text
 anything generate skill mcp gh > SKILL.md
 anything generate skill mcp dotnet > SKILL.md
+anything generate skill mcp dotnet-version > SKILL.md
+anything generate skill mcp git-metadata > SKILL.md
 anything generate skill mcp git /absolute/reviewed-schemas.json git-rev-list > SKILL.md
 anything generate skill check-mcp gh /absolute/SKILL.md
 anything generate skill check-mcp dotnet /absolute/SKILL.md
+anything generate skill check-mcp dotnet-version /absolute/SKILL.md
+anything generate skill check-mcp git-metadata /absolute/SKILL.md
 anything generate skill check-mcp git /absolute/reviewed-schemas.json git-rev-list /absolute/SKILL.md
 ```
 
@@ -32,6 +36,8 @@ anything generate skill check-mcp-reference /absolute/reviewed-reference-v2.json
 ```
 
 The checker re-reads the bounded manifest and Skill as regular local files, requires strict UTF-8, and compares exact rendered bytes. A changed manifest identity causes drift even when its schema is unchanged.
+
+The SDK version and Git first-parent metadata Skills name their separate reviewed canonical tool, not the inventory or commit-ID tool. Their generation does not enable the runtime tool or create grants.
 
 The MCP Skill includes the exact declared tool name and input/output JSON schemas from the canonical generated contract. Git generation revalidates the registry record with `GeneratedMcpContract.TryCreateReviewedSchema` and includes only its safe schema identifier and schema digest. The Skill requires an operator-reviewed enabled scoped catalog entry, explicit consent, and a current grant. It does not launch or discover an adapter, mutate catalog or grants, expand permissions, install packages, or expose local paths or credentials. `check-mcp` performs an exact UTF-8 comparison against bounded local-file reads and rejects stale or edited output. Generation and checking have no adapter or credential side effects.
 
