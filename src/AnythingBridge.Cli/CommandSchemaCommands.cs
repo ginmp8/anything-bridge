@@ -5,7 +5,7 @@ namespace AnythingBridge;
 
 internal static class CommandSchemaCommands
 {
-    internal const string Usage = "command-schema <detect|capture-help|capture-version|create|show|check> ...";
+    internal const string Usage = "command-schema <detect|capture-help|capture-version|create|show|check|registry> ...";
     private const string Help = "Usage:\n" +
         "  anything command-schema detect --executable <absolute-path>\n" +
         "  anything command-schema detect --name <name> --approved-path-entry <absolute-directory>... --approve-path-candidates\n" +
@@ -13,7 +13,13 @@ internal static class CommandSchemaCommands
         "  anything command-schema capture-version <absolute-executable> <sha256> <new-absolute-capture-file> --confirm-code-execution\n" +
         "  anything command-schema create <new-absolute-schema-file> <capture-file>... [--corrections <absolute-file>]\n" +
         "  anything command-schema show <absolute-schema-file>\n" +
-        "  anything command-schema check <absolute-schema-file> <absolute-executable> [version-capture-file]";
+        "  anything command-schema check <absolute-schema-file> <absolute-executable> [version-capture-file]\n" +
+        "  anything command-schema registry register <absolute-registry-file> <stable-id> <absolute-schema-file> --reviewed\n" +
+        "  anything command-schema registry list <absolute-registry-file>\n" +
+        "  anything command-schema registry inspect <absolute-registry-file> <stable-id>\n" +
+        "  anything command-schema registry update <absolute-registry-file> <stable-id> <absolute-schema-file> --reviewed\n" +
+        "  anything command-schema registry check <absolute-registry-file> <stable-id> <absolute-executable> [version-capture-file]\n" +
+        "  anything command-schema registry unregister <absolute-registry-file> <stable-id> --confirm";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -47,6 +53,8 @@ internal static class CommandSchemaCommands
                     await CommandSchemaInventory.ReadAsync(schemaPath)));
                 return 0;
             }
+            if (args.Length >= 2 && args[0] == "command-schema" && args[1] == "registry")
+                return await RunRegistryAsync(args, output, error);
             if (args.Length is 4 or 5 && args[0] == "command-schema" && args[1] == "check")
                 return await CheckAsync(args[2], args[3], args.Length == 5 ? args[4] : null, output, error);
 
@@ -65,6 +73,49 @@ internal static class CommandSchemaCommands
             await error.WriteLineAsync("Command schema operation failed.");
             return 1;
         }
+    }
+
+    private static async Task<int> RunRegistryAsync(string[] args, TextWriter output, TextWriter error)
+    {
+        if (args is ["command-schema", "registry", "list", var listPath])
+        {
+            await output.WriteLineAsync(JsonSerializer.Serialize(await CommandSchemaRegistry.ListAsync(listPath), JsonOptions));
+            return 0;
+        }
+        if (args is ["command-schema", "registry", "inspect", var inspectPath, var inspectId])
+        {
+            await output.WriteLineAsync(JsonSerializer.Serialize(
+                await CommandSchemaRegistry.InspectAsync(inspectPath, inspectId), JsonOptions));
+            return 0;
+        }
+        if (args is ["command-schema", "registry", "register", var registerPath, var registerId, var registerSchema, "--reviewed"])
+        {
+            await CommandSchemaRegistry.RegisterAsync(registerPath, registerId,
+                await CommandSchemaInventory.ReadAsync(registerSchema));
+            await output.WriteLineAsync("Reviewed command schema registered.");
+            return 0;
+        }
+        if (args is ["command-schema", "registry", "update", var updatePath, var updateId, var updateSchema, "--reviewed"])
+        {
+            await CommandSchemaRegistry.UpdateAsync(updatePath, updateId,
+                await CommandSchemaInventory.ReadAsync(updateSchema));
+            await output.WriteLineAsync("Reviewed command schema updated.");
+            return 0;
+        }
+        if (args is ["command-schema", "registry", "unregister", var removePath, var removeId, "--confirm"])
+        {
+            await CommandSchemaRegistry.UnregisterAsync(removePath, removeId);
+            await output.WriteLineAsync("Command schema unregistered.");
+            return 0;
+        }
+        if (args.Length is 6 or 7 && args[0] == "command-schema" && args[1] == "registry" && args[2] == "check")
+        {
+            var versionPath = args.Length == 7 ? args[6] : null;
+            var record = await CommandSchemaRegistry.InspectAsync(args[3], args[4]);
+            return await CheckAsync(record.Schema, args[5], versionPath, output, error);
+        }
+        await error.WriteLineAsync(Help);
+        return 2;
     }
 
     private static async Task<int> DetectExplicitAsync(string path, TextWriter output, TextWriter error)
@@ -241,6 +292,17 @@ internal static class CommandSchemaCommands
         if (!Path.IsPathFullyQualified(schemaPath) || !Path.IsPathFullyQualified(executablePath))
             return 2;
         var schema = await CommandSchemaInventory.ReadAsync(schemaPath);
+        return await CheckAsync(schema, executablePath, versionCapturePath, output, error);
+    }
+
+    private static async Task<int> CheckAsync(
+        CommandSchemaDocument schema,
+        string executablePath,
+        string? versionCapturePath,
+        TextWriter output,
+        TextWriter error)
+    {
+        if (!Path.IsPathFullyQualified(executablePath)) return 2;
         var current = await CommandExecutableDiscovery.InspectAsync(executablePath);
         string? currentVersion = null;
         if (versionCapturePath is not null)

@@ -112,6 +112,10 @@ internal static class CommandSchemaInventoryTests
         check(rootHelp.HelpText!.Contains("Temporary home: " + Path.GetTempPath(), StringComparison.Ordinal) &&
               rootHelp.HelpText.Contains("Temporary XDG data: " + Path.GetTempPath(), StringComparison.Ordinal),
             "inspection receives temporary HOME and XDG directories");
+        var activeDotnetRoot = Path.GetFullPath(Path.Combine(
+            System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        check(rootHelp.HelpText.Contains("Dotnet root: " + activeDotnetRoot, StringComparison.Ordinal),
+            "inspection locates its active runtime without inheriting ambient DOTNET_ROOT");
         check(new[] { rootHelp, nestedHelp, version }.All(capture =>
                   CommandSchemaInventory.TryParseCapture(JsonSerializer.Serialize(capture, JsonOptions), out _, out _)),
             "bounded process captures satisfy the strict capture contract");
@@ -179,6 +183,76 @@ internal static class CommandSchemaInventoryTests
         catch (IOException) { overwriteRejected = true; }
         check(overwriteRejected, "schema persistence never overwrites an existing file");
 
+        var registryPath = Path.Combine(root, "reviewed-command-schemas.json");
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "register", registryPath, "dotnet-sln", schemaPath, "--reviewed"],
+                  TextWriter.Null, TextWriter.Null) == 0,
+            "registry requires an explicit reviewed registration at the caller-selected path");
+        var unchangedRegistry = await File.ReadAllBytesAsync(registryPath);
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "register", registryPath, "not-reviewed", schemaPath],
+                  TextWriter.Null, TextWriter.Null) == 2 &&
+              await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "update", registryPath, "dotnet-sln", schemaPath],
+                  TextWriter.Null, TextWriter.Null) == 2 &&
+              await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "unregister", registryPath, "dotnet-sln"],
+                  TextWriter.Null, TextWriter.Null) == 2 &&
+              Enumerable.SequenceEqual(unchangedRegistry, await File.ReadAllBytesAsync(registryPath)),
+            "unconfirmed mutation commands cannot change the reviewed registry");
+        var foreignRegistry = Path.Combine(root, "foreign-registry.json");
+        await File.WriteAllTextAsync(foreignRegistry, "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[]}");
+        var foreignRegistryBytes = await File.ReadAllBytesAsync(foreignRegistry);
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "register", foreignRegistry, "dotnet-sln", schemaPath, "--reviewed"],
+                  TextWriter.Null, TextWriter.Null) != 0 &&
+              Enumerable.SequenceEqual(foreignRegistryBytes, await File.ReadAllBytesAsync(foreignRegistry)),
+            "reviewed schema registration refuses and preserves another registry format");
+        var registryList = new StringWriter();
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "list", registryPath], registryList, TextWriter.Null) == 0 &&
+              registryList.ToString().Contains("dotnet-sln", StringComparison.Ordinal) &&
+              registryList.ToString().Contains("inventory-only", StringComparison.Ordinal),
+            "registry lists durable versioned reviewed schema records");
+        var registeredRecord = await CommandSchemaRegistry.InspectAsync(registryPath, "dotnet-sln");
+        check(registeredRecord.Schema.Executable == schema.Executable &&
+              CommandSchemaInventory.ToJson(registeredRecord.Schema) == CommandSchemaInventory.ToJson(schema) &&
+              registeredRecord.RegisteredAtUtc == registeredRecord.ReviewedAtUtc,
+            "registry round-trip preserves reviewed schema identity and capture provenance");
+        var duplicateRegistryId = await BridgeCommand.RunAsync(
+            ["command-schema", "registry", "register", registryPath, "dotnet-sln", schemaPath, "--reviewed"],
+            TextWriter.Null, TextWriter.Null);
+        var invalidRegistryId = await BridgeCommand.RunAsync(
+            ["command-schema", "registry", "register", registryPath, "../dotnet", schemaPath, "--reviewed"],
+            TextWriter.Null, TextWriter.Null);
+        check(duplicateRegistryId != 0 && invalidRegistryId != 0,
+            "registry rejects duplicate and unsafe stable IDs");
+        var registryInspect = new StringWriter();
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "inspect", registryPath, "dotnet-sln"],
+                  registryInspect, TextWriter.Null) == 0 &&
+              registryInspect.ToString().Contains("approved-local-inspection", StringComparison.Ordinal),
+            "registry inspection preserves schema provenance without executing it");
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "update", registryPath, "dotnet-sln", schemaPath, "--reviewed"],
+                  TextWriter.Null, TextWriter.Null) == 0,
+            "registry requires an explicit reviewed update");
+        var concurrentPath = Path.Combine(root, "concurrent-command-schemas.json");
+        var concurrentRegistrations = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
+            BridgeCommand.RunAsync(
+                ["command-schema", "registry", "register", concurrentPath, "schema-" + index, schemaPath, "--reviewed"],
+                TextWriter.Null, TextWriter.Null)));
+        var concurrentList = await CommandSchemaRegistry.ListAsync(concurrentPath);
+        check(concurrentRegistrations.All(code => code == 0) && concurrentList.Count == 8 &&
+              !Directory.EnumerateFiles(root, "concurrent-command-schemas.json.stage-*").Any(),
+            "concurrent registry writes preserve all records and leave no partial stage files");
+        var malformedRegistryPath = Path.Combine(root, "malformed-schema.json");
+        await File.WriteAllTextAsync(malformedRegistryPath, "{\"schemaVersion\":1,\"trust\":\"trusted\"}");
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "register", registryPath, "bad-schema", malformedRegistryPath, "--reviewed"],
+                  TextWriter.Null, TextWriter.Null) != 0,
+            "registry rejects malformed or unauthorized schema documents");
+
         var rootCapturePath = Path.Combine(root, "root-help-capture.json");
         var versionCapturePath = Path.Combine(root, "version-capture.json");
         var correctionsPath = Path.Combine(root, "manual-corrections.json");
@@ -199,6 +273,16 @@ internal static class CommandSchemaInventoryTests
                   ["command-schema", "check", cliSchemaPath, testHost.ExecutablePath, versionCapturePath],
                   cliCheckOutput, TextWriter.Null) == 0 && cliCheckOutput.ToString().Contains("\"status\": \"current\"", StringComparison.Ordinal),
             "CLI passively checks current executable identity and captured version");
+        var registryCheckOutput = new StringWriter();
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "check", registryPath, "dotnet-sln", testHost.ExecutablePath, versionCapturePath],
+                  registryCheckOutput, TextWriter.Null) == 0 &&
+              registryCheckOutput.ToString().Contains("current", StringComparison.Ordinal),
+            $"registry stale check reuses passive executable identity and version checks (output: {registryCheckOutput})");
+        check(await BridgeCommand.RunAsync(
+                  ["command-schema", "registry", "unregister", registryPath, "dotnet-sln", "--confirm"],
+                  TextWriter.Null, TextWriter.Null) == 0,
+            "registry removal requires explicit confirmation");
         check(CommandSchemaInventory.CheckStaleness(schema, testHost, "1.2.4") is
                   { IsStale: true, Status: "version-changed" } &&
               CommandSchemaInventory.CheckStaleness(schema,
@@ -275,10 +359,10 @@ internal static class CommandSchemaInventoryTests
               offlineSchema?.Commands.Single().Subcommands.SequenceEqual(["report"]) == true,
             "user-defined CLI schemas can be built from offline help without launching the named executable");
 
-        await VerifyRealDotnetAsync(check);
+        await VerifyRealDotnetAsync(check, root);
     }
 
-    private static async Task VerifyRealDotnetAsync(Action<bool, string> check)
+    private static async Task VerifyRealDotnetAsync(Action<bool, string> check, string root)
     {
         var runtimeRoot = Path.GetFullPath(Path.Combine(
             System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
@@ -300,5 +384,22 @@ internal static class CommandSchemaInventoryTests
               schema.Commands.Any(item => item.CommandPath.SequenceEqual(["sln", "add"])) &&
               schema.ObservedVersion is not null,
             $"real dotnet help captures discover nested solution commands offline ({created}, {error})");
+        if (schema is not null)
+        {
+            var schemaPath = Path.Combine(root, "real-dotnet-schema.json");
+            var registryPath = Path.Combine(root, "real-dotnet-reviewed-registry.json");
+            await CommandSchemaInventory.SaveNewAsync(schemaPath, schema);
+            var registered = await BridgeCommand.RunAsync(
+                ["command-schema", "registry", "register", registryPath, "dotnet-sln", schemaPath, "--reviewed"],
+                TextWriter.Null, TextWriter.Null);
+            var checkOutput = new StringWriter();
+            var checkedCode = await BridgeCommand.RunAsync(
+                ["command-schema", "registry", "check", registryPath, "dotnet-sln", dotnet.ExecutablePath],
+                checkOutput, TextWriter.Null);
+            check(registered == 0 && checkedCode == 0 &&
+                  checkOutput.ToString().Contains("version-unchecked", StringComparison.Ordinal) &&
+                  (await CommandSchemaRegistry.InspectAsync(registryPath, "dotnet-sln")).Schema.ObservedVersion == schema.ObservedVersion,
+                "real dotnet schema registers durably with identity, provenance, and passive stale status");
+        }
     }
 }

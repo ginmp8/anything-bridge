@@ -7,6 +7,7 @@ if (args is ["--help"])
 {
     Console.WriteLine("Temporary home: " + Environment.GetEnvironmentVariable("HOME"));
     Console.WriteLine("Temporary XDG data: " + Environment.GetEnvironmentVariable("XDG_DATA_HOME"));
+    Console.WriteLine("Dotnet root: " + Environment.GetEnvironmentVariable("DOTNET_ROOT"));
     Console.WriteLine("Usage: AnythingBridge.Tests [<input>]");
     Console.WriteLine();
     Console.WriteLine("Commands:");

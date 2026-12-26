@@ -100,7 +100,9 @@ command at a time. Unknown CLIs can be described from offline help captures
 with reviewed type corrections. The resulting versioned schema is inventory
 only and has no command executor. See
 [command schema inventory](docs/command-schema-inventory.md) for bounds,
-provenance, stale checks, and reproducible dotnet examples.
+provenance, stale checks, and reproducible dotnet examples. Reviewed schemas
+can be intentionally registered at an explicit file path with stable IDs;
+registry discovery grants no authority and never launches commands.
 
 The source now includes one narrowly scoped API operation,
 `github.repository.metadata`, backed by the fixed read-only `gh repo view`

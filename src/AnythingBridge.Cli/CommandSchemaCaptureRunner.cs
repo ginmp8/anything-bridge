@@ -196,6 +196,13 @@ internal static class CommandSchemaCaptureRunner
         startInfo.Environment["TEMP"] = temporaryRoot;
         startInfo.Environment["TMP"] = temporaryRoot;
         startInfo.Environment["NO_COLOR"] = "1";
+        // Framework-dependent apphosts can use the active installed runtime even when
+        // it is not globally registered (for example, setup-dotnet on macOS CI).
+        // Derive the root from this running process, never from ambient caller variables.
+        var dotnetRoot = Path.GetFullPath(Path.Combine(
+            System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", ".."));
+        if (File.Exists(Path.Combine(dotnetRoot, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")))
+            startInfo.Environment["DOTNET_ROOT"] = dotnetRoot;
         startInfo.Environment["DOTNET_NOLOGO"] = "1";
         startInfo.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         if (OperatingSystem.IsWindows())

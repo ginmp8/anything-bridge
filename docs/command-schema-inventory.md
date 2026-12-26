@@ -7,6 +7,38 @@ version 1 schema records `trust: inventory-only`, `authorization: false`, and
 the portable inventory manifest v3, scoped catalogs, and scoped grants. It does
 not authorize or dispatch a command.
 
+## Reviewed schema registry
+
+Schema files remain explicit inputs and exports. To retain a reviewed schema
+across runs, choose an absolute registry file path and explicitly register it
+with a stable ID. Registration and update require `--reviewed`; removal
+requires `--confirm`. Discovery, listing, inspection, and stale checks never
+grant trust or launch a command.
+
+```text
+anything command-schema registry register <absolute-registry-file> <stable-id> <absolute-schema-file> --reviewed
+anything command-schema registry list <absolute-registry-file>
+anything command-schema registry inspect <absolute-registry-file> <stable-id>
+anything command-schema registry update <absolute-registry-file> <stable-id> <absolute-schema-file> --reviewed
+anything command-schema registry check <absolute-registry-file> <stable-id> <absolute-executable> [version-capture-file]
+anything command-schema registry unregister <absolute-registry-file> <stable-id> --confirm
+```
+
+IDs are 1–64 ASCII letters, digits, periods, underscores, or hyphens, and must
+start with a letter or digit. The version 1 registry stores up to 128 records
+in at most 4 MiB. Each record stores review, registration, and update UTC
+timestamps plus the complete validated version 1 inventory-only schema,
+including executable fingerprint, capture provenance, and observed version.
+Readers reject unsupported versions, unknown or duplicate JSON properties,
+duplicate IDs, malformed records, invalid schemas, and oversized files.
+Writers serialize through an adjacent lock file and commit a flushed staging
+file in the same directory atomically. The registry is separate from the
+legacy Registry, portable inventory manifest versions 1–3, catalogs, and
+scoped grants. `check` hashes the executable and optionally compares an
+already captured version; it does not launch the executable. A stale result
+does not update or authorize the record. Updating requires a new schema file
+and explicit review.
+
 ## Passive executable detection
 
 After building the CLI, identify one explicit executable path without starting
@@ -47,7 +79,8 @@ anything command-schema capture-help <absolute-executable> <sha256> <new-absolut
 
 Each command starts only the exact pinned path and argument vector supplied by
 the operator. The process uses no shell, receives a cleared environment with
-temporary HOME/XDG and working directories, has an eight-second deadline and a
+temporary HOME/XDG and working directories, and the active installed .NET
+runtime root when present (not an inherited caller setting). It has an eight-second deadline and a
 64 Ki-character limit for each output stream, and attempts process-tree termination
 when cancelled or over limit. This is best-effort cleanup, not containment of
 detached descendants. Captures use stdout, falling back to stderr when
@@ -151,12 +184,14 @@ anything command-schema capture-help <absolute-dotnet-path> <sha256-from-detect>
 anything command-schema capture-help <absolute-dotnet-path> <sha256-from-detect> <new-directory>/dotnet-sln-add-help.json --confirm-code-execution -- sln add --help
 anything command-schema create <new-directory>/dotnet-sln-schema.json <new-directory>/dotnet-version.json <new-directory>/dotnet-sln-help.json <new-directory>/dotnet-sln-add-help.json
 anything command-schema check <new-directory>/dotnet-sln-schema.json <absolute-dotnet-path> <new-directory>/dotnet-version.json
+anything command-schema registry register <new-directory>/reviewed-schemas.json dotnet-sln <new-directory>/dotnet-sln-schema.json --reviewed
+anything command-schema registry check <new-directory>/reviewed-schemas.json dotnet-sln <absolute-dotnet-path> <new-directory>/dotnet-version.json
 ```
 
 The active test executable repeats this flow with the installed `dotnet` host
 and a disposable HOME/XDG environment. The test suite does not authenticate,
 install software, modify PATH, or write a real Registry, catalog, grant, or
-user profile.
+user profile. Registry tests use only disposable files under the test root.
 
 ## Validation
 
