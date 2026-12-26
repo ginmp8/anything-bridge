@@ -12,6 +12,13 @@ names are case-sensitive and must be unique. Unknown fields (including any
 attempt to embed grants, commands, capabilities or policy references) and
 unsupported versions are rejected rather than carried into live inventory.
 
+On supported Linux x64/arm64, snapshot reads use a nonblocking no-follow
+regular-file handle with an identity check. A FIFO or final-component symlink
+is rejected before parsing; missing catalogs retain the existing empty-state
+contract. The operator still controls the directory: this is not a
+tamper-proof filesystem containment boundary, and it does not establish
+equivalent special-file rejection on Windows or macOS.
+
 A legacy version 1 document contains exactly `version` and `integrations`
 and can additionally contain legacy `source` or `trust` string/null
 fields. Their values are **ignored** during ordinary import/export; they

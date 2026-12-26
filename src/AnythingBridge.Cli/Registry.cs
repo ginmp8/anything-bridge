@@ -112,9 +112,7 @@ public static class Registry
         CancellationToken cancellationToken = default, Action<CancellationToken>? afterBoundedRead = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read | FileShare.Delete, bufferSize: 4096,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var stream = OpenSnapshot(path);
         cancellationToken.ThrowIfCancellationRequested();
         if (stream.Length > MaximumBytes)
             throw new JsonException("Registry exceeds the size limit.");
@@ -139,6 +137,22 @@ public static class Registry
             throw new JsonException("Invalid or unsupported registry.");
         cancellationToken.ThrowIfCancellationRequested();
         return (catalog, bytes);
+    }
+
+    private static FileStream OpenSnapshot(string path)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            // Preserve the missing-file contract before opening an identity-checked
+            // regular file. The nonblocking no-follow open rejects FIFOs and links
+            // without waiting for a writer, even if the path changes after inspection.
+            _ = File.GetAttributes(path);
+            return LinuxRegularFile.OpenRead(path);
+        }
+
+        return new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.Read | FileShare.Delete, bufferSize: 4096,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
 
     private static Task WriteExactAsync(string directory, ReadOnlyMemory<byte> bytes) =>

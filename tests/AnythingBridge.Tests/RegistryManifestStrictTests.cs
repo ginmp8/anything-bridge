@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -178,6 +179,42 @@ internal static class RegistryManifestStrictTests
                   (await File.ReadAllBytesAsync(backupPath, token)).SequenceEqual(backupBefore),
                 "invalid manifest " + index.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 " is rejected without changing live or backup bytes");
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var linkedInput = Path.Combine(invalidDirectory, "linked-valid.json");
+            var regularInput = Path.Combine(invalidDirectory, "regular-valid.json");
+            await File.WriteAllBytesAsync(regularInput, exactV2, token);
+            File.CreateSymbolicLink(linkedInput, regularInput);
+            var linkRejected = false;
+            try { await Registry.ImportAsync(protectedDirectory, linkedInput); }
+            catch (IOException) { linkRejected = true; }
+            check(linkRejected &&
+                  (await File.ReadAllBytesAsync(livePath, token)).SequenceEqual(liveBefore) &&
+                  (await File.ReadAllBytesAsync(backupPath, token)).SequenceEqual(backupBefore),
+                "Linux registry import rejects symlink input without changing live or backup bytes");
+
+            var fifoPath = Path.Combine(invalidDirectory, "manifest.fifo");
+            var create = new ProcessStartInfo("/usr/bin/mkfifo") { UseShellExecute = false };
+            create.ArgumentList.Add(fifoPath);
+            using (var process = Process.Start(create) ?? throw new InvalidOperationException("Cannot create inert FIFO."))
+            {
+                await process.WaitForExitAsync(token);
+                check(process.ExitCode == 0, "the Linux registry FIFO fixture is created");
+            }
+            // Isolate a synchronous open behind a bounded wait; a regression must
+            // fail the suite rather than indefinitely waiting for a FIFO writer.
+            var probe = Task.Run(async () =>
+            {
+                try { await Registry.ImportAsync(protectedDirectory, fifoPath); return false; }
+                catch (IOException) { return true; }
+            });
+            var fifoRejected = await probe.WaitAsync(TimeSpan.FromSeconds(3), token);
+            check(fifoRejected &&
+                  (await File.ReadAllBytesAsync(livePath, token)).SequenceEqual(liveBefore) &&
+                  (await File.ReadAllBytesAsync(backupPath, token)).SequenceEqual(backupBefore),
+                "Linux registry import rejects FIFO promptly without changing live or backup bytes");
         }
 
         // Bad or missing backup data cannot be promoted over otherwise known live bytes.
