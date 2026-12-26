@@ -20,14 +20,21 @@ internal sealed record McpReferenceReview(
     string OutputSchemaSha256,
     McpReferenceShape InputSchema,
     McpReferenceShape OutputSchema,
-    bool PermissionsGranted);
+    bool PermissionsGranted)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public JsonElement InputSchemaDefinition { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public JsonElement OutputSchemaDefinition { get; init; }
+}
 internal sealed record McpReferenceManifest(int Version, McpReferenceReview Review);
 internal sealed record McpReferenceInspection(McpReferenceReview? Review, string? Failure);
 
 /// <summary>Imports a single reviewed local MCP tool as bounded, inventory-only metadata.</summary>
 internal static class McpReferenceImport
 {
-    internal const string Usage = "mcp-reference inspect <http://127.0.0.1:<port>/mcp> <tool-name> | import <absolute-manifest-file> <uri> <server-name> <server-version> <tool-name> <schema-sha256> --confirm | remove <absolute-manifest-file> --confirm";
+    internal const string Usage = "mcp-reference inspect <http://127.0.0.1:<port>/mcp> <tool-name> | import <absolute-manifest-file> <uri> <server-name> <server-version> <tool-name> <schema-sha256> --confirm | grant <absolute-manifest-file> <absolute-grant-file> <client-id> <expiry-utc-Z> --confirm | revoke <absolute-grant-file> --confirm | remove <absolute-manifest-file> --confirm";
     internal const int MaximumManifestBytes = 16 * 1024;
     private const int MaximumResponseBytes = 64 * 1024;
     private const int MaximumTools = 32;
@@ -49,8 +56,11 @@ internal static class McpReferenceImport
         string[] args,
         TextWriter output,
         TextWriter error,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TextReader? input = null,
+        bool inputIsRedirected = false)
     {
+        input ??= TextReader.Null;
         try
         {
             if (args is ["mcp-reference", "--help"] or ["mcp-reference", "-h"])
@@ -94,7 +104,7 @@ internal static class McpReferenceImport
                 if (!StringComparer.OrdinalIgnoreCase.Equals(review.SchemaSha256, expectedSchemaSha256))
                     return await FailureAsync(error, "schema_pin_mismatch", 1);
 
-                var manifest = new McpReferenceManifest(1, review);
+                var manifest = new McpReferenceManifest(2, review);
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, IndentedOptions);
                 if (bytes.Length > MaximumManifestBytes)
                     return await FailureAsync(error, "manifest_too_large", 1);
@@ -114,6 +124,44 @@ internal static class McpReferenceImport
                     return await FailureAsync(error, "manifest_invalid", 1);
                 File.Delete(removeCanonicalPath);
                 await output.WriteLineAsync("MCP reference metadata removed.");
+                return 0;
+            }
+
+            if (args is ["mcp-reference", "grant", var grantManifestPath, var grantFilePath,
+                    var clientId, var expiryText, "--confirm"])
+            {
+                if (!inputIsRedirected || !McpReferenceExecutionGrants.IsValidClientId(clientId) ||
+                    !TryParseExpiryUtc(expiryText, TimeProvider.System.GetUtcNow(), out var expiresUtc) ||
+                    !TryGetDistinctProtectedPaths(grantManifestPath, grantFilePath,
+                        out var canonicalManifestPath, out var canonicalGrantPath))
+                    return await FailureAsync(error, "invalid_grant", 2);
+
+                var tokenDigest = await HttpClientGrantCommands.ReadTokenDigestAsync(input);
+                if (tokenDigest is null)
+                    return await FailureAsync(error, "invalid_credential", 2);
+                try
+                {
+                    if (!await McpReferenceExecutionGrants.CreateAsync(
+                            canonicalManifestPath, canonicalGrantPath, clientId, expiresUtc,
+                            tokenDigest, TimeProvider.System.GetUtcNow(), cancellationToken))
+                        return await FailureAsync(error, "grant_denied", 1);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(tokenDigest);
+                }
+
+                await output.WriteLineAsync("MCP reference client grant created.");
+                return 0;
+            }
+
+            if (args is ["mcp-reference", "revoke", var revokeGrantPath, "--confirm"])
+            {
+                if (revokeGrantPath is null ||
+                    !OpenApiLocalFiles.TryGetCanonicalPath(revokeGrantPath, mustExist: true, out var canonicalGrantPath) ||
+                    !await McpReferenceExecutionGrants.RevokeAsync(canonicalGrantPath, cancellationToken))
+                    return await FailureAsync(error, "grant_invalid", 1);
+                await output.WriteLineAsync("MCP reference client grant revoked.");
                 return 0;
             }
 
@@ -202,7 +250,11 @@ internal static class McpReferenceImport
                 outputHash,
                 inputShape,
                 outputShape,
-                false);
+                false)
+            {
+                InputSchemaDefinition = selected.InputSchema.Clone(),
+                OutputSchemaDefinition = outputSchema.Clone()
+            };
             return new(review, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -223,7 +275,7 @@ internal static class McpReferenceImport
         }
     }
 
-    private static bool TryGetEndpoint(string value, out Uri endpoint)
+    internal static bool TryGetEndpoint(string value, out Uri endpoint)
     {
         endpoint = null!;
         if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed) ||
@@ -236,7 +288,7 @@ internal static class McpReferenceImport
         return true;
     }
 
-    private static bool TryReadShape(JsonElement schema, bool allowEmpty, out McpReferenceShape shape)
+    internal static bool TryReadShape(JsonElement schema, bool allowEmpty, out McpReferenceShape shape)
     {
         shape = new([], []);
         if (schema.ValueKind != JsonValueKind.Object ||
@@ -257,7 +309,8 @@ internal static class McpReferenceImport
         var propertyNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in propertiesElement.EnumerateObject())
         {
-            if (!IsSafeToolName(property.Name) || !propertyNames.Add(property.Name) ||
+            if (!IsSafeToolName(property.Name) || IsCredentialPropertyName(property.Name) ||
+                !propertyNames.Add(property.Name) ||
                 property.Value.ValueKind != JsonValueKind.Object ||
                 !TryGetExactProperties(property.Value, ["type"], ["type"]) ||
                 property.Value.GetProperty("type").ValueKind != JsonValueKind.String ||
@@ -290,7 +343,8 @@ internal static class McpReferenceImport
             (!allowEmpty && shape.Properties.Count == 0)) return false;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in shape.Properties)
-            if (property is null || !IsSafeToolName(property.Name) || !names.Add(property.Name) ||
+            if (property is null || !IsSafeToolName(property.Name) ||
+                IsCredentialPropertyName(property.Name) || !names.Add(property.Name) ||
                 !ScalarTypes.Contains(property.Type)) return false;
         var required = new HashSet<string>(StringComparer.Ordinal);
         return shape.Required.Count <= MaximumProperties && shape.Required.All(name =>
@@ -309,6 +363,24 @@ internal static class McpReferenceImport
         IsSha256(review.SchemaSha256) && IsSha256(review.InputSchemaSha256) && IsSha256(review.OutputSchemaSha256) &&
         IsValidShape(review.InputSchema, allowEmpty: true) && IsValidShape(review.OutputSchema, allowEmpty: false);
 
+    internal static bool HasConsistentSchemaDefinitions(McpReferenceReview review)
+    {
+        if (!TryReadShape(review.InputSchemaDefinition, allowEmpty: true, out var inputShape) ||
+            !TryReadShape(review.OutputSchemaDefinition, allowEmpty: false, out var outputShape) ||
+            !SameShape(inputShape, review.InputSchema) || !SameShape(outputShape, review.OutputSchema))
+            return false;
+        return StringComparer.OrdinalIgnoreCase.Equals(
+                   HashSchema(review.InputSchemaDefinition), review.InputSchemaSha256) &&
+               StringComparer.OrdinalIgnoreCase.Equals(
+                   HashSchema(review.OutputSchemaDefinition), review.OutputSchemaSha256) &&
+               StringComparer.OrdinalIgnoreCase.Equals(
+                   HashSchemaPair(review.InputSchemaDefinition, review.OutputSchemaDefinition), review.SchemaSha256);
+    }
+
+    private static bool SameShape(McpReferenceShape left, McpReferenceShape right) =>
+        left.Properties.SequenceEqual(right.Properties) &&
+        left.Required.SequenceEqual(right.Required, StringComparer.Ordinal);
+
     internal static bool TryParseManifest(ReadOnlySpan<byte> bytes, out McpReferenceManifest? manifest)
     {
         manifest = null;
@@ -320,18 +392,23 @@ internal static class McpReferenceImport
             if (HasDuplicateProperties(root) ||
                 !TryGetExactProperties(root, ["version", "review"], ["version", "review"]) ||
                 root.GetProperty("version").ValueKind != JsonValueKind.Number ||
-                !root.GetProperty("version").TryGetInt32(out var version) || version != 1 ||
-                !TryGetExactProperties(root.GetProperty("review"),
-                    ["trust", "uri", "serverName", "serverVersion", "toolName", "readOnlyHint", "destructiveHint",
-                        "schemaSha256", "inputSchemaSha256", "outputSchemaSha256", "inputSchema", "outputSchema",
-                        "permissionsGranted"],
-                    ["trust", "uri", "serverName", "serverVersion", "toolName", "readOnlyHint", "destructiveHint",
-                        "schemaSha256", "inputSchemaSha256", "outputSchemaSha256", "inputSchema", "outputSchema",
-                        "permissionsGranted"]))
+                !root.GetProperty("version").TryGetInt32(out var version) || version is not (1 or 2))
+                return false;
+
+            var legacyReviewProperties = new[]
+            {
+                "trust", "uri", "serverName", "serverVersion", "toolName", "readOnlyHint", "destructiveHint",
+                "schemaSha256", "inputSchemaSha256", "outputSchemaSha256", "inputSchema", "outputSchema",
+                "permissionsGranted"
+            };
+            var currentReviewProperties = legacyReviewProperties.Concat(
+                ["inputSchemaDefinition", "outputSchemaDefinition"]).ToArray();
+            var reviewProperties = version == 1 ? legacyReviewProperties : currentReviewProperties;
+            if (!TryGetExactProperties(root.GetProperty("review"), reviewProperties, reviewProperties))
                 return false;
 
             var review = JsonSerializer.Deserialize<McpReferenceReview>(root.GetProperty("review").GetRawText(), JsonOptions);
-            if (!IsValidReview(review)) return false;
+            if (!IsValidReview(review) || version == 2 && !HasConsistentSchemaDefinitions(review!)) return false;
             manifest = new(version, review!);
             return true;
         }
@@ -363,10 +440,10 @@ internal static class McpReferenceImport
         return required.All(seen.Contains);
     }
 
-    private static string HashSchema(JsonElement schema) =>
+    internal static string HashSchema(JsonElement schema) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(schema))).ToLowerInvariant();
 
-    private static string HashSchemaPair(JsonElement input, JsonElement output)
+    internal static string HashSchemaPair(JsonElement input, JsonElement output)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -381,20 +458,82 @@ internal static class McpReferenceImport
         return Convert.ToHexString(SHA256.HashData(stream.ToArray())).ToLowerInvariant();
     }
 
-    private static bool IsSafeIdentity(string? value) =>
+    internal static bool IsSafeIdentity(string? value) =>
         value is { Length: > 0 and <= 64 } &&
         value[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' &&
         value.All(character => character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or
             >= '0' and <= '9' or '_' or '-' or '.' or ' ');
 
-    private static bool IsSafeToolName(string? value) =>
+    internal static bool IsSafeToolName(string? value) =>
         value is { Length: > 0 and <= 64 } &&
         value[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or '_' &&
         value.All(character => character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or
             >= '0' and <= '9' or '_' or '-');
 
-    private static bool IsSha256(string? value) =>
+    internal static bool IsSha256(string? value) =>
         value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    internal static bool IsCredentialPropertyName(string value)
+    {
+        var lower = value.ToLowerInvariant();
+        var compact = lower.Replace("_", string.Empty, StringComparison.Ordinal)
+            .Replace("-", string.Empty, StringComparison.Ordinal);
+        return lower.Contains("password", StringComparison.Ordinal) ||
+               lower.Contains("secret", StringComparison.Ordinal) ||
+               lower.Contains("token", StringComparison.Ordinal) ||
+               lower.Contains("authorization", StringComparison.Ordinal) ||
+               lower.Contains("credential", StringComparison.Ordinal) ||
+               lower.Contains("cookie", StringComparison.Ordinal) ||
+               lower.Contains("bearer", StringComparison.Ordinal) ||
+               compact is "auth" or "key" or "apikey" or "accesskey" or "privatekey" or "clientkey";
+    }
+
+    internal static JsonElement CreateSchema(McpReferenceShape shape)
+    {
+        var properties = shape.Properties.ToDictionary(
+            property => property.Name,
+            property => new { type = property.Type },
+            StringComparer.Ordinal);
+        return JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties,
+            required = shape.Required,
+            additionalProperties = false
+        });
+    }
+
+    private static bool TryGetDistinctProtectedPaths(
+        string manifestPath,
+        string grantPath,
+        out string canonicalManifestPath,
+        out string canonicalGrantPath)
+    {
+        canonicalManifestPath = string.Empty;
+        canonicalGrantPath = string.Empty;
+        if (!OpenApiLocalFiles.TryGetCanonicalPath(manifestPath, mustExist: true, out var manifest) ||
+            !OpenApiLocalFiles.IsProtectedFile(manifest) ||
+            !OpenApiLocalFiles.TryGetCanonicalPath(grantPath, mustExist: false, out var grant))
+            return false;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(manifest, grant, comparison) || File.Exists(grant)) return false;
+        canonicalManifestPath = manifest;
+        canonicalGrantPath = grant;
+        return true;
+    }
+
+    private static bool TryParseExpiryUtc(string text, DateTimeOffset now, out DateTimeOffset expiry)
+    {
+        expiry = default;
+        if (text.Length is < 20 or > 28 || !text.EndsWith('Z') ||
+            !DateTimeOffset.TryParseExact(text,
+                ["yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'"],
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out expiry))
+            return false;
+        return expiry.Offset == TimeSpan.Zero && expiry > now && expiry <= now.AddDays(30);
+    }
 
     private static async Task<int> FailureAsync(TextWriter error, string code, int exitCode)
     {

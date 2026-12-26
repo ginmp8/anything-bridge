@@ -100,7 +100,7 @@ internal static class HttpClientGrantCommands
         return expiry.Offset == TimeSpan.Zero && expiry > now && expiry <= now.Add(HttpClientGrantStore.MaximumLifetime);
     }
 
-    private static async Task<byte[]?> ReadTokenDigestAsync(TextReader input)
+    internal static async Task<byte[]?> ReadTokenDigestAsync(TextReader input)
     {
         var characters = new char[67];
         byte[]? tokenBytes = null;

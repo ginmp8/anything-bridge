@@ -33,6 +33,8 @@ The broader credential-free suite also starts its own `fixture/approved` stdio f
 
 For the separate [reviewed OpenAPI GET](../../docs/reviewed-openapi.md), run `dotnet run --project tests/AnythingBridge.Tests --configuration Release -- --reviewed-openapi-tests-only`. It uses an inert local HTTP fixture and production SDK stdio; verify denied and permitted requests, expiry/revocation, schema drift, closed input, no redirect and bounded output. No external API or credential is required.
 
+For the [reviewed MCP reference adapter](../../docs/reviewed-mcp-reference.md), run `dotnet run --project tests/AnythingBridge.Tests --configuration Release -- --mcp-reference-import-tests-only`. It uses an inert loopback reference fixture plus production CLI stdio and the official SDK; verify per-client grants, same-session pin checks, structured output, denial before contact for invalid local authority, revocation/removal, bounds and cancellation. It does not prove process authentication or production client pairing.
+
 Run `python3 tests/skills/validate.py` for deterministic skill metadata, local-reference, package-content, and declared-workflow checks. It uses only Python's standard library and reads the checked-in source contracts; it does not install the skills or dependencies.
 
 ## Evidence and versions

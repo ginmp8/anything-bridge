@@ -1,16 +1,17 @@
 # Roadmap and evidence
 
 [Roadmap #2](https://github.com/ginmp8/anything-bridge/issues/2) tracks issues #3–#28.
-This snapshot covers [PR #29](https://github.com/ginmp8/anything-bridge/pull/29)
-at `983cc5c246f33f47c33480971a8f0f3e7ad08f55`, stacked on
-`89d325a75f7d08f5f054af489ab6cd787d41093b`. Every row has outstanding
-work. No row certifies a release or closes an issue.
+This work starts from [PR #29](https://github.com/ginmp8/anything-bridge/pull/29)
+at `b4329bf32498de3cf2a73546ea085d4dd72ac4eb`, based on
+`e4fc5a602f4abdc6cecdcbab8a3c9ef27dde6c9b`. Every row has outstanding work.
+No row certifies a release or closes an issue.
 
 ## Reproduce the checks
 
-Both [PR Build #22](https://github.com/ginmp8/anything-bridge/actions/runs/49782782583)
+The [PR Build #22](https://github.com/ginmp8/anything-bridge/actions/runs/49782782583)
 and [push Build #21](https://github.com/ginmp8/anything-bridge/actions/runs/49782765934)
-succeeded for this head. The [workflow](../.github/workflows/build.yml) runs
+refer to earlier source and do not validate this issue #25 runtime slice. The
+[workflow](../.github/workflows/build.yml) runs
 the [test program](../tests/AnythingBridge.Tests/Program.cs) on windows-latest,
 ubuntu-latest and macos-latest. Run these commands from the root with .NET 10.
 
@@ -55,17 +56,17 @@ identified as a document or source inspection.
 | #21 | Local Git MCP | Pinned local HEAD, staged-index boolean, and up to five first-parent commit IDs in one operator-approved repository | Full status, detailed history, and client-specific scopes |
 | #22 | .NET CLI | Bounded offline SDK manifest from supplied output; `serve-dotnet-sdk-inventory` now supports the reviewed standard Windows and Debian/Linux .NET host paths, with fixed `--list-sdks` invocation and operator confirmation | Exact-revision locked Release acceptance plus Windows/Linux execution receipts and client-compatibility review; explicitly granted, isolated project build/test operations and failure/cancellation evidence remain outstanding |
 | #24 | Security tests | Scope, pin, token and origin denials | Broader adversarial and resource-bound coverage |
+| #25 | [Reviewed MCP reference proxy](reviewed-mcp-reference.md) | Source and official SDK fixture tests define import, separate per-client grant, stdio list/call, structured-result validation, revocation and drift/denial paths; this worktree did not execute them | Process authentication, same-identity loopback impersonation protection, external client pairing and host execution receipts |
 | #27 | Runtime recovery | Concurrent registry writes and running-server revocation | Crash recovery and sustained concurrency tests |
 | #28 | Distribution | Self-contained packages, archive checksums, unsigned build metadata and a dependency inventory from the published runtime manifest | Signed attestations, dependency auditing, releases, clean install and uninstall checks |
 
 ## Parked capabilities
 
-The remaining operations below are deferred. Issues #25 and #26 have bounded inventory and planning capabilities respectively; neither grants authority or executes an external tool.
+The remaining operation below is deferred. Issue #26 provides planning only; it does not grant authority or execute an external tool.
 
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
 | #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
-| #25 | [Existing MCP server import](reviewed-mcp-reference.md) | Official SDK inventory-only import with identity/schema pins; proxied execution, authenticated server identity and independent client grants remain deferred |
 | #26 | [Read-only capability planning](capability-planning.md) | Deterministic selection/refusal against reviewed scoped catalog; grant evaluation and execution remain deferred |
 
 The reference projects listed in the issue have not yet been comprehensively

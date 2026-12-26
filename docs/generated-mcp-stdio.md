@@ -23,6 +23,10 @@ generated file and turn it into commands.
 | `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard administrator-managed Windows host. Generated integration registration remains Windows-only in this slice. |
 | `git` plus a reviewed registry record for `rev-list` | `git_recent_first_parent_commits` | Existing typed `GitHeadProbe` adapter runs fixed `git -C <pinned-root> --no-pager --no-optional-locks rev-list --first-parent --max-count=5 HEAD --` with the standard Git host. |
 
+The scoped generated .NET adapter rejects non-Windows hosts before process
+start. This is separate from the standalone pinned .NET inventory route tested
+on Debian/Linux.
+
 All three operations take **no caller arguments**. Nested flags like `repo`
 or `owner`, unexpected properties, arbitrary command names, unsupported
 CLIs, and resource/argv overrides are not part of the contract. Fixed

@@ -3,7 +3,8 @@ using System.Security.Cryptography;
 using AnythingBridge;
 
 if (args.Length > 0 && args[0] == "mcp-reference")
-    return await McpReferenceImport.RunAsync(args, Console.Out, Console.Error);
+    return await McpReferenceImport.RunAsync(args, Console.Out, Console.Error,
+        input: Console.In, inputIsRedirected: Console.IsInputRedirected);
 
 if (args.Length > 0 && args[0] == "serve-stdio-generated")
 {
@@ -59,6 +60,38 @@ if (args.Length > 0 && args[0] == "serve-stdio-openapi")
     {
         Console.Error.WriteLine("The reviewed OpenAPI stdio server could not run.");
         return 1;
+    }
+}
+
+if (args.Length > 0 && args[0] == "serve-stdio-mcp-reference")
+{
+    if (args is not ["serve-stdio-mcp-reference", var manifestPath, var grantPath, "--confirm"] ||
+        !McpReferenceProxy.IsValidConfiguration(manifestPath, grantPath, out _, out _))
+    {
+        Console.Error.WriteLine("Usage: anything serve-stdio-mcp-reference <absolute-imported-manifest-file> <absolute-client-grant-file> --confirm");
+        return 2;
+    }
+
+    var digest = GeneratedMcpStdioLauncher.TryTakeTokenDigest();
+    if (digest is null)
+    {
+        Console.Error.WriteLine("The MCP reference stdio adapter requires a configured local client grant credential.");
+        return 2;
+    }
+    try
+    {
+        await McpReferenceProxy.RunAsync(manifestPath, grantPath, digest);
+        return 0;
+    }
+    catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or
+        JsonException or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+    {
+        Console.Error.WriteLine("The MCP reference stdio adapter could not run.");
+        return 1;
+    }
+    finally
+    {
+        CryptographicOperations.ZeroMemory(digest);
     }
 }
 
@@ -380,10 +413,14 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
+            if (args.Length > 0 && args[0] == "mcp-reference")
+                return await McpReferenceImport.RunAsync(args, output, error,
+                    input: input, inputIsRedirected: inputIsRedirected);
+
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + ReviewedSkillCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + ReviewedSkillCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm | serve-stdio-mcp-reference <absolute-imported-manifest-file> <absolute-client-grant-file> --confirm");
                 return 0;
             }
 

@@ -176,6 +176,19 @@ setup, version/platform boundaries, reproducible checks and limitations.
 This optional mode does not change the older `serve-stdio` or other MCP
 entry points.
 
+## Reviewed local MCP reference adapter
+
+Issue #25 also supports one explicitly imported, closed-scalar tool from a
+trusted local `127.0.0.1` MCP reference endpoint. Import stays inventory-only;
+a separate owner-private, expiring grant binds one client credential to the
+exact manifest bytes, tool and schema. The local stdio adapter rechecks the
+grant and the reference identity/schema before each call, returns only a
+validated structured result and does not forward the grant credential, ambient
+credentials or remote text.
+The reference server self-reports its identity, so same-identity loopback
+impersonation is not prevented. See the [reviewed MCP reference guide](docs/reviewed-mcp-reference.md)
+for commands, limits and the trust boundary.
+
 ## Single-client MCP over loopback HTTP
 
 An operator can configure an independent machine-generated token of 32 random
@@ -279,14 +292,17 @@ directory and files are private to the current user. The server continues to
 allow only the repository pinned at startup. This is local token management,
 not interactive pairing.
 
-## Reviewed local MCP reference import (#25)
+## Reviewed local MCP reference adapter (#25)
 
-The bridge can inspect and import metadata for one pinned tool from an
-explicitly reviewed reference server at a literal IPv4 loopback Streamable
-HTTP URI. The import records the exact server identity, tool name, closed
-scalar input/output schema summary, and schema digest. It does not call or
-proxy the tool, grant client access, or add anything to the scoped gateway
-catalog. See the [review workflow and limits](docs/reviewed-mcp-reference.md).
+The bridge imports one explicitly reviewed tool from a literal IPv4 loopback
+Streamable HTTP endpoint as inventory-only metadata. A separate local stdio
+adapter can call that tool only after an operator creates a private expiring
+per-client grant bound to the exact manifest, tool and schema. It checks the
+grant before contact and the identity/schema again on the same SDK session
+before each call. The endpoint self-reports its identity, so a malicious
+same-identity loopback process is not authenticated. See the [reviewed MCP
+reference guide](docs/reviewed-mcp-reference.md) for the full contract and
+limitations.
 
 ## Read-only capability planning (#26)
 

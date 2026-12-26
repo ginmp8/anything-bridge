@@ -246,7 +246,7 @@ if (args is ["--mcp-reference-import-tests-only"])
     try
     {
         await AnythingBridge.Tests.McpReferenceImportTests.RunAsync(CheckOnly, referenceRoot);
-        Console.WriteLine($"All {referenceChecks} local MCP reference import checks passed.");
+        Console.WriteLine($"All {referenceChecks} local MCP reference checks passed.");
         return 0;
     }
     finally
