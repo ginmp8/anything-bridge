@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import shutil
 import stat
 import tempfile
+from unittest.mock import patch
 
 from linux_package_archive import extract_bounded
 from package_evidence import (
@@ -20,6 +22,8 @@ from package_evidence import (
     write_embedded_evidence,
 )
 from package_checksum import verify_checksum
+from package_file_inventory import FILE_INVENTORY_NAME, write_file_inventory
+from linux_package_staging import stage_package
 
 COMMIT = "a" * 40
 
@@ -144,10 +148,13 @@ def run_linux_package_fixtures() -> None:
             json.dumps({"runtimeOptions": {"tfm": "net10.0", "includedFrameworks": [{"name": "Microsoft.NETCore.App", "version": "10.0.0"}]}}),
             encoding="utf-8",
         )
+        (package / "AnythingBridge.Cli").write_bytes(b"inert executable bytes")
+        (package / "AnythingBridge.Cli").chmod(0o755)
         embedded = verify_embedded_evidence(package, COMMIT, "linux-x64")
         archive = artifacts / f"anything-bridge-linux-x64-{COMMIT}.tar.gz"
         _archive(archive, [(path.name, path.read_bytes(), "file", 0o644) for path in sorted(package.iterdir())])
         evidence_path = write_artifact_evidence(artifacts, archive, package, COMMIT, "linux-x64")
+        write_file_inventory(package, artifacts / FILE_INVENTORY_NAME)
         evidence = verify_artifact_evidence(evidence_path, archive, COMMIT, "linux-x64")
         verify_artifact_binding(evidence, embedded)
         sums = artifacts / "SHA256SUMS"
@@ -189,6 +196,142 @@ def run_linux_package_fixtures() -> None:
         else:
             raise SystemExit("Wrong embedded metadata fixture was accepted")
         print("Offline checksum, expected commit/RID, artifact binding, and embedded metadata fixtures passed")
+
+        private = root / "private"
+        private.mkdir(mode=0o700)
+        private.chmod(0o700)
+        staged = stage_package(artifacts, COMMIT, private / "first")
+        if (staged / "AnythingBridge.Cli").read_bytes() != b"inert executable bytes":
+            raise SystemExit("Local staging changed inert package bytes")
+        # Causal test: changing the original archive after snapshot validation
+        # must not change the bytes extracted or published from the private copy.
+        mutable = root / "mutable-artifacts"
+        shutil.copytree(artifacts, mutable)
+        original_archive = mutable / archive.name
+        original_bytes = original_archive.read_bytes()
+        def mutate_before_extract(snapshot_archive, target):
+            original_archive.write_bytes(b"changed after validation")
+            if snapshot_archive.read_bytes() != original_bytes:
+                raise SystemExit("Private snapshot did not retain the validated archive")
+            return extract_bounded(snapshot_archive, target)
+        with patch("linux_package_staging.extract_bounded", side_effect=mutate_before_extract):
+            isolated = stage_package(mutable, COMMIT, private / "snapshot-control")
+        if original_archive.read_bytes() == original_bytes or (isolated / "AnythingBridge.Cli").read_bytes() != b"inert executable bytes":
+            raise SystemExit("Snapshot isolation control failed")
+        for label in ("symlink", "fifo"):
+            invalid = root / f"{label}-artifact"
+            shutil.copytree(artifacts, invalid)
+            member = invalid / "SHA256SUMS"
+            member.unlink()
+            if label == "symlink":
+                member.symlink_to(artifacts / "SHA256SUMS")
+            else:
+                os.mkfifo(member)
+            final = private / f"{label}-input"
+            try:
+                stage_package(invalid, COMMIT, final)
+            except (ValueError, OSError):
+                pass
+            else:
+                raise SystemExit("Nonregular artifact was staged")
+            if final.exists():
+                raise SystemExit("Nonregular artifact produced a final stage")
+        if any(path.name.startswith((".anything-bridge-stage-", ".anything-bridge-input-")) for path in private.iterdir()):
+            raise SystemExit("Snapshot control left temporary directories")
+        print("Offline private snapshot mutation and nonregular file controls passed")
+        try:
+            stage_package(artifacts, COMMIT, staged)
+        except FileExistsError:
+            pass
+        else:
+            raise SystemExit("Existing stage target was accepted for replacement")
+        (private / "existing").mkdir()
+        marker = private / "existing" / "keep.txt"
+        marker.write_text("preserve", encoding="ascii")
+        try:
+            stage_package(artifacts, COMMIT, private / "existing")
+        except FileExistsError:
+            pass
+        else:
+            raise SystemExit("Pre-existing target directory was accepted")
+        if marker.read_text(encoding="ascii") != "preserve":
+            raise SystemExit("Pre-existing target content was altered")
+
+        target_link = private / "target-link"
+        target_link.symlink_to(staged, target_is_directory=True)
+        try:
+            stage_package(artifacts, COMMIT, target_link)
+        except FileExistsError:
+            pass
+        else:
+            raise SystemExit("Symbolic-link target was accepted")
+        wrong_mode = root / "not-private"
+        wrong_mode.mkdir(mode=0o755)
+        try:
+            stage_package(artifacts, COMMIT, wrong_mode / "target")
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Non-private target parent was accepted")
+
+        extra_artifacts = root / "extra-artifacts"
+        shutil.copytree(artifacts, extra_artifacts)
+        (extra_artifacts / "unexpected.txt").write_text("extra", encoding="ascii")
+        try:
+            stage_package(extra_artifacts, COMMIT, private / "extra-rejected")
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Unexpected artifact-directory member was accepted")
+        artifact_alias = root / "artifact-alias"
+        artifact_alias.symlink_to(artifacts, target_is_directory=True)
+        try:
+            stage_package(artifact_alias, COMMIT, private / "artifact-alias-rejected")
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Symbolic-link artifact-directory alias was accepted")
+
+        bad_artifacts = root / "bad-artifacts"
+        shutil.copytree(artifacts, bad_artifacts)
+        (bad_artifacts / "SHA256SUMS").write_text(f"{'0' * 64}  {archive.name}\n", encoding="ascii")
+        try:
+            stage_package(bad_artifacts, COMMIT, private / "failed")
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Checksum failure was staged")
+        if (private / "failed").exists() or any(path.name.startswith((".anything-bridge-stage-", ".anything-bridge-input-")) for path in private.iterdir()):
+            raise SystemExit("Failed verification left a stage or partial final target")
+
+        bad_archive_directory = root / "bad-archive-artifacts"
+        shutil.copytree(artifacts, bad_archive_directory)
+        bad_archive = bad_archive_directory / archive.name
+        _archive(bad_archive, [("../escape", b"inert", "file", 0o644)])
+        (bad_archive_directory / "SHA256SUMS").write_text(
+            f"{hashlib.sha256(bad_archive.read_bytes()).hexdigest()}  {bad_archive.name}\n", encoding="ascii"
+        )
+        write_artifact_evidence(bad_archive_directory, bad_archive, package, COMMIT, "linux-x64")
+        try:
+            stage_package(bad_archive_directory, COMMIT, private / "bad-archive")
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Unsafe archive was staged")
+        if (private / "bad-archive").exists() or any(
+            path.name.startswith((".anything-bridge-stage-", ".anything-bridge-input-")) for path in private.iterdir()
+        ):
+            raise SystemExit("Archive verification failure left a temporary or final stage")
+
+        aliased_parent = root / "private-alias"
+        aliased_parent.symlink_to(private, target_is_directory=True)
+        try:
+            stage_package(artifacts, COMMIT, aliased_parent / "alias-target")
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Symlink parent alias was accepted")
+        print("Offline local staging, no-replacement, cleanup, and path safety fixtures passed")
 
 
 if __name__ == "__main__":
