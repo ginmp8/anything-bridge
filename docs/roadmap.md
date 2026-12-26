@@ -60,14 +60,13 @@ identified as a document or source inspection.
 
 ## Parked capabilities
 
-Source inspection found no runtime entry points or executable acceptance
-tests for the remaining items. Do not advertise or attempt them through the Skill.
+The remaining operations below are deferred. Issues #25 and #26 have bounded inventory and planning capabilities respectively; neither grants authority or executes an external tool.
 
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
 | #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
-| #25 | Existing MCP server import | Permission checks for each proxied tool |
-| #26 | Automatic integration selection | Tested selection and refusal when no safe route exists |
+| #25 | [Existing MCP server import](reviewed-mcp-reference.md) | Official SDK inventory-only import with identity/schema pins; proxied execution, authenticated server identity and independent client grants remain deferred |
+| #26 | [Read-only capability planning](capability-planning.md) | Deterministic selection/refusal against reviewed scoped catalog; grant evaluation and execution remain deferred |
 
 The reference projects listed in the issue have not yet been comprehensively
 reviewed for source, licenses, dependencies and security boundaries; no

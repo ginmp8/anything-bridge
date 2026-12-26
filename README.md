@@ -278,6 +278,19 @@ directory and files are private to the current user. The server continues to
 allow only the repository pinned at startup. This is local token management,
 not interactive pairing.
 
+## Reviewed local MCP reference import (#25)
+
+The bridge can inspect and import metadata for one pinned tool from an
+explicitly reviewed reference server at a literal IPv4 loopback Streamable
+HTTP URI. The import records the exact server identity, tool name, closed
+scalar input/output schema summary, and schema digest. It does not call or
+proxy the tool, grant client access, or add anything to the scoped gateway
+catalog. See the [review workflow and limits](docs/reviewed-mcp-reference.md).
+
+## Read-only capability planning (#26)
+
+See the [capability planning contract](docs/capability-planning.md). Planning never launches an integration or confers authority.
+
 ## Not implemented
 
 Command discovery is bounded, review-only, and skips aliases and extensions.

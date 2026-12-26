@@ -238,6 +238,54 @@ if (args is ["--reviewed-skill-generator-tests-only"])
     }
 }
 
+if (args is ["--mcp-reference-import-tests-only"])
+{
+    var referenceRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-mcp-reference-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(referenceRoot);
+    var referenceChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.McpReferenceImportTests.RunAsync(CheckOnly, referenceRoot);
+        Console.WriteLine($"All {referenceChecks} local MCP reference import checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(referenceRoot, recursive: true);
+    }
+
+    void CheckOnly(bool condition, string description)
+    {
+        referenceChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
+if (args is ["--capability-planner-tests-only"])
+{
+    var plannerRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-capability-plan-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(plannerRoot);
+    var plannerChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.CapabilityPlannerTests.RunAsync(CheckPlannerOnly, plannerRoot);
+        Console.WriteLine($"All {plannerChecks} capability planner checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(plannerRoot, recursive: true);
+    }
+
+    void CheckPlannerOnly(bool condition, string description)
+    {
+        plannerChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
 var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryTests.TryRunFixtureAsync(args);
 if (httpReceiptFixtureExitCode is not null)
     return httpReceiptFixtureExitCode.Value;
@@ -888,6 +936,7 @@ try
     await AnythingBridge.Tests.HttpReceiptGrantRevocationTests.RunAsync(Check, root);
     await AnythingBridge.Tests.StreamableHttpSdkIntegrationTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.CapabilityPlannerTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationCatalogCommandTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GeneratedMcpContractTests.RunAsync(Check);
@@ -901,6 +950,7 @@ try
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.McpReferenceImportTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedSkillGeneratorTests.RunAsync(Check, Path.Combine(root, "reviewed-skill-generator"), runIntegration: false);
     checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
     using (var inventoryOutput = new StringWriter())
