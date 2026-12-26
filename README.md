@@ -122,6 +122,16 @@ passes request cancellation through registry, executable and profile reads.
 No live account was used
 for fixture validation.
 
+## Read-only desktop notification adapter (#16)
+
+Anything Bridge includes a reviewed Linux adapter for Debian
+`xfce4-notifyd` 0.9.7-2. It pins `/usr/bin/gdbus` in a versioned manifest and
+exposes only server information and capability reads over a validated local
+session bus. The manifest can be explicitly revoked; the adapter does not send,
+close, or inspect notification history. See the
+[notification adapter guide](docs/notification-adapter.md) for the command
+contract, bus policy, process bounds, and real isolated daemon fixture.
+
 ## Local MCP over stdio
 
 A trusted local MCP host can launch the server with a single explicit scope:

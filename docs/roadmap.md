@@ -47,6 +47,7 @@ identified as a document or source inspection.
 | #13 | [Command schema inventory](command-schema-inventory.md) | Passive explicit and approved PATH detection, consent-gated pinned help capture (including the standard Git usage exit), nested typed schemas with corrections, reviewed versioned schema registry lifecycle with atomic concurrent writes, version/identity drift checks, and real dotnet registration | Hosted Windows and macOS execution receipts |
 | #14 | [Operational Skill](../skills/anything-bridge/SKILL.md) | One hand-written Skill. CI exercises the underlying transports | Five companion Skills, packaging and agent-host tests for success, denial and missing runtime |
 | #15 | CLI to MCP | Reviewed `git rev-list` schema maps to the existing typed Git probe; real Debian CLI + official SDK stdio test covers exact scope, pin/resource checks, invalid inputs, unsupported commands, no grant and revoke | Hosted Windows and macOS execution receipts; external client pairing |
+| #16 | [Read-only desktop notification adapter](notification-adapter.md) | Pinned Debian `xfce4-notifyd` 0.9.7-2; live isolated D-Bus/Xvfb checks for server information and capabilities; strict manifest, revocation, parser, bus-route, and argument denials | Compatibility with other daemon versions; executable fingerprint and process-start race remains |
 | #17 | English documentation | [Architecture](architecture.md), [threat model](threat-model.md), quickstart and [license](../LICENSE) | Contributor and security policies, support, authoring, attribution and release notes |
 | #18 | Gateway | HTTP credentials share a single launch scope | Multi-integration routing and isolation |
 | #19 | [Reviewed local OpenAPI GET](reviewed-openapi.md) | Strict OpenAPI 3.0/3.1 subset, source-hash-bound versioned contract, explicit response-field allowlist, separate expiring/revocable grant, and local TCP fixture coverage for CLI plus official MCP SDK stdio | No TLS, external origins, auth, headers, references, arrays, or nested schemas; hosted Windows and macOS execution receipts |
@@ -60,11 +61,10 @@ identified as a document or source inspection.
 ## Parked capabilities
 
 Source inspection found no runtime entry points or executable acceptance
-tests for these items. Do not advertise or attempt them through the Skill.
+tests for the remaining items. Do not advertise or attempt them through the Skill.
 
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
-| #16 | Generate a CLI for software without one | Working adapter against an authorized application |
 | #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
 | #25 | Existing MCP server import | Permission checks for each proxied tool |
 | #26 | Automatic integration selection | Tested selection and refusal when no safe route exists |

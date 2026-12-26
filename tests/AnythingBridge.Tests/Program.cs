@@ -99,6 +99,9 @@ if (args is ["--process-tree-file-leaf-fixture", var leafTreeDirectory])
 if (args is ["--process-tree-environment-fixture", var scopedKey, var ambientKey])
     return AnythingBridge.Tests.ProcessWaitBoundedTests.RunEnvironmentFixture(scopedKey, ambientKey);
 
+if (args is ["--notification-fixture-child", var notificationFixtureRoot])
+    return await AnythingBridge.Tests.NotificationAdapterTests.RunLiveFixtureChildAsync(notificationFixtureRoot);
+
 if (args is ["--process-tree-tests-only"])
 {
     var processTreeChecks = 0;
@@ -110,6 +113,30 @@ if (args is ["--process-tree-tests-only"])
     void CheckProcessTreeOnly(bool condition, string description)
     {
         processTreeChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
+if (args is ["--notification-adapter-tests-only"])
+{
+    var notificationTestRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-notification-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(notificationTestRoot);
+    var notificationChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(CheckNotificationOnly, notificationTestRoot);
+        Console.WriteLine($"All {notificationChecks} notification adapter checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(notificationTestRoot, recursive: true);
+    }
+
+    void CheckNotificationOnly(bool condition, string description)
+    {
+        notificationChecks++;
         if (!condition)
             throw new Exception("Failed: " + description);
     }
@@ -848,6 +875,7 @@ try
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
+    await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(Check, root);
     checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
     using (var inventoryOutput = new StringWriter())
