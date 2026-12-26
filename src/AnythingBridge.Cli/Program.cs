@@ -205,10 +205,10 @@ if (args.Length > 0 && args[0] == "serve-dotnet-sdk-inventory")
         return 2;
     }
 
-    var hostPath = DotnetSdkHostPin.DefaultWindowsHost();
+    var hostPath = DotnetSdkHostPin.DefaultHost();
     if (hostPath is null || await DotnetSdkHostPin.TryCreateAsync(hostPath, sha256) is not { } pin)
     {
-        Console.Error.WriteLine("The standard Windows .NET host is unavailable or its SHA-256 does not match.");
+        Console.Error.WriteLine("The standard local .NET host is unavailable or its SHA-256 does not match.");
         return 2;
     }
 

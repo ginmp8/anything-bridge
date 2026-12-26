@@ -20,7 +20,7 @@ generated file and turn it into commands.
 | Generator | MCP tool | Adapter |
 | --- | --- | --- |
 | `gh` | `github_repository_metadata` | Fixed `gh repo view github.com/<owner>/<repo> --json name,description,url,visibility,isPrivate,defaultBranchRef`; the executable, account and repository are exact operator-selected pins. |
-| `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard administrator-managed Windows host. The schema may be generated on other systems, but the actual adapter refuses a non-Windows launch. |
+| `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard administrator-managed Windows host. Generated integration registration remains Windows-only in this slice. |
 | `git` plus a reviewed registry record for `rev-list` | `git_recent_first_parent_commits` | Existing typed `GitHeadProbe` adapter runs fixed `git -C <pinned-root> --no-pager --no-optional-locks rev-list --first-parent --max-count=5 HEAD --` with the standard Git host. |
 
 All three operations take **no caller arguments**. Nested flags like `repo`
@@ -100,6 +100,13 @@ choose an integration ID, executable path, repo, directory or flags.
 A denied call yields a generic MCP error and does not launch an adapter.
 There is one immediate backend admission slot, with no queue.
 
+The separate `serve-dotnet-sdk-inventory` entry point retains operator confirmation and
+accepts only the standard host's SHA-256 pin; it does not accept a
+caller-selected host, environment, invocation, or project. Linux hashing uses
+the existing regular-file helper, which rejects symbolic links and opens the
+host with no-follow semantics on Linux x64 and arm64. The Linux installation path is fixed at
+`/usr/share/dotnet/dotnet`; `/usr/bin/dotnet` aliases are not accepted.
+
 The production adapters independently verify the exact executable identity
 and scope and use their existing fixed, scrubbed process start contract,
 bounded capture, cancellation and timeout. Stdout is reserved for SDK
@@ -132,9 +139,12 @@ only an inert local metadata-producing subprocess at the start seam; it
 uses no live account. The reviewed Git fixture creates one local commit in a
 temporary repository, pins `/usr/bin/git`, then calls the production CLI over
 stdio through the official SDK client. It uses no remote, account, or
-credentials. On Windows the actual standard .NET host can be
-called through its bounded runner, and on other platforms that adapter
-must fail before launch. The tests exercise the exact closed contract and
+credentials. The focused .NET SDK test exercises the actual standard Windows
+or Debian/Linux host through the bounded runner and official C# MCP SDK stdio
+client. It checks missing, malformed and wrong pins before server startup,
+fixed tool discovery and arguments, a successful inventory, executable drift,
+malformed and oversized output, and cancellation. Other platforms are not
+claimed as supported. The tests exercise the exact closed contract and
 scope/authorization negatives, including a grant change between list and
 call; consult exact CI results before claiming execution/pass.
 

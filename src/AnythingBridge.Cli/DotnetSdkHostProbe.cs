@@ -18,17 +18,23 @@ internal sealed class DotnetSdkHostPin
     internal string ExecutablePath { get; }
     internal string Sha256 { get; }
 
-    // The public entry point never accepts an executable path. This slice is
-    // restricted to the administrator-managed Windows installation.
-    internal static string? DefaultWindowsHost()
+    // The public entry point never accepts an executable path. Each supported
+    // platform has one reviewed system installation location.
+    internal static string? DefaultHost()
     {
-        if (!OperatingSystem.IsWindows())
-            return null;
-        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        return !string.IsNullOrWhiteSpace(programFiles) && Path.IsPathFullyQualified(programFiles)
-            ? Path.Combine(programFiles, "dotnet", "dotnet.exe")
-            : null;
+        if (OperatingSystem.IsWindows())
+        {
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            return !string.IsNullOrWhiteSpace(programFiles) && Path.IsPathFullyQualified(programFiles)
+                ? Path.Combine(programFiles, "dotnet", "dotnet.exe")
+                : null;
+        }
+
+        return OperatingSystem.IsLinux() ? "/usr/share/dotnet/dotnet" : null;
     }
+
+    // Existing generated-integration registration remains Windows-only in this slice.
+    internal static string? DefaultWindowsHost() => OperatingSystem.IsWindows() ? DefaultHost() : null;
 
     internal static async Task<DotnetSdkHostPin?> TryCreateAsync(
         string? executablePath,
@@ -64,13 +70,15 @@ internal sealed class DotnetSdkHostPin
             if (!executable.Exists || initialLength <= 0 || initialLength > MaximumExecutableBytes)
                 return null;
 
-            await using var stream = new FileStream(
-                fullPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 64 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            await using var stream = OperatingSystem.IsLinux()
+                ? LinuxRegularFile.OpenRead(fullPath)
+                : new FileStream(
+                    fullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    bufferSize: 64 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (stream.Length != initialLength)
                 return null;
 

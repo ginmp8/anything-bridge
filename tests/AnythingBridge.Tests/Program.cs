@@ -272,7 +272,7 @@ if (args is ["--dotnet-sdk-e2e"])
             throw new Exception("Failed: " + description);
     }
 
-    await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(FocusedCheck, requireWindowsHosts: true);
+    await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(FocusedCheck, requireInstalledHost: true);
     Console.WriteLine($".NET SDK inventory focused checks completed: {focusedChecks}.");
     return 0;
 }

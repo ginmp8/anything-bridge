@@ -276,7 +276,7 @@ interactive HTTP pairing.
 Arbitrary command execution, general-purpose generated adapters and application-specific
 Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
 The GitHub transports expose only the fixed repository metadata operation.
-The separate local Windows SDK inventory tool is also read-only. Project
+The separate `serve-dotnet-sdk-inventory` command is read-only and supports the standard Windows and Debian/Linux SDK hosts. Project
 build/test execution and write operations are unavailable. This prototype does not yet satisfy the
 full initial vertical-slice acceptance criteria. Do not use it as a production
 security boundary. See [the threat model](docs/threat-model.md) and

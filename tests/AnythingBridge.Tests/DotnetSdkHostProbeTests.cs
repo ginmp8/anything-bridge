@@ -28,7 +28,7 @@ internal static class DotnetSdkHostProbeTests
         }
     }
 
-    internal static async Task RunAsync(Action<bool, string> check, bool requireWindowsHosts = false)
+    internal static async Task RunAsync(Action<bool, string> check, bool requireInstalledHost = false)
     {
         var temp = ResolveFixtureDirectory(Path.GetTempPath(), out var aliases);
         if (aliases.Count > 0)
@@ -141,7 +141,7 @@ internal static class DotnetSdkHostProbeTests
                 }
             }
             await VerifyMcpEntryPointAsync(pin, sdkOutput, check);
-            await VerifyInstalledWindowsEntryPointAsync(check, requireWindowsHosts);
+            await VerifyInstalledHostEntryPointAsync(check, requireInstalledHost);
         }
         finally
         {
@@ -275,40 +275,59 @@ internal static class DotnetSdkHostProbeTests
         }
     }
 
-    private static async Task VerifyInstalledWindowsEntryPointAsync(
+    private static async Task VerifyInstalledHostEntryPointAsync(
         Action<bool, string> check,
-        bool requireWindowsHosts)
+        bool requireInstalledHost)
     {
-        var installed = DotnetSdkHostPin.DefaultWindowsHost();
+        var installed = DotnetSdkHostPin.DefaultHost();
         if (installed is null || !File.Exists(installed))
         {
-            if (requireWindowsHosts)
-                check(false, "required real .NET stdio smoke needs the standard Windows .NET host");
+            if (requireInstalledHost)
+                check(false, "required real .NET stdio smoke needs the supported standard local host");
             else
-                Console.WriteLine("Real .NET stdio smoke skipped: the standard Windows .NET host is unavailable.");
+                Console.WriteLine("Real .NET stdio smoke skipped: no supported standard local .NET host is available.");
             return;
         }
+
+        check(OperatingSystem.IsLinux()
+                ? installed == "/usr/share/dotnet/dotnet" && LinuxRegularFile.IsRegularPath(installed)
+                : OperatingSystem.IsWindows(),
+            "actual host resolves to the fixed Windows or physical Linux system path");
 
         var assembly = typeof(BridgeCommand).Assembly.Location;
         var sha256 = (await File.ReadAllBytesAsync(installed)).ToSha256();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var control = new ProcessStartInfo(installed)
+        async Task<(int ExitCode, string Stdout, string Stderr)> RunCliAsync(params string[] arguments)
         {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        foreach (var argument in new[] { assembly, "serve-dotnet-sdk-inventory", new string('0', 64), "--confirm" })
-            control.ArgumentList.Add(argument);
-        using (var wrongPin = Process.Start(control) ?? throw new InvalidOperationException("Could not start fixture."))
-        {
-            var stdout = wrongPin.StandardOutput.ReadToEndAsync(deadline.Token);
-            var stderr = wrongPin.StandardError.ReadToEndAsync(deadline.Token);
-            await wrongPin.WaitForExitAsync(deadline.Token);
-            check(wrongPin.ExitCode == 2 && string.IsNullOrEmpty(await stdout) &&
-                (await stderr).Contains("SHA-256 does not match", StringComparison.Ordinal),
-                "real CLI refuses a wrong host pin before starting MCP");
+            var start = new ProcessStartInfo(installed)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            start.ArgumentList.Add(assembly);
+            foreach (var argument in arguments)
+                start.ArgumentList.Add(argument);
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start fixture.");
+            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            await process.WaitForExitAsync(deadline.Token);
+            return (process.ExitCode, await stdout, await stderr);
         }
+
+        var missing = await RunCliAsync("serve-dotnet-sdk-inventory");
+        check(missing.ExitCode == 2 && string.IsNullOrEmpty(missing.Stdout) &&
+            missing.Stderr.Contains("Usage: anything serve-dotnet-sdk-inventory", StringComparison.Ordinal),
+            "real CLI denies a missing host pin before starting MCP");
+        var malformed = await RunCliAsync("serve-dotnet-sdk-inventory", "not-a-digest", "--confirm");
+        check(malformed.ExitCode == 2 && string.IsNullOrEmpty(malformed.Stdout) &&
+            malformed.Stderr.Contains("Usage: anything serve-dotnet-sdk-inventory", StringComparison.Ordinal),
+            "real CLI denies a malformed host pin before starting MCP");
+
+        var wrongPin = await RunCliAsync("serve-dotnet-sdk-inventory", new string('0', 64), "--confirm");
+        check(wrongPin.ExitCode == 2 && string.IsNullOrEmpty(wrongPin.Stdout) &&
+            wrongPin.Stderr.Contains("SHA-256 does not match", StringComparison.Ordinal),
+            "real CLI refuses a wrong host pin before starting MCP");
 
         await using var client = await McpClient.CreateAsync(new StdioClientTransport(new()
         {
@@ -318,11 +337,11 @@ internal static class DotnetSdkHostProbeTests
         }), cancellationToken: deadline.Token);
         var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
         check(tools.Count == 1 && tools[0].Name == DotnetSdkProbeMcp.ToolName,
-            "real Windows CLI exposes only SDK inventory over stdio");
+            "real standard-host CLI exposes only SDK inventory over stdio");
         var result = await client.CallToolAsync(DotnetSdkProbeMcp.ToolName, cancellationToken: deadline.Token);
         check(result.IsError != true && result.StructuredContent?.GetProperty("inventory").GetProperty("sdks")
                 .GetArrayLength() > 0,
-            "real Windows SDK host returns an installed SDK through the production MCP entry point");
+            "real standard SDK host returns an installed SDK through the official MCP stdio client");
     }
 
     private static string ToSha256(this byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
