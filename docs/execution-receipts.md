@@ -1,8 +1,9 @@
 # Opt-in HTTP execution receipts
 
-This implements conservative interruption recovery for the existing authenticated
-loopback HTTP metadata tool (roadmap issue #27). It does not expose another
-command executor or grant permission to execute anything.
+This implements conservative interruption recovery for authenticated loopback
+HTTP tool calls (roadmap issue #27), including the opt-in scoped multi-integration
+gateway described in [the scoped gateway contract](scoped-gateway-catalog.md).
+It does not expose another command executor or grant permission to execute anything.
 
 ## Operator setup
 
@@ -11,40 +12,51 @@ exist and must not traverse symlinks/reparse points. Initialize once with:
 
 ```text
 anything init-http-receipts <absolute-directory> --confirm
+anything init-scoped-http-receipts <separate-absolute-directory> --confirm
 ```
 
-The command creates a new receipt journal only; it must not overwrite existing
+Each command creates a new receipt journal of its own mode only; it must not overwrite existing
 storage. Before starting the existing `serve-http` command, the operator can set
 `ANYTHING_BRIDGE_HTTP_RECEIPT_DIRECTORY` to that directory. Startup opens existing
 state exclusively, checks storage and permissions, and durably marks surviving
 pending operations interrupted. Missing, invalid, inaccessible or locked state
 must fail closed; starting the service must not recreate it.
 
-Unset the environment variable to retain the existing unkeyed HTTP behavior. An
-operator must deliberately initialize and select the same local directory across
+For legacy `serve-http`, unset the environment variable to retain existing
+unkeyed behavior. Scoped receipts remain disabled by default and its operation
+header receives HTTP 400. Enable them only with
+`serve-http-scoped ... --receipt-directory <absolute-initialized-directory> --confirm`.
+The scoped endpoint never reads the legacy receipt environment variable. An
+operator must deliberately initialize a separate directory with `init-scoped-http-receipts`. The scoped filename and header marker are distinct from legacy state; opening a directory containing the other mode fails closed. Select the same local directory across
 restarts; do not delete or replace it to clear an interrupted receipt.
 
 ## Client contract
 
 - Authenticate exactly as before. On a POST invoking the fixed metadata tool,
   optionally include exactly one `Anything-Bridge-Operation-Id` HTTP header with
-  a nonempty GUID in 32-hex-digit "N" format (upper or lower case). Generate a fresh high-entropy ID for
+  a nonempty GUID in 32-hex-digit "N" format (lowercase for the scoped endpoint; upper or lower case for legacy). Generate a fresh high-entropy ID for
   each new intended operation and reuse that ID only when referring to that same
   operation. JSON-RPC request IDs are not persistent operation keys; they may
   be reused independent of the receipt key.
 - Requests without the header retain the legacy contract and do not get receipt
   protection, even when the journal is configured. A malformed, repeated, empty
   or inappropriate method header is rejected (HTTP 400 after authentication).
-  Requesting receipt protection without a journal is rejected (HTTP 503), not
+  Requesting receipt protection without a journal is rejected (HTTP 503 for legacy, HTTP 400 for scoped), not
   silently downgraded.
-- The server derives an opaque, deterministic client identifier from the
-  authenticated credential with a domain-separated hash. No caller-provided
-  client ID is authority. The token or token digest itself is not recorded.
+- The legacy server derives an opaque, deterministic client identifier from the
+  authenticated credential with a domain-separated hash. The scoped server
+  derives a separate opaque binding from the credential and exact scoped
+  integration identity using a different domain. No caller-provided client ID
+  is authority. The token or token digest itself is not recorded.
   Equivalent hex encodings of the same token identify the same credential;
   rotating a credential changes the pseudonym. The operation key is globally
   reserved in the journal, including after rotation.
-- The tool rechecks the existing authorization at dispatch, then durably admits
-  the receipt before calling the backend. Duplicate operation IDs (whether
+- The scoped tool rechecks current authorization and the exact integration ID,
+  kind, generation and scope fingerprint before durably admitting the receipt.
+  It holds the existing backend slot before admission. After durable begin, it
+  reauthorizes the exact scope and checks cancellation immediately before
+  dispatch; revocation, expiry, disablement or scope change observed there marks
+  the receipt interrupted and launches nothing. Duplicate operation IDs (whether
   completed, pending, interrupted or belonging to another authenticated
   credential) get the same existing generic denied/failed tool result without
   redispatch when admitted to the tool. Existing per-client and overall POST

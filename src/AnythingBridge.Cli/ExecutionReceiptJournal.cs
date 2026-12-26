@@ -17,7 +17,7 @@ internal enum ExecutionReceiptState : byte
 /// </summary>
 internal sealed class ExecutionReceiptJournal : IDisposable
 {
-    private const string JournalFileName = "execution-receipts.bin";
+    internal static string FileName(bool scoped) => scoped ? "scoped-execution-receipts.bin" : "execution-receipts.bin";
     private const byte FormatVersion = 1;
     private const int HeaderPrefixLength = 8;
     private const int HeaderLength = HeaderPrefixLength + 32;
@@ -35,31 +35,34 @@ internal sealed class ExecutionReceiptJournal : IDisposable
 
     private readonly object _gate = new();
     private readonly FileStream _stream;
+    private readonly bool _scoped;
+    internal bool IsScoped => _scoped;
     private readonly Dictionary<Guid, Receipt> _receipts = new();
     private int _recordCount;
     private bool _poisoned;
     private bool _disposed;
 
-    private ExecutionReceiptJournal(FileStream stream, bool readExisting)
+    private ExecutionReceiptJournal(FileStream stream, bool readExisting, bool scoped)
     {
         _stream = stream;
+        _scoped = scoped;
         if (readExisting)
             LoadAndRecover();
     }
 
     /// <summary>Explicit first initialization, never overwrites existing storage.</summary>
-    internal static ExecutionReceiptJournal CreateNew(string trustedDirectory)
+    internal static ExecutionReceiptJournal CreateNew(string trustedDirectory, bool scoped = false)
     {
-        var path = Path.Combine(ValidateTrustedDirectory(trustedDirectory), JournalFileName);
+        var path = Path.Combine(ValidateTrustedDirectory(trustedDirectory), FileName(scoped));
         FileStream? stream = null;
         try
         {
             stream = OpenExclusive(path, FileMode.CreateNew);
             ValidateJournalFile(path);
             ValidatePrivateFileMode(path);
-            stream.Write(CreateHeader());
+            stream.Write(CreateHeader(scoped));
             stream.Flush(flushToDisk: true);
-            var journal = new ExecutionReceiptJournal(stream, readExisting: false);
+            var journal = new ExecutionReceiptJournal(stream, readExisting: false, scoped);
             stream = null;
             return journal;
         }
@@ -70,9 +73,9 @@ internal sealed class ExecutionReceiptJournal : IDisposable
     }
 
     /// <summary>Reopens existing state only. Missing or invalid state fails closed.</summary>
-    internal static ExecutionReceiptJournal Open(string trustedDirectory)
+    internal static ExecutionReceiptJournal Open(string trustedDirectory, bool scoped = false)
     {
-        var path = Path.Combine(ValidateTrustedDirectory(trustedDirectory), JournalFileName);
+        var path = Path.Combine(ValidateTrustedDirectory(trustedDirectory), FileName(scoped));
         ValidateJournalFile(path);
         ValidatePrivateFileMode(path);
         ValidateLength(new FileInfo(path).Length);
@@ -84,7 +87,7 @@ internal sealed class ExecutionReceiptJournal : IDisposable
             ValidateJournalFile(path);
             ValidatePrivateFileMode(path);
             // LoadAndRecover checks the length and contents again from this handle.
-            var journal = new ExecutionReceiptJournal(stream, readExisting: true);
+            var journal = new ExecutionReceiptJournal(stream, readExisting: true, scoped);
             stream = null;
             return journal;
         }
@@ -182,7 +185,7 @@ internal sealed class ExecutionReceiptJournal : IDisposable
             Span<byte> header = stackalloc byte[HeaderLength];
             _stream.Position = 0;
             _stream.ReadExactly(header);
-            ValidateHeader(header);
+            ValidateHeader(header, _scoped);
 
             Span<byte> recordBytes = stackalloc byte[RecordLength];
             for (var index = 0; index < recordCount; index++)
@@ -296,19 +299,20 @@ internal sealed class ExecutionReceiptJournal : IDisposable
         return new ParsedRecord(sequence, state, clientId, operationId);
     }
 
-    private static byte[] CreateHeader()
+    private static byte[] CreateHeader(bool scoped)
     {
         var header = new byte[HeaderLength];
         HeaderMagic.AsSpan().CopyTo(header);
         header[4] = FormatVersion;
+        header[5] = scoped ? (byte)1 : (byte)0;
         SHA256.HashData(header.AsSpan(0, HeaderPrefixLength), header.AsSpan(HeaderPrefixLength, 32));
         return header;
     }
 
-    private static void ValidateHeader(ReadOnlySpan<byte> header)
+    private static void ValidateHeader(ReadOnlySpan<byte> header, bool scoped)
     {
         if (!header[..4].SequenceEqual(HeaderMagic) || header[4] != FormatVersion ||
-            header[5] != 0 || header[6] != 0 || header[7] != 0)
+            header[5] != (scoped ? (byte)1 : (byte)0) || header[6] != 0 || header[7] != 0)
             throw new InvalidDataException("Receipt journal header is invalid.");
 
         Span<byte> expectedHash = stackalloc byte[32];

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Security;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -24,6 +25,7 @@ internal static class ScopedIntegrationHttp
     private const string OperationIdHeader = "Anything-Bridge-Operation-Id";
     private const string UnavailableMessage = "The requested integration is unavailable or failed.";
     private const int MaximumActivePosts = 2;
+    private static readonly byte[] ReceiptScopeDomain = "AnythingBridge.ScopedExecutionReceipt.Scope.v1\0"u8.ToArray();
     private static readonly JsonElement EmptyObjectSchema = CreateEmptyObjectSchema();
 
     /// <summary>Production CLI validation. Port zero is reserved for in-process tests.</summary>
@@ -32,9 +34,12 @@ internal static class ScopedIntegrationHttp
 
     /// <summary>Creates an application for tests or hosting. Port zero asks Kestrel for an ephemeral port.</summary>
     internal static WebApplication BuildApplication(int port, string catalogPath, string grantsPath,
-        IScopedIntegrationDispatcher dispatcher, TimeProvider? clock = null)
+        IScopedIntegrationDispatcher dispatcher, TimeProvider? clock = null,
+        ExecutionReceiptJournal? receipts = null, Action? afterReceiptBegin = null)
     {
         ArgumentNullException.ThrowIfNull(dispatcher);
+        if (receipts is { IsScoped: false })
+            throw new ArgumentException("Scoped gateway requires its own initialized journal mode.", nameof(receipts));
         if ((port != 0 && (port < 1024 || port > 65535)) || !TryGetDistinctLocalPaths(catalogPath, grantsPath, out var canonicalCatalog, out var canonicalGrants))
             throw new ArgumentException("Scoped gateway configuration is invalid.");
 
@@ -52,6 +57,7 @@ internal static class ScopedIntegrationHttp
         var accessor = new HttpContextAccessor();
         builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
         var requestDigestKey = new object();
+        var operationIdKey = new object();
         var activePosts = new List<byte[]>(MaximumActivePosts);
         var activeBackends = new List<byte[]>(MaximumActivePosts);
 
@@ -105,6 +111,64 @@ internal static class ScopedIntegrationHttp
                     if (current is null || !IsSupportedHttpKind(current))
                         return Denied();
                     cancellationToken.ThrowIfCancellationRequested();
+
+                    var context = accessor.HttpContext;
+                    if (context?.Items[operationIdKey] is Guid operationId)
+                    {
+                        if (receipts is null)
+                            return Denied();
+                        var receiptClientId = DeriveReceiptScopeBinding(digest, current);
+                        try
+                        {
+                            if (!receipts.TryBegin(receiptClientId, operationId))
+                                return Denied();
+                        }
+                        catch (Exception exception) when (IsReceiptFailure(exception))
+                        {
+                            return Denied();
+                        }
+
+                        try
+                        {
+                            // Admission is durable. The internal test hook permits a causal
+                            // revocation between that write and fresh grant reads, never changes policy.
+                            afterReceiptBegin?.Invoke();
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var admitted = await policy.ReauthorizeAsync(digest, current, cancellationToken);
+                            if (admitted is null || !IsSupportedHttpKind(admitted))
+                            {
+                                TryInterrupt(receipts, receiptClientId, operationId);
+                                return Denied();
+                            }
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var receiptResult = await dispatcher.DispatchAsync(admitted, cancellationToken);
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (receiptResult is null || receiptResult.IsError is true ||
+                                !receipts.TryComplete(receiptClientId, operationId))
+                            {
+                                TryInterrupt(receipts, receiptClientId, operationId);
+                                return Denied();
+                            }
+                            cancellationToken.ThrowIfCancellationRequested();
+                            return receiptResult;
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            TryInterrupt(receipts, receiptClientId, operationId);
+                            throw;
+                        }
+                        catch (Exception exception) when (IsReceiptFailure(exception))
+                        {
+                            TryInterrupt(receipts, receiptClientId, operationId);
+                            return Denied();
+                        }
+                        catch (Exception)
+                        {
+                            TryInterrupt(receipts, receiptClientId, operationId);
+                            return Denied();
+                        }
+                    }
+
                     try
                     {
                         var result = await dispatcher.DispatchAsync(current, cancellationToken);
@@ -167,12 +231,22 @@ internal static class ScopedIntegrationHttp
                     return;
                 }
 
-                // This multi-scope endpoint does not implement durable #27 receipts;
-                // reject the header rather than silently claiming receipt semantics.
-                if (request.Headers.ContainsKey(OperationIdHeader))
+                if (request.Headers.TryGetValue(OperationIdHeader, out var operationIds))
                 {
-                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                    return;
+                    if (!HttpMethods.IsPost(request.Method) || operationIds.Count != 1 ||
+                        operationIds[0] is not { } operationText || operationText.Length != 32 ||
+                        !Guid.TryParseExact(operationText, "N", out var operationId) || operationId == Guid.Empty ||
+                        !string.Equals(operationText, operationId.ToString("N"), StringComparison.Ordinal))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+                    if (receipts is null)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+                    context.Items[operationIdKey] = operationId;
                 }
 
                 context.Items[requestDigestKey] = digest;
@@ -201,6 +275,7 @@ internal static class ScopedIntegrationHttp
                         activePosts.Remove(digest);
                 }
                 context.Items.Remove(requestDigestKey);
+                context.Items.Remove(operationIdKey);
                 CryptographicOperations.ZeroMemory(digest);
             }
         });
@@ -208,13 +283,52 @@ internal static class ScopedIntegrationHttp
         return app;
     }
 
+    private static Guid DeriveReceiptScopeBinding(byte[] tokenDigest, ScopedIntegration integration)
+    {
+        var scope = Encoding.UTF8.GetBytes(string.Join("\0", integration.Id,
+            integration.Generation.ToString("N"), integration.Kind, integration.ScopeFingerprint));
+        var input = new byte[ReceiptScopeDomain.Length + tokenDigest.Length + scope.Length + 1];
+        var hash = new byte[32];
+        try
+        {
+            ReceiptScopeDomain.CopyTo(input, 0);
+            tokenDigest.CopyTo(input, ReceiptScopeDomain.Length);
+            scope.CopyTo(input, ReceiptScopeDomain.Length + tokenDigest.Length);
+            for (var discriminator = 0; discriminator < 2; discriminator++)
+            {
+                input[^1] = (byte)discriminator;
+                SHA256.HashData(input, hash);
+                var id = new Guid(hash.AsSpan(0, 16));
+                if (id != Guid.Empty) return id;
+            }
+            throw new CryptographicException("Could not derive a nonempty receipt scope binding.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(hash);
+            CryptographicOperations.ZeroMemory(input);
+            CryptographicOperations.ZeroMemory(scope);
+        }
+    }
+
+    private static bool IsReceiptFailure(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or
+            ArgumentException or CryptographicException or SecurityException;
+
+    private static void TryInterrupt(ExecutionReceiptJournal receipts, Guid clientId, Guid operationId)
+    {
+        try { _ = receipts.TryInterrupt(clientId, operationId); }
+        catch (Exception exception) when (IsReceiptFailure(exception)) { }
+    }
+
     internal static async Task RunAsync(int port, string catalogPath, string grantsPath,
         IScopedIntegrationDispatcher dispatcher, CancellationToken cancellationToken = default,
-        Func<Task>? afterStarted = null, TimeProvider? clock = null)
+        Func<Task>? afterStarted = null, TimeProvider? clock = null,
+        ExecutionReceiptJournal? receipts = null)
     {
         if (!IsValidConfiguration(port, catalogPath, grantsPath))
             throw new ArgumentException("Scoped gateway configuration is invalid.");
-        await using var app = BuildApplication(port, catalogPath, grantsPath, dispatcher, clock);
+        await using var app = BuildApplication(port, catalogPath, grantsPath, dispatcher, clock, receipts);
         await app.StartAsync(cancellationToken);
         if (afterStarted is not null)
             await afterStarted();

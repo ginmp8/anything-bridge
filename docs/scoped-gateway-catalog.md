@@ -124,6 +124,7 @@ scoped grants, launch the endpoint using two different protected local files:
 
 ```text
 anything serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+anything serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --receipt-directory <absolute-initialized-directory> --confirm
 ```
 
 Connect to `http://127.0.0.1:<port>/mcp` using MCP Streamable HTTP and the
@@ -131,8 +132,17 @@ client's independent 64-hex bearer token. Do not forward or expose the service
 outside literal loopback. The server accepts at most one authenticated POST
 per bearer and two in total. Distinct authenticated clients may each occupy
 one backend slot within the same global two-call cap. Excess calls fail busy
-without queueing; the backend independently enforces both limits. Requests carrying the legacy `Anything-Bridge-Operation-Id` receipt
-header are rejected because receipt semantics are not supported here. The SDK
+without queueing; the backend independently enforces both limits. By default,
+requests carrying the legacy `Anything-Bridge-Operation-Id` receipt header are
+rejected with HTTP 400. Durable receipts are enabled only when the operator
+passes an already initialized, separate private local directory with `--receipt-directory`. Initialize only with `anything init-scoped-http-receipts <absolute-directory> --confirm`; legacy storage is rejected.
+With that option, exactly one lowercase 32-hex GUID header is accepted on POST;
+only an authorized fixed-tool call can consume it. Initialization, list and
+other non-tool requests never write receipts. Admission follows current
+authorization and exact scope validation, then the same scope is reauthorized
+after the durable begin and immediately before adapter dispatch. Revocation,
+scope change or cancellation at that point interrupts the receipt and launches
+no adapter. The SDK
 handlers list only tools matching current bindings; their names are exact catalog IDs, accept no arguments, and are not
 registered in a global `ToolCollection`. Calls select the current exact
 integration and reauthorize immediately before typed adapter dispatch. The
@@ -143,9 +153,13 @@ operation. Unsupported platforms fail before process start. Unknown or unauthori
 and invalid arguments fail closed. No generic shell, caller-selected commands,
 raw stored tokens, or automatic execution authority is added here.
 
-This does not convert the legacy receipt journal or grant manager into a
-scoped-gateway implementation. The new gateway is stateless; it provides no
-external interactive pairing, OAuth, write operation, replay/receipt guarantee
+The scoped endpoint reuses the local receipt journal without changing its
+record format. Receipt keys are globally reserved and bind an opaque
+domain-separated digest of client credential and exact scope; the journal does
+not store bearer material, scope paths, arguments or results. Completed,
+failed, interrupted and unknown outcomes cannot be retried with the same
+operation ID, and no status or result lookup is exposed. This provides no
+external interactive pairing, OAuth, write operation or automatic replay
 or cancellation of admitted operations on later grant-file replacement. A
 revocation or altered binding observed at the final scoped check prevents that
 dispatch; a file replacement during subsequent adapter preflight or after
@@ -172,7 +186,10 @@ IDs, malformed
 arguments, hot changes to scope and generation, revocation, disabled/removed
 items, independent dispatch while another client is held, the one-per-bearer
 and two-total non-queueing POST limits, slot recovery after release, exception
-and cancellation, and receipt-header rejection are exercised. Two distinct
+and cancellation, and default receipt-header rejection are exercised. The
+receipt-enabled inert HTTP fixture checks keyed dispatch, duplicate rejection
+across clients, post-admission revocation without adapter launch, and scoped
+receipt recovery through the existing journal. Two distinct
 authorized clients can occupy the full POST cap; a third receives HTTP 429
 without dispatch. These are local/hosted fixture tests, not evidence
 of an authenticated external gh account or clean-machine pairing; consult

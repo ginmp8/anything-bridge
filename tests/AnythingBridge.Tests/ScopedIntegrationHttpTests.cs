@@ -247,6 +247,126 @@ internal static class ScopedIntegrationHttpTests
                     "receipt operation IDs are rejected with HTTP 400 and never reach a backend");
             }
 
+            var receiptDirectory = CreatePrivateDirectory(Path.Combine(root, "scoped-receipts"));
+            HttpReceiptStorage.Initialize(receiptDirectory, scoped: true);
+            var legacyRejected = false;
+            try { using var unexpected = HttpReceiptStorage.Open(receiptDirectory); }
+            catch (InvalidDataException) { legacyRejected = true; }
+            check(legacyRejected, "legacy endpoint cannot open a scoped receipt directory");
+            var legacyDirectory = CreatePrivateDirectory(Path.Combine(root, "legacy-receipts"));
+            HttpReceiptStorage.Initialize(legacyDirectory);
+            var scopedRejected = false;
+            try { using var unexpected = HttpReceiptStorage.Open(legacyDirectory, scoped: true); }
+            catch (InvalidDataException) { scopedRejected = true; }
+            check(scopedRejected, "scoped endpoint cannot open a legacy receipt directory");
+            var receiptDispatcher = new ReceiptFixtureDispatcher();
+            Action? receiptAdmissionAction = null;
+            var keyedOperation = Guid.NewGuid();
+            var interruptedOperation = Guid.NewGuid();
+            using (var scopedJournal = HttpReceiptStorage.Open(receiptDirectory, scoped: true))
+            {
+            await using var receiptApp = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
+                receiptDispatcher, clock, scopedJournal, () => receiptAdmissionAction?.Invoke());
+                await receiptApp.StartAsync(token);
+                var receiptAddress = receiptApp.Services.GetRequiredService<IServer>().Features
+                    .Get<IServerAddressesFeature>()?.Addresses.SingleOrDefault()
+                    ?? throw new InvalidOperationException("The receipt fixture did not bind a loopback address.");
+                var receiptEndpoint = new Uri(new Uri(receiptAddress.TrimEnd('/') + "/"), "mcp");
+                using var keyedHandlerA = new HttpClientHandler
+                    { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var keyedHttpA = new HttpClient(keyedHandlerA) { Timeout = Timeout.InfiniteTimeSpan };
+                keyedHttpA.DefaultRequestHeaders.TryAddWithoutValidation(
+                    "Anything-Bridge-Operation-Id", keyedOperation.ToString("N"));
+                await using var keyedTransportA = new HttpClientTransport(
+                    CreateTransportOptions(receiptEndpoint, tokenA), keyedHttpA);
+                await using var keyedClientA = await McpClient.CreateAsync(keyedTransportA, cancellationToken: token);
+                var keyedSuccess = await keyedClientA.CallToolAsync(repoA.Id, cancellationToken: token);
+                var keyedDuplicate = await keyedClientA.CallToolAsync(repoA.Id, cancellationToken: token);
+                check(IsMetadataSuccess(keyedSuccess, GhHttpBackendTests.MarkerA) &&
+                      IsGenericDenial(keyedDuplicate) && receiptDispatcher.Calls == 1,
+                    "the explicitly enabled scoped receipt endpoint dispatches one keyed operation and denies its retry");
+
+                using var keyedHandlerB = new HttpClientHandler
+                    { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var keyedHttpB = new HttpClient(keyedHandlerB) { Timeout = Timeout.InfiniteTimeSpan };
+                keyedHttpB.DefaultRequestHeaders.TryAddWithoutValidation(
+                    "Anything-Bridge-Operation-Id", keyedOperation.ToString("N"));
+                await using var keyedTransportB = new HttpClientTransport(
+                    CreateTransportOptions(receiptEndpoint, tokenB), keyedHttpB);
+                await using var keyedClientB = await McpClient.CreateAsync(keyedTransportB, cancellationToken: token);
+                var crossClientDuplicate = await keyedClientB.CallToolAsync(repoB.Id, cancellationToken: token);
+                check(IsGenericDenial(crossClientDuplicate) && receiptDispatcher.Calls == 1,
+                    "a keyed operation ID is globally reserved across clients and integration scopes");
+                keyedHttpB.DefaultRequestHeaders.Remove("Anything-Bridge-Operation-Id");
+                keyedHttpB.DefaultRequestHeaders.TryAddWithoutValidation(
+                    "Anything-Bridge-Operation-Id", Guid.NewGuid().ToString("N"));
+                var independentKeyedSuccess = await keyedClientB.CallToolAsync(repoB.Id, cancellationToken: token);
+                check(IsMetadataSuccess(independentKeyedSuccess, GhHttpBackendTests.MarkerB) &&
+                      receiptDispatcher.Calls == 2,
+                    "a second independently granted client can complete its own distinct keyed operation");
+
+                var revokePath = grantsPath + ".receipt-revoked";
+                await WriteGrantsAsync(revokePath, token,
+                    grantA with { Scopes = Array.Empty<ScopedIntegrationBinding>() }, grantB, grantC);
+                using var revokeHandler = new HttpClientHandler
+                    { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var revokeHttp = new HttpClient(revokeHandler) { Timeout = Timeout.InfiniteTimeSpan };
+                revokeHttp.DefaultRequestHeaders.TryAddWithoutValidation(
+                    "Anything-Bridge-Operation-Id", interruptedOperation.ToString("N"));
+                await using var revokeTransport = new HttpClientTransport(
+                    CreateTransportOptions(receiptEndpoint, tokenA), revokeHttp);
+                await using var revokeClient = await McpClient.CreateAsync(revokeTransport, cancellationToken: token);
+                var revokedAfterReceiptBegin = 0;
+                receiptAdmissionAction = () =>
+                {
+                    if (OperatingSystem.IsWindows())
+                        File.Replace(revokePath, grantsPath, destinationBackupFileName: null);
+                    else
+                        File.Move(revokePath, grantsPath, overwrite: true);
+                    Interlocked.Exchange(ref revokedAfterReceiptBegin, 1);
+                };
+                var revokeResult = await revokeClient.CallToolAsync(repoA.Id, cancellationToken: token);
+                receiptAdmissionAction = null;
+                check(Volatile.Read(ref revokedAfterReceiptBegin) == 1 && IsGenericDenial(revokeResult) &&
+                      receiptDispatcher.Calls == 2,
+                    "revocation observed after durable admission interrupts the receipt without launching the adapter");
+            }
+            await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
+            var persistedReceiptBytes = await File.ReadAllBytesAsync(
+                Path.Combine(receiptDirectory, "scoped-execution-receipts.bin"), token);
+            var persistedReceiptText = Encoding.UTF8.GetString(persistedReceiptBytes);
+            check(persistedReceiptBytes.Length == 40 + 6 * 80 &&
+                  persistedReceiptBytes[40 + 5 * 80 + 5] == (byte)ExecutionReceiptState.Interrupted &&
+                  !persistedReceiptText.Contains(tokenA, StringComparison.OrdinalIgnoreCase) &&
+                  !persistedReceiptText.Contains(ghPath, StringComparison.Ordinal) &&
+                  !persistedReceiptText.Contains("repo-a", StringComparison.Ordinal) &&
+                  !persistedReceiptText.Contains(GhHttpBackendTests.MarkerA, StringComparison.Ordinal),
+                "the journal stores only opaque bindings and operation state, including post-admission interruption");
+            check(persistedReceiptBytes[5] == 1, "scoped journal storage has a distinct durable mode marker");
+            using (var restartedJournal = HttpReceiptStorage.Open(receiptDirectory, scoped: true))
+            {
+                await using var restartedApp = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
+                    receiptDispatcher, clock, restartedJournal);
+                await restartedApp.StartAsync(token);
+                var restartedAddress = restartedApp.Services.GetRequiredService<IServer>().Features
+                    .Get<IServerAddressesFeature>()!.Addresses.Single();
+                using var restartHandler = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var restartHttp = new HttpClient(restartHandler) { Timeout = Timeout.InfiniteTimeSpan };
+                restartHttp.DefaultRequestHeaders.TryAddWithoutValidation("Anything-Bridge-Operation-Id", keyedOperation.ToString("N"));
+                await using var restartTransport = new HttpClientTransport(
+                    CreateTransportOptions(new Uri(new Uri(restartedAddress.TrimEnd('/') + "/"), "mcp"), tokenA), restartHttp);
+                await using var restartClient = await McpClient.CreateAsync(restartTransport, cancellationToken: token);
+                check(IsGenericDenial(await restartClient.CallToolAsync(repoA.Id, cancellationToken: token)) &&
+                      receiptDispatcher.Calls == 2, "completed receipt cannot dispatch or return stored results after restart");
+                restartHttp.DefaultRequestHeaders.Remove("Anything-Bridge-Operation-Id");
+                restartHttp.DefaultRequestHeaders.TryAddWithoutValidation("Anything-Bridge-Operation-Id", interruptedOperation.ToString("N"));
+                check(IsGenericDenial(await restartClient.CallToolAsync(repoA.Id, cancellationToken: token)) &&
+                      receiptDispatcher.Calls == 2, "interrupted receipt cannot dispatch after restart");
+            }
+            check(persistedReceiptBytes.Length == new FileInfo(
+                          Path.Combine(receiptDirectory, "scoped-execution-receipts.bin")).Length,
+                    "restart duplicate denials do not append or replay");
+
             if (hasSupportedDotnetHost)
             {
                 var sdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
@@ -728,6 +848,24 @@ internal static class ScopedIntegrationHttpTests
         string Token,
         DateTimeOffset ExpiresUtc,
         IReadOnlyList<ScopedIntegrationBinding> Scopes);
+
+    private sealed class ReceiptFixtureDispatcher : IScopedIntegrationDispatcher
+    {
+        private int _calls;
+        internal int Calls => Volatile.Read(ref _calls);
+        public Task<CallToolResult> DispatchAsync(ScopedIntegration integration, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref _calls);
+            var marker = integration.Id == "repo-a" ? GhHttpBackendTests.MarkerA : GhHttpBackendTests.MarkerB;
+            var value = JsonSerializer.SerializeToElement(new { name = "widgets", url = "https://github.com/acme/widgets", description = marker });
+            return Task.FromResult(new CallToolResult
+            {
+                StructuredContent = value,
+                Content = [new TextContentBlock { Text = value.GetRawText() }]
+            });
+        }
+    }
 
     private sealed class HoldOnceDispatcher(IScopedIntegrationDispatcher inner) : IScopedIntegrationDispatcher
     {

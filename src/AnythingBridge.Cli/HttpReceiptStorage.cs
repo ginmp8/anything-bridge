@@ -4,13 +4,12 @@ namespace AnythingBridge;
 
 internal static class HttpReceiptStorage
 {
-    private const string JournalFileName = "execution-receipts.bin";
     private const UnixFileMode PrivateDirectoryMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
     private const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 
     /// <summary>Explicit initialization: only the final directory and a new journal.</summary>
-    internal static void Initialize(string directory)
+    internal static void Initialize(string directory, bool scoped = false)
     {
         var fullDirectory = ValidateLocalAbsoluteDirectory(directory);
         ValidateParentAndLeaf(fullDirectory, allowLeafMissing: true);
@@ -25,9 +24,10 @@ internal static class HttpReceiptStorage
 
         ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
         ValidateProtectedDirectory(fullDirectory);
+        EnsureSeparateJournal(fullDirectory, scoped);
         // Never overwrite or repair existing state. The protected directory limits
         // access while the newly created file is closed and its ACL is verified.
-        using (ExecutionReceiptJournal.CreateNew(fullDirectory))
+        using (ExecutionReceiptJournal.CreateNew(fullDirectory, scoped))
         {
         }
 
@@ -35,22 +35,23 @@ internal static class HttpReceiptStorage
         {
             ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
             ValidateProtectedDirectory(fullDirectory);
-            var journalPath = Path.Combine(fullDirectory, JournalFileName);
+            var journalPath = Path.Combine(fullDirectory, ExecutionReceiptJournal.FileName(scoped));
             EnsureRegularFile(journalPath);
             FileSystemAclExtensions.SetAccessControl(new FileInfo(journalPath),
                 HttpClientGrantStore.CreatePrivateFileSecurity());
         }
 
-        using var verified = Open(fullDirectory);
+        using var verified = Open(fullDirectory, scoped);
     }
 
     /// <summary>Opens existing protected state only; never initializes missing state.</summary>
-    internal static ExecutionReceiptJournal Open(string directory)
+    internal static ExecutionReceiptJournal Open(string directory, bool scoped = false)
     {
         var fullDirectory = ValidateLocalAbsoluteDirectory(directory);
         ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
         ValidateProtectedDirectory(fullDirectory);
-        var journalPath = Path.Combine(fullDirectory, JournalFileName);
+        EnsureSeparateJournal(fullDirectory, scoped);
+        var journalPath = Path.Combine(fullDirectory, ExecutionReceiptJournal.FileName(scoped));
         EnsureRegularFile(journalPath);
         if (OperatingSystem.IsWindows())
         {
@@ -60,7 +61,13 @@ internal static class HttpReceiptStorage
         else if (File.GetUnixFileMode(journalPath) != PrivateFileMode)
             throw new UnauthorizedAccessException("Receipt journal must be owner-only (0600).");
 
-        return ExecutionReceiptJournal.Open(fullDirectory);
+        return ExecutionReceiptJournal.Open(fullDirectory, scoped);
+    }
+
+    private static void EnsureSeparateJournal(string directory, bool scoped)
+    {
+        if (HttpClientGrantStore.TryGetAttributes(Path.Combine(directory, ExecutionReceiptJournal.FileName(!scoped))) is not null)
+            throw new InvalidDataException("A receipt directory must contain only its own journal mode.");
     }
 
     private static string ValidateLocalAbsoluteDirectory(string directory)
