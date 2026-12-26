@@ -3,6 +3,63 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--help"])
+{
+    Console.WriteLine("Temporary home: " + Environment.GetEnvironmentVariable("HOME"));
+    Console.WriteLine("Temporary XDG data: " + Environment.GetEnvironmentVariable("XDG_DATA_HOME"));
+    Console.WriteLine("Usage: AnythingBridge.Tests [<input>]");
+    Console.WriteLine();
+    Console.WriteLine("Commands:");
+    Console.WriteLine("  report  Render a report");
+    Console.WriteLine();
+    Console.WriteLine("Arguments:");
+    Console.WriteLine("  <input> <path>  Input file");
+    Console.WriteLine();
+    Console.WriteLine("Options:");
+    Console.WriteLine("  -v, --verbose  Show details");
+    Console.WriteLine("  --count <integer>  Maximum rows");
+    Console.WriteLine("  --color MODE  Select output color");
+    return 0;
+}
+
+if (args is ["report", "--help"])
+{
+    Console.WriteLine("Usage: AnythingBridge.Tests report <format>");
+    Console.WriteLine();
+    Console.WriteLine("Arguments:");
+    Console.WriteLine("  <format> <enum>  Output format");
+    Console.WriteLine();
+    Console.WriteLine("Options:");
+    Console.WriteLine("  -?, -h, --help  Show help");
+    Console.WriteLine();
+    Console.WriteLine("  --format MODE  Select format");
+    return 0;
+}
+
+if (args is ["stderr", "--help"])
+{
+    Console.Error.WriteLine("Usage: AnythingBridge.Tests stderr");
+    return 0;
+}
+
+if (args is ["--version"])
+{
+    Console.WriteLine("1.2.3");
+    return 0;
+}
+
+if (args is ["overflow", "--help"])
+{
+    Console.Write(new string('x', 70_000));
+    return 0;
+}
+
+if (args is ["slow", "--help"])
+{
+    await Task.Delay(TimeSpan.FromMinutes(1));
+    return 0;
+}
+
 if (args.Length >= 2 && args[0] == "--gh-command-inspector-output-fixture")
     return AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunOutputFixture(args[1], args[2..]);
 
@@ -26,6 +83,30 @@ if (args is ["--process-tree-leaf-fixture", var treeLeafPipe])
 
 if (args is ["--process-tree-control-fixture", var treeControlNonce])
     return AnythingBridge.Tests.ProcessTreeCancellationTests.RunControlFixture(treeControlNonce);
+
+if (args is ["--command-schema-tests-only"])
+{
+    var commandSchemaRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-command-schema-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(commandSchemaRoot);
+    var commandSchemaChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.CommandSchemaInventoryTests.RunAsync(CheckOnly, commandSchemaRoot);
+        Console.WriteLine($"All {commandSchemaChecks} command schema checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(commandSchemaRoot, recursive: true);
+    }
+
+    void CheckOnly(bool condition, string description)
+    {
+        commandSchemaChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
 
 var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryTests.TryRunFixtureAsync(args);
 if (httpReceiptFixtureExitCode is not null)
@@ -705,6 +786,7 @@ try
     ToolDescriptorInventoryTests.Run(Check);
     SyntheticCliExampleInventoryTests.Run(Check);
     DotnetSlnHelpInventoryTests.Run(Check);
+    await AnythingBridge.Tests.CommandSchemaInventoryTests.RunAsync(Check, root);
     using (var descriptorOutput = new StringWriter())
     {
         Check(await BridgeCommand.RunAsync(["inventory", "github-metadata-descriptor"], descriptorOutput, TextWriter.Null) == 0 &&

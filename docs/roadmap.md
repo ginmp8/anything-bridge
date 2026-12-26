@@ -44,7 +44,7 @@ identified as a document or source inspection.
 | #10 | ScopedStdio | SDK client lists one tool, rejects scope change and dispatches once | Independent client acceptance on a clean installation |
 | #11 | ScopedHttp | Missing or wrong token returns 401, wrong Host or browser Origin returns 403, two clients tested independently | Full live Streamable HTTP interoperability and pairing |
 | #12 | Windows interoperability | Development smoke report in quickstart only for live use | Clean Windows setup, redacted client transcripts and removal evidence |
-| #13 | CLI discovery | GhDiscovery targets gh only | Generic executable and command discovery |
+| #13 | [Command schema inventory](command-schema-inventory.md) | Passive explicit and approved PATH detection, consent-gated pinned help capture, nested typed schemas with corrections, version/identity drift checks, and a real dotnet test | Hosted Windows and macOS execution receipts |
 | #14 | [Operational Skill](../skills/anything-bridge/SKILL.md) | One hand-written Skill. CI exercises the underlying transports | Five companion Skills, packaging and agent-host tests for success, denial and missing runtime |
 | #15 | CLI to MCP | ScopedStdio exposes a fixed tool | Validated conversion of an existing CLI |
 | #17 | English documentation | [Architecture](architecture.md), [threat model](threat-model.md), quickstart and [license](../LICENSE) | Contributor and security policies, support, authoring, attribution and release notes |

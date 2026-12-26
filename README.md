@@ -90,6 +90,18 @@ returned 128 entries, including `repo view`, with review diagnostics and no
 registry mutation or execution grant. This demonstrates the bounded inspection
 on that host, not compatibility with every gh release, locale, or platform.
 
+## Generic CLI discovery and inventory-only schemas (#13)
+
+`command-schema detect` fingerprints an explicit executable path or candidate
+files from explicitly approved PATH directories without launching them.
+Live help and version capture require the current SHA-256 and
+`--confirm-code-execution`; nested help is captured one operator-approved
+command at a time. Unknown CLIs can be described from offline help captures
+with reviewed type corrections. The resulting versioned schema is inventory
+only and has no command executor. See
+[command schema inventory](docs/command-schema-inventory.md) for bounds,
+provenance, stale checks, and reproducible dotnet examples.
+
 The source now includes one narrowly scoped API operation,
 `github.repository.metadata`, backed by the fixed read-only `gh repo view`
 command. It validates a client ID and exact owner/repository pair, requires an
