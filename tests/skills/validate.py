@@ -73,9 +73,29 @@ def validate_links(skill_root: Path, skill: str) -> int:
     return checks
 
 
+def validate_project_reference(target: str) -> int:
+    project = "https://github.com/ginmp8/anything-bridge/"
+    for route in ("blob", "tree"):
+        if target.startswith(project + route + "/"):
+            canonical = project + route + "/feat/anything-bridge-delivery/"
+            require(target.startswith(canonical), f"source reference must identify the reviewed PR branch: {target}")
+            source = (ROOT / target[len(canonical):].split("#", 1)[0]).resolve()
+            require(source.is_relative_to(ROOT) and (source.is_file() if route == "blob" else source.is_dir()),
+                    f"missing canonical project reference: {target}")
+            return 2
+    return 0
+
+
 def main() -> None:
     checks = 0
     archives = []
+    for route in ("blob", "tree"):
+        try:
+            validate_project_reference(f"https://github.com/ginmp8/anything-bridge/{route}/main/skills/bridge-runtime")
+        except AssertionError:
+            checks += 1
+        else:
+            raise AssertionError("reviewed source validator accepted an unmerged main-branch reference")
     for skill in SKILLS:
         directory = ROOT / "skills" / skill
         require(directory.is_dir(), f"missing skill: {skill}")
@@ -93,14 +113,9 @@ def main() -> None:
             require(re.search(rf'^  {key}: "[^"\n]+"$', interface, re.M) is not None, f"missing UI metadata {key}: {skill}")
             checks += 1
         checks += 5 + validate_links(directory, skill)
-        canonical = "https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/"
         for markdown in directory.rglob("*.md"):
             for target in LINK.findall(markdown.read_text(encoding="utf-8")):
-                if target.startswith("https://github.com/ginmp8/anything-bridge/blob/"):
-                    require(target.startswith(canonical), f"source reference must identify the reviewed PR branch: {target}")
-                    source = (ROOT / target[len(canonical):].split("#", 1)[0]).resolve()
-                    require(source.is_relative_to(ROOT) and source.is_file(), f"missing canonical project reference: {target}")
-                    checks += 2
+                checks += validate_project_reference(target)
         evidence_path, snippets = EVIDENCE[skill]
         evidence = (ROOT / evidence_path).read_text(encoding="utf-8")
         for snippet in snippets:

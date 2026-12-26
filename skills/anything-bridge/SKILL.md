@@ -7,7 +7,7 @@ description: Use Anything Bridge to inspect supported local CLI inventory, revie
 
 Use this index to select a companion skill for a concrete task:
 
-- Companion skills: [CLI discovery](https://github.com/ginmp8/anything-bridge/tree/main/skills/cli-discovery), [MCP generation](https://github.com/ginmp8/anything-bridge/tree/main/skills/mcp-generator), [security](https://github.com/ginmp8/anything-bridge/tree/main/skills/bridge-security), [testing](https://github.com/ginmp8/anything-bridge/tree/main/skills/bridge-testing), and [runtime](https://github.com/ginmp8/anything-bridge/tree/main/skills/bridge-runtime). For offline use, this skill's [local contract](references/contract.md) summarizes the shared boundaries.
+- Companion skills: [CLI discovery](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/skills/cli-discovery/SKILL.md), [MCP generation](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/skills/mcp-generator/SKILL.md), [security](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/skills/bridge-security/SKILL.md), [testing](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/skills/bridge-testing/SKILL.md), and [runtime](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/skills/bridge-runtime/SKILL.md). For offline use, this skill's [local contract](references/contract.md) summarizes the shared boundaries.
 
 ## Activation and boundaries
 
