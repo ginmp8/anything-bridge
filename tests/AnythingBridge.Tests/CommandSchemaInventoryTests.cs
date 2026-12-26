@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using AnythingBridge;
@@ -12,6 +13,23 @@ internal static class CommandSchemaInventoryTests
     {
         var testHostPath = Path.Combine(AppContext.BaseDirectory,
             OperatingSystem.IsWindows() ? "AnythingBridge.Tests.exe" : "AnythingBridge.Tests");
+        if (OperatingSystem.IsLinux() &&
+            RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+        {
+            check(File.Exists(testHostPath) && await CommandExecutableDiscovery.InspectAsync(testHostPath) is null,
+                "Linux command detection fails closed without a supported native identity check");
+            Console.WriteLine("Command-schema executable checks skipped: Linux native identity is unavailable on this architecture.");
+            return;
+        }
+
+        if (OperatingSystem.IsLinux() && !LinuxRegularFile.TryGetIdentity(testHostPath, out _))
+        {
+            check(File.Exists(testHostPath) && await CommandExecutableDiscovery.InspectAsync(testHostPath) is null,
+                "command detection fails closed when Linux statx support is unavailable");
+            Console.WriteLine("Command-schema executable checks skipped: required Linux statx support is unavailable.");
+            return;
+        }
+
         check(File.Exists(testHostPath), "native test fixture executable is available");
         var testHost = await CommandExecutableDiscovery.InspectAsync(testHostPath);
         check(testHost is not null, "native test fixture receives a bounded executable identity");

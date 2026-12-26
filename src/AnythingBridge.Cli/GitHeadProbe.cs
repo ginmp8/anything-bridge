@@ -435,8 +435,8 @@ internal static class GitRepositoryRoot
 
 /// <summary>
 /// Linux FileAttributes does not distinguish a FIFO/device from a regular file.
-/// Reject special metadata before traversal and use nonblocking, no-follow open
-/// followed by an opened-handle type check for HEAD/config reads.
+/// Reject special metadata before reads and use nonblocking, no-follow open
+/// followed by an opened-handle identity check for metadata and executable reads.
 /// </summary>
 internal static class LinuxRegularFile
 {
@@ -444,6 +444,9 @@ internal static class LinuxRegularFile
     private const int AtSymlinkNoFollow = 0x100;
     private const int AtEmptyPath = 0x1000;
     private const uint StatxType = 0x1;
+    private const uint StatxIno = 0x100;
+    private const uint StatxSize = 0x200;
+    private const uint StatxBasicStats = 0x7ff;
     private const ushort FileTypeMask = 0xF000;
     private const ushort RegularFile = 0x8000;
 
@@ -456,7 +459,13 @@ internal static class LinuxRegularFile
     {
         [FieldOffset(0)] public uint Mask;
         [FieldOffset(28)] public ushort Mode;
+        [FieldOffset(32)] public ulong Inode;
+        [FieldOffset(40)] public ulong Size;
+        [FieldOffset(136)] public uint DeviceMajor;
+        [FieldOffset(140)] public uint DeviceMinor;
     }
+
+    internal readonly record struct Identity(uint DeviceMajor, uint DeviceMinor, ulong Inode, long Length, ushort Mode);
 
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     private static extern int Stat(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
@@ -468,12 +477,22 @@ internal static class LinuxRegularFile
     private static bool SupportedArchitecture =>
         RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
 
-    internal static bool IsRegularPath(string path)
+    internal static bool IsRegularPath(string path) => TryGetIdentity(path, out _);
+
+    internal static bool TryGetIdentity(string path, out Identity identity)
     {
+        identity = default;
         try
         {
-            return SupportedArchitecture && Stat(AtFdcwd, path, AtSymlinkNoFollow, StatxType,
-                out var result) == 0 && IsRegular(result);
+            if (!SupportedArchitecture || Stat(AtFdcwd, path, AtSymlinkNoFollow, StatxBasicStats,
+                    out var result) != 0 || !IsRegular(result) ||
+                (result.Mask & (StatxType | StatxIno | StatxSize)) != (StatxType | StatxIno | StatxSize) ||
+                result.Size > long.MaxValue)
+                return false;
+
+            identity = new Identity(result.DeviceMajor, result.DeviceMinor, result.Inode,
+                checked((long)result.Size), result.Mode);
+            return true;
         }
         catch (EntryPointNotFoundException) { return false; }
         catch (DllNotFoundException) { return false; }
@@ -484,17 +503,23 @@ internal static class LinuxRegularFile
 
     internal static FileStream OpenRead(string path)
     {
-        if (!IsRegularPath(path))
+        if (!TryGetIdentity(path, out var expected))
             throw new IOException("Git metadata must be a regular file.");
+        return OpenRead(path, expected);
+    }
+
+    internal static FileStream OpenRead(string path, Identity expected)
+    {
+        if (!SupportedArchitecture)
+            throw new IOException("Regular-file identity is unavailable on this Linux architecture.");
         var descriptor = Open(path, NonBlockingNoFollowCloseOnExec);
         if (descriptor < 0)
-            throw new IOException("Cannot open Git metadata.");
+            throw new IOException("Cannot open regular file.");
         var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
         try
         {
-            if (Stat(descriptor, string.Empty, AtEmptyPath, StatxType, out var result) != 0 ||
-                !IsRegular(result))
-                throw new IOException("Git metadata must be a regular file.");
+            if (!TryGetHandleIdentity(descriptor, out var actual) || actual != expected)
+                throw new IOException("Opened file identity changed.");
             return new FileStream(handle, FileAccess.Read);
         }
         catch
@@ -502,6 +527,28 @@ internal static class LinuxRegularFile
             handle.Dispose();
             throw;
         }
+    }
+
+    internal static bool MatchesPath(string path, Identity expected) =>
+        TryGetIdentity(path, out var actual) && actual == expected;
+
+    private static bool TryGetHandleIdentity(int descriptor, out Identity identity)
+    {
+        identity = default;
+        try
+        {
+            if (Stat(descriptor, string.Empty, AtEmptyPath, StatxBasicStats, out var result) != 0 ||
+                !IsRegular(result) ||
+                (result.Mask & (StatxType | StatxIno | StatxSize)) != (StatxType | StatxIno | StatxSize) ||
+                result.Size > long.MaxValue)
+                return false;
+
+            identity = new Identity(result.DeviceMajor, result.DeviceMinor, result.Inode,
+                checked((long)result.Size), result.Mode);
+            return true;
+        }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (DllNotFoundException) { return false; }
     }
 }
 

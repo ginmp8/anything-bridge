@@ -16,6 +16,19 @@ internal static class GhDiscoverySafetyTests
 
     internal static async Task RunAsync(Action<bool, string> check, string testRoot)
     {
+        if (OperatingSystem.IsLinux() &&
+            RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+        {
+            var unsupportedRoot = CreatePrivateDirectory(Path.Combine(testRoot, "unsupported-native-discovery"));
+            var unsupportedPath = Path.Combine(unsupportedRoot, OperatingSystem.IsWindows() ? "gh.exe" : "gh");
+            await File.WriteAllTextAsync(unsupportedPath, "inert unsupported-platform fixture\n");
+            SetExecutableMode(unsupportedPath);
+            check(await GhDiscovery.InspectAsync(unsupportedPath) is null,
+                "Linux executable inspection fails closed without a supported native identity check");
+            Console.WriteLine("Executable discovery checks skipped: Linux native identity is unavailable on this architecture.");
+            return;
+        }
+
         var root = CreatePrivateDirectory(Path.Combine(testRoot, "gh-discovery-safety-" + Guid.NewGuid().ToString("N")));
         var tools = CreatePrivateDirectory(Path.Combine(root, "tools"));
         var executableName = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
@@ -23,6 +36,14 @@ internal static class GhDiscoverySafetyTests
         var fixtureBytes = Encoding.ASCII.GetBytes("synthetic inert gh discovery fixture\n");
         await File.WriteAllBytesAsync(executablePath, fixtureBytes);
         SetExecutableMode(executablePath);
+
+        if (OperatingSystem.IsLinux() && !LinuxRegularFile.TryGetIdentity(executablePath, out _))
+        {
+            check(await GhDiscovery.InspectAsync(executablePath) is null,
+                "Linux without required statx support fails closed for executable inspection");
+            Console.WriteLine("Executable discovery checks skipped: required Linux statx support is unavailable.");
+            return;
+        }
 
         var discovered = await GhDiscovery.FindAsync(tools);
         check(await GhDiscovery.InspectAsync(Path.Combine(tools, "not-present", executableName)) is null,
@@ -124,7 +145,98 @@ internal static class GhDiscoverySafetyTests
                 "cyclic fixture link was removed before recursive scratch cleanup");
         }
 
-        await VerifyParentLinkDriftAsync(root, check);
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
+        {
+            await VerifyParentLinkDriftAsync(root, check);
+            await VerifyFinalOpenObjectDriftAsync(root, check);
+        }
+        else
+        {
+            Console.WriteLine("Executable identity drift checks skipped: Darwin retains managed path and length checks.");
+        }
+        await VerifyFifoReplacementIsNonblockingAsync(root, check);
+    }
+
+    private static async Task VerifyFinalOpenObjectDriftAsync(string root, Action<bool, string> check)
+    {
+        var scenario = CreatePrivateDirectory(Path.Combine(root, "final-open-object-drift"));
+        var executablePath = Path.Combine(scenario, OperatingSystem.IsWindows() ? "gh.exe" : "gh");
+        var replacementPath = Path.Combine(scenario, "replacement");
+        await File.WriteAllBytesAsync(executablePath, Encoding.ASCII.GetBytes("version-one-0000\n"));
+        await File.WriteAllBytesAsync(replacementPath, Encoding.ASCII.GetBytes("version-two-0000\n"));
+        SetExecutableMode(executablePath);
+        SetExecutableMode(replacementPath);
+
+        var replacement = await GhDiscovery.InspectWithTimeoutForTestsAsync(
+            executablePath,
+            TimeSpan.FromSeconds(2),
+            beforeFinalOpen: () =>
+            {
+                File.Delete(executablePath);
+                File.Move(replacementPath, executablePath);
+            });
+        check(replacement is null,
+            "inspection rejects a same-size regular-file replacement between metadata check and final open");
+
+        var linkTargetPath = Path.Combine(scenario, "link-target");
+        await File.WriteAllBytesAsync(executablePath, Encoding.ASCII.GetBytes("version-one-0000\n"));
+        await File.WriteAllBytesAsync(linkTargetPath, Encoding.ASCII.GetBytes("version-two-0000\n"));
+        SetExecutableMode(executablePath);
+        SetExecutableMode(linkTargetPath);
+        var linked = false;
+        var throughFinalLink = await GhDiscovery.InspectWithTimeoutForTestsAsync(
+            executablePath,
+            TimeSpan.FromSeconds(2),
+            beforeFinalOpen: () =>
+            {
+                File.Delete(executablePath);
+                linked = TryCreateFileLink(executablePath, linkTargetPath);
+            });
+        if (linked)
+        {
+            var rejected = throughFinalLink is null;
+            File.Delete(executablePath);
+            check(rejected, "inspection rejects a final symlink introduced after metadata validation");
+        }
+        else
+        {
+            Console.WriteLine("Final symlink drift check skipped because this host does not permit creating file links.");
+        }
+    }
+
+    private static async Task VerifyFifoReplacementIsNonblockingAsync(string root, Action<bool, string> check)
+    {
+        if (!OperatingSystem.IsLinux() ||
+            RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+        {
+            Console.WriteLine("FIFO replacement check skipped: it requires Linux x64/arm64.");
+            return;
+        }
+
+        var scenario = CreatePrivateDirectory(Path.Combine(root, "final-open-fifo-drift"));
+        var executablePath = Path.Combine(scenario, "gh");
+        await File.WriteAllBytesAsync(executablePath, Encoding.ASCII.GetBytes("inert regular executable\n"));
+        SetExecutableMode(executablePath);
+
+        var finalOpenReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inspection = Task.Run(async () => await GhDiscovery.InspectWithTimeoutForTestsAsync(
+            executablePath,
+            TimeSpan.FromSeconds(3),
+            beforeFinalOpen: () =>
+            {
+                File.Delete(executablePath);
+                if (Mkfifo(executablePath, 0x180) != 0)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                finalOpenReached.TrySetResult();
+            }));
+        await finalOpenReached.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var returnedWithoutPeer = await Task.WhenAny(inspection, Task.Delay(TimeSpan.FromSeconds(1))) == inspection;
+        var peer = Task.Run(() => OpenFifoReadWritePeer(executablePath));
+        await peer.WaitAsync(TimeSpan.FromSeconds(2));
+        var result = await inspection.WaitAsync(TimeSpan.FromSeconds(2));
+        check(returnedWithoutPeer && result is null,
+            "inspection rejects a FIFO introduced after metadata validation without waiting for a peer");
     }
 
     private static async Task VerifyParentLinkDriftAsync(string root, Action<bool, string> check)
@@ -234,6 +346,30 @@ internal static class GhDiscoverySafetyTests
         }
     }
 
+    private static bool TryCreateFileLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            File.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch (Exception exception) when (IsLinkCreationFailure(exception))
+        {
+            return false;
+        }
+    }
+
+    private static void OpenFifoReadWritePeer(string path)
+    {
+        // Linux permits a nonblocking read/write descriptor for an owned FIFO,
+        // which releases the legacy blocking-open path during the RED check.
+        var descriptor = Open(path, 0x2 | 0x800 | 0x80000);
+        if (descriptor < 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (Close(descriptor) != 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
     private static bool IsLinkCreationFailure(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or NotSupportedException or Win32Exception;
 
@@ -299,4 +435,13 @@ internal static class GhDiscoverySafetyTests
         uint outputBufferSize,
         out uint bytesReturned,
         IntPtr overlapped);
+
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int Mkfifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int Close(int descriptor);
 }

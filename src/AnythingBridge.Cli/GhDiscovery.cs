@@ -38,7 +38,8 @@ public static class GhDiscovery
     internal static Task<Integration?> InspectWithTimeoutForTestsAsync(
         string executablePath,
         TimeSpan timeout,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action? beforeFinalOpen = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (timeout <= TimeSpan.Zero || string.IsNullOrWhiteSpace(executablePath) ||
@@ -46,7 +47,7 @@ public static class GhDiscovery
             return Task.FromResult<Integration?>(null);
 
         return RunWithinBudgetAsync(
-            token => FingerprintAsync(executablePath, token), cancellationToken, timeout);
+            token => FingerprintAsync(executablePath, token, beforeFinalOpen), cancellationToken, timeout);
     }
 
     private static async Task<Integration?> RunWithinBudgetAsync(
@@ -108,47 +109,98 @@ public static class GhDiscovery
         return null;
     }
 
-    private static async Task<Integration?> FingerprintAsync(string candidatePath, CancellationToken cancellationToken)
+    private static async Task<Integration?> FingerprintAsync(
+        string candidatePath,
+        CancellationToken cancellationToken,
+        Action? beforeFinalOpen = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var executablePath = ResolvePhysicalPath(candidatePath, cancellationToken);
         if (executablePath is null)
             return null;
 
-        var executable = new FileInfo(executablePath);
-        executable.Refresh();
-        if (!executable.Exists || executable.Length <= 0 || executable.Length > MaximumExecutableBytes)
+        long initialLength;
+        LinuxRegularFile.Identity? linuxIdentity = null;
+        WindowsRegularFile.Identity? windowsIdentity = null;
+        FileInfo? portableFile = null;
+        if (OperatingSystem.IsLinux())
+        {
+            if (!LinuxRegularFile.TryGetIdentity(executablePath, out var identity) ||
+                identity.Length <= 0 || identity.Length > MaximumExecutableBytes ||
+                (((UnixFileMode)identity.Mode &
+                  (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0))
+                return null;
+            linuxIdentity = identity;
+            initialLength = identity.Length;
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            if (!WindowsRegularFile.TryGetIdentity(executablePath, out var identity) ||
+                identity.Length <= 0 || identity.Length > MaximumExecutableBytes)
+                return null;
+            windowsIdentity = identity;
+            initialLength = identity.Length;
+        }
+        else if (!OperatingSystem.IsWindows())
+        {
+            // Unix managed APIs expose mode and length, but not a
+            // stable identity from the same no-follow, nonblocking open handle.
+            portableFile = new FileInfo(executablePath);
+            portableFile.Refresh();
+            if (!portableFile.Exists || portableFile.Length <= 0 || portableFile.Length > MaximumExecutableBytes ||
+                (File.GetUnixFileMode(executablePath) &
+                 (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
+                return null;
+            initialLength = portableFile.Length;
+        }
+        else
+        {
             return null;
+        }
 
-        if (!OperatingSystem.IsWindows() &&
-            (File.GetUnixFileMode(executablePath) &
-             (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0)
+        if (!IsSamePhysicalPath(executablePath, ResolvePhysicalPath(executablePath, cancellationToken)))
             return null;
 
         cancellationToken.ThrowIfCancellationRequested();
-        var initialLength = executable.Length;
-        await using var stream = new FileStream(
-            executablePath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            bufferSize: HashBufferSize,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        beforeFinalOpen?.Invoke();
         cancellationToken.ThrowIfCancellationRequested();
-        if (stream.Length != initialLength)
-            return null;
+        byte[]? hash;
+        await using (var stream = linuxIdentity is { } linux
+                         ? LinuxRegularFile.OpenRead(executablePath, linux)
+                         : windowsIdentity is { } windows
+                             ? WindowsRegularFile.OpenRead(executablePath, windows)
+                             : new FileStream(executablePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                                 HashBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stream.Length != initialLength)
+                return null;
 
-        var hash = await HashBoundedAsync(stream, initialLength, cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (hash is null)
-            return null;
+            hash = await HashBoundedAsync(stream, initialLength, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (hash is null || stream.Length != initialLength)
+                return null;
+        }
 
-        executable.Refresh();
         cancellationToken.ThrowIfCancellationRequested();
-        if (!executable.Exists || executable.Length != initialLength || stream.Length != initialLength)
+        if ((linuxIdentity is { } linuxAfter && !LinuxRegularFile.MatchesPath(executablePath, linuxAfter)) ||
+            (windowsIdentity is { } windowsAfter && !WindowsRegularFile.MatchesPath(executablePath, windowsAfter)) ||
+            (portableFile is not null && !PortableFileStillMatches(portableFile, initialLength)) ||
+            !IsSamePhysicalPath(executablePath, ResolvePhysicalPath(executablePath, cancellationToken)))
             return null;
+        cancellationToken.ThrowIfCancellationRequested();
 
         return new Integration("gh", executablePath, Convert.ToHexString(hash).ToLowerInvariant());
+    }
+
+    private static bool IsSamePhysicalPath(string expectedPath, string? currentPath) =>
+        currentPath is not null && string.Equals(expectedPath, currentPath,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    private static bool PortableFileStillMatches(FileInfo file, long expectedLength)
+    {
+        file.Refresh();
+        return file.Exists && file.Length == expectedLength;
     }
 
     private static async Task<byte[]?> HashBoundedAsync(
@@ -235,8 +287,7 @@ public static class GhDiscovery
     }
 
     private static bool IsWindowsNetworkOrDevicePath(string path) =>
-        OperatingSystem.IsWindows() &&
-        (path.StartsWith("\\\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal));
+        WindowsRegularFile.IsNetworkOrDevicePath(path);
 
     private static bool IsDiscoveryFailure(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or
