@@ -62,6 +62,33 @@ internal static class GhCommandInspectorIntegrationTests
               positive.Review.ReviewOnly && !positive.Review.GrantsExecution,
             "the bounded tree captures typed nested help, reviews aliases/extensions, and grants no execution authority");
 
+        var selected = await InspectSelectedRootAsync(positiveScenario, runtimePin, assembly, "repo", token);
+        check(selected.Review.Review.Failure is null && selected.Review.Review.Inventory?.Select(item => item.Path)
+                  .SequenceEqual(["repo", "repo view", "repo nested", "repo nested show"]) == true &&
+              selected.Review.Scope == "selected-root-subtree" && selected.Review.SelectedRoot == "repo" &&
+              selected.Review.Review.ReviewOnly && !selected.Review.Review.GrantsExecution &&
+              ArgumentsEqual(selected.Arguments, [["version"], ["help"], ["repo", "--help"],
+                  ["repo", "view", "--help"], ["repo", "nested", "--help"], ["repo", "nested", "show", "--help"]]) &&
+              selected.Directories.Distinct().Count() == 1 && selected.Directories.All(path => !Directory.Exists(path)),
+            "selected root inspects only its subtree with provenance and isolated cleanup");
+        var deniedRoot = await InspectSelectedRootAsync(positiveScenario, runtimePin, assembly, "outside", token);
+        check(deniedRoot.Review.Review.Failure == "root_not_recognized" &&
+              ArgumentsEqual(deniedRoot.Arguments, [["version"], ["help"]]),
+            "unsupported root stops before requested child help");
+        var aliasRoot = await InspectSelectedRootAsync(positiveScenario, runtimePin, assembly, "x", token);
+        check(aliasRoot.Review.Review.Failure == "root_not_recognized" &&
+              ArgumentsEqual(aliasRoot.Arguments, [["version"], ["help"]]),
+            "alias root stops before requested child help");
+        var invalidRoot = await InspectSelectedRootAsync(positiveScenario, runtimePin, assembly, "repo/view", token);
+        check(invalidRoot.Review.Review.Failure == "root_invalid" && invalidRoot.Arguments.Length == 0,
+            "invalid root token starts no process");
+        var cappedRoot = await InspectSelectedRootAsync(positiveScenario, runtimePin, assembly, "repo", token, wide: true);
+        check(cappedRoot.Review.Review.Failure is null && cappedRoot.Review.Review.Inventory?.Count == GhCommandInspector.MaximumInventoryEntries &&
+              cappedRoot.Review.Review.Diagnostics.Any(issue => issue.Code == "help_inventory_truncated") &&
+              cappedRoot.Arguments.Length == 2 + GhCommandInspector.MaximumInventoryEntries &&
+              cappedRoot.Directories.Distinct().Count() == 1 && cappedRoot.Directories.All(path => !Directory.Exists(path)),
+            "selected subtree enforces entry cap and cleans isolated config after truncation");
+
         var depthScenario = await CreateScenarioAsync(root, "depth-limit", token);
         var depth = await InspectDepthLimitAsync(depthScenario, runtimePin, assembly, token);
         check(depth.Review.Failure is null && depth.StartCalls == 2 + GhCommandInspector.MaximumCommandDepth &&
@@ -155,6 +182,39 @@ internal static class GhCommandInspectorIntegrationTests
         SetExecutableMode(replacement);
         File.SetLastWriteTimeUtc(replacement, lastWrite);
         File.Move(replacement, scenario.ExecutablePath, overwrite: true);
+    }
+
+    private sealed record SelectedRootRun(GhCommandTreeReview Review, string[][] Arguments, string[] Directories);
+
+    private static bool ArgumentsEqual(string[][] actual, string[][] expected) =>
+        actual.Length == expected.Length && actual.Zip(expected).All(pair =>
+            pair.First.SequenceEqual(pair.Second, StringComparer.Ordinal));
+
+    private static async Task<SelectedRootRun> InspectSelectedRootAsync(Scenario scenario, DotnetSdkHostPin runtimePin,
+        string assembly, string root, CancellationToken cancellationToken, bool wide = false)
+    {
+        var arguments = new List<string[]>();
+        var directories = new List<string>();
+        bool StartFixture(Process process)
+        {
+            var argv = process.StartInfo.ArgumentList.ToArray();
+            arguments.Add(argv);
+            directories.Add(process.StartInfo.WorkingDirectory);
+            if (!HasExactGhStartInfo(process.StartInfo, scenario.Identity, argv) ||
+                !runtimePin.MatchesCurrentAsync(cancellationToken).GetAwaiter().GetResult()) return false;
+            var child = DotnetSdkHostProbe.CreateStartInfo(runtimePin);
+            child.ArgumentList.Clear();
+            child.ArgumentList.Add(assembly);
+            child.ArgumentList.Add("--gh-command-inspector-output-fixture");
+            if (argv.SequenceEqual(["version"])) child.ArgumentList.Add("version");
+            else if (argv.SequenceEqual(["help"])) child.ArgumentList.Add("root");
+            else if (argv.SequenceEqual([root, "--help"])) child.ArgumentList.Add(wide ? "wide-selected" : "repo");
+            else { child.ArgumentList.Add("root-child"); child.ArgumentList.Add(string.Join(' ', argv[..^1])); }
+            process.StartInfo = child;
+            return process.Start();
+        }
+        var review = await GhCommandInspector.InspectRootAsync(scenario.Identity, root, StartFixture, null, cancellationToken);
+        return new(review, arguments.ToArray(), directories.ToArray());
     }
 
     private static void SetExecutableMode(string path)
@@ -326,6 +386,12 @@ internal static class GhCommandInspectorIntegrationTests
             "repo-nested" => LoadTreeHelp("gh-repo-nested-help.txt"),
             "repo-view" => LoadTreeHelp("gh-repo-view-help.txt"),
             "repo-nested-show" => LoadTreeHelp("gh-repo-nested-show-help.txt"),
+            "root-child" when values.Length == 1 && values[0] == "repo view" => LoadTreeHelp("gh-repo-view-help.txt"),
+            "root-child" when values.Length == 1 && values[0] == "repo nested" => LoadTreeHelp("gh-repo-nested-help.txt"),
+            "root-child" when values.Length == 1 && values[0] == "repo nested show" => LoadTreeHelp("gh-repo-nested-show-help.txt"),
+            "root-child" when values.Length == 1 => $"USAGE\n  gh {values[0]}\n",
+            "wide-selected" => "USAGE\n  gh repo <command> [flags]\n\nCORE COMMANDS\n" +
+                string.Concat(Enumerable.Range(0, 140).Select(index => $"  c{index:D3}: Synthetic capped child\n")),
             "depth-root" => "USAGE\n  gh <command> [flags]\n\nCORE COMMANDS\n  next: Nested test command\n",
             "depth-child" when values.Length == 1 =>
                 $"USAGE\n  gh {values[0]} <command> [flags]\n\nAVAILABLE COMMANDS\n  next: Nested test command\n",

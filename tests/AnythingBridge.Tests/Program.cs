@@ -82,6 +82,30 @@ if (args is ["--real-gh-inspection-e2e", var ghExecutable, var ghSha256])
            ghReview.Inventory?.Any(item => item.Path == "repo view") == true ? 0 : 1;
 }
 
+if (args is ["--real-gh-inspection-root-e2e", var selectedGhExecutable, var selectedGhSha256, var selectedGhRoot])
+{
+    // Explicit opt-in selected-root help/version probe; never touches registry or user GH config.
+    if (!Path.IsPathFullyQualified(selectedGhExecutable) || selectedGhSha256.Length != 64 || selectedGhSha256.Any(ch => !Uri.IsHexDigit(ch)))
+        return 2;
+    using var ghDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+    var ghIdentity = GhExecutableIdentity.TryCreate(await GhDiscovery.InspectAsync(selectedGhExecutable, ghDeadline.Token));
+    if (!ghIdentity.IsValid || !string.Equals(ghIdentity.Value!.Sha256, selectedGhSha256, StringComparison.OrdinalIgnoreCase))
+        return 2;
+    var ghReview = await GhCommandInspector.InspectRootAsync(ghIdentity.Value, selectedGhRoot, ghDeadline.Token);
+    var entries = ghReview.Review.Inventory ?? Array.Empty<GhHelpInventory>();
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        ghReview.Scope, ghReview.SelectedRoot, ghReview.Review.SchemaVersion, ghReview.Review.ReviewOnly,
+        ghReview.Review.GrantsExecution, ghReview.Review.Failure,
+        Version = ghReview.Review.VersionOutput?.Split('\n')[0], Entries = entries.Count,
+        Paths = entries.Select(item => item.Path).ToArray(),
+        DiagnosticCodes = ghReview.Review.Diagnostics.Select(item => item.Code).Distinct().Order().ToArray()
+    }));
+    return ghReview.Review.Failure is null && ghReview.Review.ReviewOnly && !ghReview.Review.GrantsExecution &&
+           entries.Count > 0 && entries[0].Path == selectedGhRoot &&
+           entries.All(item => item.Path == selectedGhRoot || item.Path.StartsWith(selectedGhRoot + " ", StringComparison.Ordinal)) ? 0 : 1;
+}
+
 if (args is ["--gh-inspection-tests-only"])
 {
     var inspectionRoot = Path.Combine(Path.GetTempPath(), "anythingbridge-gh-fixture-" + Guid.NewGuid().ToString("N"));
@@ -933,6 +957,19 @@ try
           output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal) &&
           !output.ToString().Contains("bad-pin", StringComparison.Ordinal),
         "inspection denial is typed, review-only, and does not echo caller input");
+    output.GetStringBuilder().Clear();
+    error.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["inspect-gh-tree", "bad-pin", "repo", "--confirm"], output, error) == 2 &&
+          output.ToString().Contains("selectedRoot", StringComparison.Ordinal) &&
+          output.ToString().Contains("repo", StringComparison.Ordinal) &&
+          output.ToString().Contains("selected-root-subtree", StringComparison.Ordinal) &&
+          output.ToString().Contains("executable_pin_invalid", StringComparison.Ordinal),
+        "selected-root CLI reports explicit scope and rejects an invalid pin before inspection");
+    output.GetStringBuilder().Clear();
+    Check(await BridgeCommand.RunAsync(["inspect-gh-tree", new string('a', 64), "repo/view", "--confirm"], output, error) == 2 &&
+          output.ToString().Contains("root_invalid", StringComparison.Ordinal) &&
+          !output.ToString().Contains("repo/view", StringComparison.Ordinal),
+        "invalid root is rejected before registry inspection and not echoed");
     using var stdioDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
     var testAssembly = System.Reflection.Assembly.GetExecutingAssembly().Location;
     await using (var client = await McpClient.CreateAsync(new StdioClientTransport(new()

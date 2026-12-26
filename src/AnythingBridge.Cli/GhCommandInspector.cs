@@ -20,6 +20,9 @@ public sealed record GhCommandReview(
     string? Failure,
     IReadOnlyList<GhHelpInventory>? Inventory = null);
 
+/// <summary>Review of one explicitly selected built-in root subtree.</summary>
+public sealed record GhCommandTreeReview(string SelectedRoot, string Scope, GhCommandReview Review);
+
 /// <summary>
 /// Runs gh version and bounded help requests. Captured help never creates execution permissions
 /// or a repository metadata grant.
@@ -39,6 +42,93 @@ public static class GhCommandInspector
         GhExecutableIdentity executable,
         CancellationToken cancellationToken = default) =>
         InspectAsync(executable, static process => process.Start(), null, cancellationToken);
+
+    public static async Task<GhCommandTreeReview> InspectRootAsync(
+        GhExecutableIdentity executable, string root, CancellationToken cancellationToken = default) =>
+        await InspectRootAsync(executable, root, static process => process.Start(), null, cancellationToken);
+
+    internal static async Task<GhCommandTreeReview> InspectRootAsync(
+        GhExecutableIdentity executable, string root, Func<Process, bool> processStarter,
+        Action<int>? beforeValidation, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(executable);
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(processStarter);
+        GhCommandTreeReview Result(GhCommandReview review) => new(root, "selected-root-subtree", review);
+        if (!GhHelpInventory.IsCommandName(root))
+            return Result(Failure("root_invalid"));
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(InspectionTimeout);
+        InspectionLocation location;
+        try { location = InspectionLocation.Create(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return Result(Failure("isolation_unavailable")); }
+        using var ownedLocation = location;
+        GhCommandReview Failed(string failure) => Failure(
+            failure == "cancelled" && budget.IsCancellationRequested && !cancellationToken.IsCancellationRequested
+                ? "timed_out" : failure);
+
+        var version = await RunVersionAsync(executable, location.Path, 0, processStarter, beforeValidation, budget.Token);
+        if (version.Failure is not null) return Result(Failed(version.Failure));
+        var help = await RunHelpAsync(executable, location.Path, 1, processStarter, beforeValidation, budget.Token);
+        if (help.Failure is not null) return Result(Failed(help.Failure));
+        var rootInventory = GhHelpInventory.Parse("", help.Output!);
+        if (!GhHelpInventory.IsUnambiguousBuiltInRoot(help.Output!, root, rootInventory))
+            return Result(Failure("root_not_recognized"));
+
+        var rootCapture = await RunFixedHelpAsync(executable, location.Path, root, 2, processStarter,
+            beforeValidation, budget.Token);
+        if (rootCapture.Failure is not null) return Result(Failed(rootCapture.Failure));
+        var inventory = new List<GhHelpInventory> { GhHelpInventory.Parse(root, rootCapture.Output!) };
+        var pending = new Queue<(string Path, int Depth)>();
+        var known = new HashSet<string>(StringComparer.Ordinal) { root };
+        var diagnostics = new List<ValidationIssue>();
+        var step = 3;
+        void QueueChildren(GhHelpInventory parent, int depth)
+        {
+            if (!parent.PathMatches || !parent.CommandTreeComplete || parent.Commands.Count == 0) return;
+            if (depth >= MaximumCommandDepth)
+            {
+                diagnostics.Add(new("help_depth_limit", $"inventory[{inventory.Count - 1}].path", "Nested command help exceeds the depth limit."));
+                return;
+            }
+            // Preserve the existing priority for reviewed repository metadata inside this subtree.
+            var commands = parent.Path == "repo"
+                ? parent.Commands.OrderBy(command => command.Name == "view" ? 0 : 1)
+                : parent.Commands.AsEnumerable();
+            foreach (var command in commands)
+            {
+                if (!IsCommandName(command.Name)) continue;
+                var path = $"{parent.Path} {command.Name}";
+                if (!known.Add(path)) continue;
+                if (known.Count > MaximumInventoryEntries)
+                {
+                    known.Remove(path);
+                    if (diagnostics.All(issue => issue.Code != "help_inventory_truncated"))
+                        diagnostics.Add(new("help_inventory_truncated", "inventory", "Nested command help exceeds the inventory entry limit."));
+                    continue;
+                }
+                pending.Enqueue((path, depth + 1));
+            }
+        }
+        QueueChildren(inventory[0], 1);
+        while (pending.TryDequeue(out var item))
+        {
+            if (budget.IsCancellationRequested)
+                return Result(Failed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out"));
+            var captured = await RunFixedHelpAsync(executable, location.Path, item.Path, step++, processStarter,
+                beforeValidation, budget.Token);
+            if (captured.Failure is not null) return Result(Failed(captured.Failure));
+            var child = GhHelpInventory.Parse(item.Path, captured.Output!);
+            inventory.Add(child);
+            QueueChildren(child, item.Depth);
+        }
+        if (cancellationToken.IsCancellationRequested) return Result(Failed("cancelled"));
+        if (budget.IsCancellationRequested) return Result(Failed("timed_out"));
+        var review = CreateReview(executable, version.Output!, rootCapture.Output!, inventory, diagnostics);
+        return Result(review);
+    }
 
     // Per-invocation test-only seams. The public path has no custom start or
     // mutation callback and always uses the fixed commands below.

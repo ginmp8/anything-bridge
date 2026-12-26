@@ -205,6 +205,26 @@ public sealed record GhHelpInventory(
         return true;
     }
 
+    internal static bool IsUnambiguousBuiltInRoot(string help, string root, GhHelpInventory inventory)
+    {
+        if (!inventory.PathMatches || !inventory.CommandTreeComplete ||
+            inventory.Commands.Count(command => command.Name == root) != 1)
+            return false;
+        var section = "";
+        foreach (var raw in help.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            if (IsSectionHeading(raw, line)) { section = line; continue; }
+            if (section is not ("ALIAS COMMANDS" or "ALIASES" or "AVAILABLE EXTENSIONS" or "EXTENSIONS" or "PLUGIN COMMANDS"))
+                continue;
+            var colon = line.IndexOf(':');
+            var candidate = colon > 0 ? line[..colon] : line.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (candidate == root) return false;
+        }
+        return true;
+    }
+
     private static bool IsSectionHeading(string raw, string line) =>
         !char.IsWhiteSpace(raw[0]) && line.Length > 0 && line.Any(char.IsLetter) &&
         line.All(character => char.IsUpper(character) || character is ' ' or '-');

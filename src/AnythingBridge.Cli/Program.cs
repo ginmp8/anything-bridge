@@ -372,6 +372,7 @@ namespace AnythingBridge
         private const string RepositoryMetadataUsage =
             "Usage: anything repo-view <registered-gh-sha256> <account> <owner> <repository> --confirm";
         private const string GhInspectionUsage = "Usage: anything inspect-gh <registered-gh-sha256> --confirm";
+        private const string GhTreeInspectionUsage = "Usage: anything inspect-gh-tree <registered-gh-sha256> <root> --confirm";
         private const string HttpClientGrantUsage =
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
@@ -489,7 +490,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + ReviewedSkillCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | http-receipt-status <absolute-directory> | scoped-http-receipt-status <absolute-directory> | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm | serve-stdio-mcp-reference <absolute-imported-manifest-file> <absolute-client-grant-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + GhTreeInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + ReviewedSkillCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | http-receipt-status <absolute-directory> | scoped-http-receipt-status <absolute-directory> | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm | serve-stdio-mcp-reference <absolute-imported-manifest-file> <absolute-client-grant-file> --confirm");
                 return 0;
             }
 
@@ -627,8 +628,19 @@ namespace AnythingBridge
                     return await RunGhInspectionAsync(args[1], output);
                 }
 
+                if (args.Length > 0 && args[0] == "inspect-gh-tree")
+                {
+                    if (args.Length != 4 || args[3] != "--confirm")
+                    {
+                        await error.WriteLineAsync(GhTreeInspectionUsage);
+                        return 2;
+                    }
+
+                    return await RunGhTreeInspectionAsync(args[1], args[2], output);
+                }
+
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | http-receipt-status <absolute-directory> | scoped-http-receipt-status <absolute-directory> | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + GhTreeInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | " + NotificationAdapter.Usage + " | init-http-receipts <absolute-directory> --confirm | init-scoped-http-receipts <absolute-directory> --confirm | http-receipt-status <absolute-directory> | scoped-http-receipt-status <absolute-directory> | " + ScopedIntegrationCatalogCommands.Usage + " | " + CapabilityPlanner.Usage + " | " + McpReferenceImport.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> [--receipt-directory <absolute-initialized-directory>] --confirm | generate mcp <gh|dotnet|dotnet-version|git-metadata> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)
@@ -823,6 +835,42 @@ namespace AnythingBridge
             {
                 await output.WriteLineAsync(JsonSerializer.Serialize(
                     GhCommandReviewFailure("inspection_failed"), JsonOptions));
+                return 1;
+            }
+        }
+
+        private static async Task<int> RunGhTreeInspectionAsync(string expectedSha256, string root, TextWriter output)
+        {
+            if (!GhHelpInventory.IsCommandName(root))
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(new GhCommandTreeReview("", "selected-root-subtree", GhCommandReviewFailure("root_invalid")), JsonOptions));
+                return 2;
+            }
+            GhCommandTreeReview Wrap(string failure) => new(root, "selected-root-subtree", GhCommandReviewFailure(failure));
+            if (expectedSha256.Length != 64 || expectedSha256.Any(character => !Uri.IsHexDigit(character)))
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(Wrap("executable_pin_invalid"), JsonOptions));
+                return 2;
+            }
+            try
+            {
+                var integrations = await Registry.LoadAsync(Registry.DefaultDirectory);
+                var registeredGh = integrations.SingleOrDefault(integration => integration.Name == "gh");
+                var identity = GhExecutableIdentity.TryCreate(registeredGh);
+                if (!identity.IsValid || !string.Equals(identity.Value!.Sha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    await output.WriteLineAsync(JsonSerializer.Serialize(Wrap("executable_pin_mismatch"), JsonOptions));
+                    return 1;
+                }
+                var review = await GhCommandInspector.InspectRootAsync(identity.Value!, root);
+                await output.WriteLineAsync(JsonSerializer.Serialize(review, JsonOptions));
+                return review.Review.Failure is null ? 0 : 1;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or
+                                              ArgumentException or NotSupportedException or InvalidOperationException or
+                                              System.Security.SecurityException)
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(Wrap("inspection_failed"), JsonOptions));
                 return 1;
             }
         }

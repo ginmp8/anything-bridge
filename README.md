@@ -92,6 +92,20 @@ returned 128 entries, including `repo view`, with review diagnostics and no
 registry mutation or execution grant. This demonstrates the bounded inspection
 on that host, not compatibility with every gh release, locale, or platform.
 
+When full inspection reaches 128 entries, inspect one reviewed built-in root
+with `inspect-gh-tree <registered-gh-sha256> <root> --confirm`. The root must
+be one strict command token listed exactly once in a complete recognized
+built-in root help section. The review contains only that root and recognized
+descendants, with `selectedRoot` and `scope: "selected-root-subtree"`; it makes
+no claim about other roots. Alias, extension, plugin, unknown, ambiguous, and
+unlisted roots fail closed before requested child help. The command keeps the
+same pin, isolation, timeout, depth, entry, and output bounds. Its review grants
+no execution authority.
+On Debian with gh 2.108.0, the independently hash-pinned `repo` probe captured
+30 entries, including `repo view` and nested repository subcommands. It made
+no API requests or grants. The root parent is intentionally outside the returned
+subtree, so the ordinary parent-not-captured review diagnostic can be present.
+
 ## Generic CLI discovery and inventory-only schemas (#13)
 
 `command-schema detect` fingerprints an explicit executable path or candidate
