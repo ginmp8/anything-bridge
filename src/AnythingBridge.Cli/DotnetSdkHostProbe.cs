@@ -80,37 +80,60 @@ internal sealed class DotnetSdkHostPin
         return current is not null && FixedTimeHexEquals(current, Sha256);
     }
 
-    private static async Task<string?> FingerprintAsync(string path, CancellationToken cancellationToken)
+    internal static async Task<string?> FingerprintAsync(
+        string path, CancellationToken cancellationToken, Action? beforeFinalOpen = null)
     {
         if (!TryGetSafeExecutablePath(path, out var fullPath))
             return null;
 
         try
         {
-            var executable = new FileInfo(fullPath);
-            executable.Refresh();
-            var initialLength = executable.Length;
-            if (!executable.Exists || initialLength <= 0 || initialLength > MaximumExecutableBytes)
-                return null;
-
-            await using var stream = OperatingSystem.IsLinux()
-                ? LinuxRegularFile.OpenRead(fullPath)
-                : new FileStream(
-                    fullPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read,
-                    bufferSize: 64 * 1024,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan);
-            if (stream.Length != initialLength)
-                return null;
-
-            var hash = await SHA256.HashDataAsync(stream, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            executable.Refresh();
-            if (!executable.Exists || executable.Length != initialLength || !TryGetSafeExecutablePath(fullPath, out _))
+            LinuxRegularFile.Identity? linuxIdentity = null;
+            WindowsRegularFile.Identity? windowsIdentity = null;
+            long initialLength;
+            if (OperatingSystem.IsLinux())
+            {
+                if (!LinuxRegularFile.TryGetIdentity(fullPath, out var identity) || identity.Length <= 0 ||
+                    identity.Length > MaximumExecutableBytes)
+                    return null;
+                linuxIdentity = identity;
+                initialLength = identity.Length;
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                if (!WindowsRegularFile.TryGetIdentity(fullPath, out var identity) || identity.Length <= 0 ||
+                    identity.Length > MaximumExecutableBytes)
+                    return null;
+                windowsIdentity = identity;
+                initialLength = identity.Length;
+            }
+            else
+            {
                 return null;
+            }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            beforeFinalOpen?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
+            byte[] hash;
+            await using (var stream = linuxIdentity is { } linux
+                             ? LinuxRegularFile.OpenRead(fullPath, linux)
+                             : WindowsRegularFile.OpenRead(fullPath, windowsIdentity!.Value))
+            {
+                if (stream.Length != initialLength)
+                    return null;
+                hash = await SHA256.HashDataAsync(stream, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stream.Length != initialLength)
+                    return null;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((linuxIdentity is { } linuxAfter && !LinuxRegularFile.MatchesPath(fullPath, linuxAfter)) ||
+                (windowsIdentity is { } windowsAfter && !WindowsRegularFile.MatchesPath(fullPath, windowsAfter)) ||
+                !TryGetSafeExecutablePath(fullPath, out _))
+                return null;
             return Convert.ToHexString(hash).ToLowerInvariant();
         }
         catch (OperationCanceledException)

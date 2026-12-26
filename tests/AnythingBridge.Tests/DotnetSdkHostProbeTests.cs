@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Pipelines;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using AnythingBridge;
@@ -49,6 +50,7 @@ internal static class DotnetSdkHostProbeTests
                 "a mismatched installed-host pin is rejected");
             check(await DotnetSdkHostPin.TryCreateAsync("relative/dotnet.exe", expectedHash) is null,
                 "relative executable paths are rejected");
+            await VerifyIdentityFingerprintAsync(root, executable, check);
             await VerifyFixtureDirectoryAliasAsync(root, executableName, expectedHash, check);
             if (pin is null)
                 return;
@@ -165,6 +167,76 @@ internal static class DotnetSdkHostProbeTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    private static async Task VerifyIdentityFingerprintAsync(
+        string root, string executable, Action<bool, string> check)
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
+        {
+            check(await DotnetSdkHostPin.FingerprintAsync(executable, default) is null,
+                "unsupported hosts fail closed for SDK host fingerprinting");
+            return;
+        }
+
+        var originalBytes = await File.ReadAllBytesAsync(executable);
+        var replacement = Path.Combine(root, "replacement-host");
+        await File.WriteAllBytesAsync(replacement, Enumerable.Repeat((byte)0x5a, originalBytes.Length).ToArray());
+        var replaced = await DotnetSdkHostPin.FingerprintAsync(executable, default, () =>
+        {
+            File.Delete(executable);
+            File.Copy(replacement, executable);
+        });
+        check(replaced is null, "same-length replacement between identity capture and open is rejected");
+        await File.WriteAllBytesAsync(executable, originalBytes);
+
+        using (var cancellation = new CancellationTokenSource())
+        {
+            cancellation.Cancel();
+            try
+            {
+                await DotnetSdkHostPin.FingerprintAsync(executable, cancellation.Token);
+                check(false, "cancelled SDK host fingerprint propagates cancellation");
+            }
+            catch (OperationCanceledException)
+            {
+                check(true, "cancelled SDK host fingerprint propagates cancellation");
+            }
+        }
+
+        var specialDirectory = Path.Combine(root, "special-hosts");
+        Directory.CreateDirectory(specialDirectory);
+        var executableName = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+        var link = Path.Combine(specialDirectory, executableName);
+        try
+        {
+            File.CreateSymbolicLink(link, executable);
+            check(await DotnetSdkHostPin.FingerprintAsync(link, default) is null,
+                "final symlink is rejected by no-follow host identity checks");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Console.WriteLine("SDK final symlink check skipped: test host could not create file links.");
+        }
+        finally
+        {
+            if (File.Exists(link)) File.Delete(link);
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            var fifoDirectory = Path.Combine(root, "fifo-hosts");
+            Directory.CreateDirectory(fifoDirectory);
+            var fifo = Path.Combine(fifoDirectory, executableName);
+            if (Mkfifo(fifo, Convert.ToUInt32("600", 8)) == 0)
+                check(await Task.Run(() => DotnetSdkHostPin.FingerprintAsync(fifo, default)).WaitAsync(TimeSpan.FromSeconds(3)) is null,
+                    "FIFO is rejected without waiting for a writer");
+            else
+                Console.WriteLine("SDK FIFO check skipped: could not create FIFO fixture.");
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int Mkfifo(string path, uint mode);
 
     // Test inputs may start under an OS-managed alias such as /var on macOS.
     // Resolve it for fixture creation only; production still rejects link paths.
