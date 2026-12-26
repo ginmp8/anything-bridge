@@ -284,8 +284,15 @@ internal static class ProcessWaitBoundedTests
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
-    private static async Task WriteProcessIdAsync(string path) =>
-        await File.WriteAllTextAsync(path, Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+    private static async Task WriteProcessIdAsync(string path)
+    {
+        // Readers must not observe a marker while its writer still holds the file
+        // open. On Windows this can raise a sharing violation in the parent or
+        // supervisor; the parent then exits before publishing its own marker.
+        var pendingPath = path + ".pending";
+        await File.WriteAllTextAsync(pendingPath, Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
+        File.Move(pendingPath, path);
+    }
 
     private static async Task<int> WaitForProcessIdAsync(string path, CancellationToken cancellationToken)
     {
