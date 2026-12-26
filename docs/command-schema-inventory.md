@@ -47,6 +47,23 @@ inputs must also be identity-checked regular files. Final symbolic links and
 special files (including a FIFO without a writer) are rejected before reading.
 This guard does not establish equivalent filesystem containment on other hosts.
 
+## Review capture coverage
+
+```text
+anything command-schema coverage <absolute-schema-file>
+```
+
+This read-only JSON report separates captured command count, root and version
+capture presence, declared children without a capture, missing immediate parents,
+and paths requiring manual review. Paths are sorted token arrays (the root is
+an empty array). `declaredCoverageComplete` means every captured command's
+explicitly declared children and immediate parents are present, including the
+root. It does not prove that help was exhaustive, executable identity is still
+current, manual review is finished, or any execution is authorized. The report
+uses only the supplied validated schema, never runs a command or changes a file.
+A missing child beyond the supported capture path depth remains a visible gap,
+not a recommendation to bypass the capture bounds.
+
 ## Passive executable detection
 
 After building the CLI, identify one explicit executable path without starting

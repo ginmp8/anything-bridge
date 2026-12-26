@@ -196,6 +196,37 @@ internal static class CommandSchemaInventoryTests
         var loaded = await CommandSchemaInventory.ReadAsync(schemaPath);
         check(CommandSchemaInventory.ToJson(loaded) == CommandSchemaInventory.ToJson(schema),
             "versioned command schema persists and reloads with strict identity");
+        var coverageCandidates = new[] { ("complete", schema, true, true, 0, 0),
+            ("root-only", CreateCoverageSchema([rootHelp]), true, false, 1, 0),
+            ("nested-only", CreateCoverageSchema([nestedHelp]), false, false, 0, 1) };
+        CommandSchemaDocument CreateCoverageSchema(CommandSchemaCapture[] captures)
+        {
+            if (!CommandSchemaInventory.TryCreate(captures, [], out var candidate, out _) || candidate is null)
+                throw new InvalidOperationException("Cannot create coverage fixture.");
+            return candidate;
+        }
+        foreach (var (fixtureName, candidate, rootPresent, complete, missingChildren, missingParents) in coverageCandidates)
+        {
+            var input = Path.Combine(root, "coverage-" + fixtureName + ".json");
+            await CommandSchemaInventory.SaveNewAsync(input, candidate);
+            var original = await File.ReadAllBytesAsync(input);
+            var output = new StringWriter();
+            check(await BridgeCommand.RunAsync(["command-schema", "coverage", input], output, TextWriter.Null) == 0,
+                "CLI projects declared schema coverage without launching or changing input: " + fixtureName);
+            using var json = JsonDocument.Parse(output.ToString()); var result = json.RootElement;
+            var afterCoverage = await File.ReadAllBytesAsync(input);
+            check(result.GetProperty("rootCapturePresent").GetBoolean() == rootPresent &&
+                result.GetProperty("declaredCoverageComplete").GetBoolean() == complete &&
+                result.GetProperty("missingDeclaredChildren").GetArrayLength() == missingChildren &&
+                result.GetProperty("missingParents").GetArrayLength() == missingParents &&
+                result.GetProperty("reviewRequiredPaths").GetArrayLength() > 0 &&
+                !result.GetProperty("authorization").GetBoolean() && !result.GetProperty("executionEligible").GetBoolean() &&
+                original.SequenceEqual(afterCoverage),
+                "coverage distinguishes capture gaps from review and retains inventory-only trust: " + fixtureName);
+        }
+        check(await BridgeCommand.RunAsync(["command-schema", "coverage", schemaPath, "--confirm"], TextWriter.Null, TextWriter.Null) == 2 &&
+              await BridgeCommand.RunAsync(["command-schema", "coverage", "relative.json"], TextWriter.Null, TextWriter.Null) != 0,
+            "coverage rejects extra arguments and relative paths");
         if (OperatingSystem.IsLinux())
         {
             var linkedSchema = Path.Combine(root, "linked-command-schema.json");

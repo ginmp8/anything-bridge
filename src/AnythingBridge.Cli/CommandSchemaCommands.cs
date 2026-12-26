@@ -5,7 +5,7 @@ namespace AnythingBridge;
 
 internal static class CommandSchemaCommands
 {
-    internal const string Usage = "command-schema <detect|classify|capture-help|capture-version|create|show|check|registry> ...";
+    internal const string Usage = "command-schema <detect|classify|capture-help|capture-version|create|show|coverage|check|registry> ...";
     private const string Help = "Usage:\n" +
         "  anything command-schema detect --executable <absolute-path>\n" +
         "  anything command-schema detect --name <name> --approved-path-entry <absolute-directory>... --approve-path-candidates\n" +
@@ -14,6 +14,7 @@ internal static class CommandSchemaCommands
         "  anything command-schema capture-version <absolute-executable> <sha256> <new-absolute-capture-file> --confirm-code-execution\n" +
         "  anything command-schema create <new-absolute-schema-file> <capture-file>... [--corrections <absolute-file>]\n" +
         "  anything command-schema show <absolute-schema-file>\n" +
+        "  anything command-schema coverage <absolute-schema-file>\n" +
         "  anything command-schema check <absolute-schema-file> <absolute-executable> [version-capture-file]\n" +
         "  anything command-schema registry register <absolute-registry-file> <stable-id> <absolute-schema-file> --reviewed\n" +
         "  anything command-schema registry list <absolute-registry-file>\n" +
@@ -56,6 +57,8 @@ internal static class CommandSchemaCommands
                     await CommandSchemaInventory.ReadAsync(schemaPath)));
                 return 0;
             }
+            if (args is ["command-schema", "coverage", var coveragePath])
+                return await CoverageAsync(coveragePath, output);
             if (args.Length >= 2 && args[0] == "command-schema" && args[1] == "registry")
                 return await RunRegistryAsync(args, output, error);
             if (args.Length is 4 or 5 && args[0] == "command-schema" && args[1] == "check")
@@ -76,6 +79,39 @@ internal static class CommandSchemaCommands
             await error.WriteLineAsync("Command schema operation failed.");
             return 1;
         }
+    }
+
+    private static async Task<int> CoverageAsync(string path, TextWriter output)
+    {
+        var schema = await CommandSchemaInventory.ReadAsync(path);
+        static string Key(IEnumerable<string> commandPath) => string.Join("\0", commandPath);
+        var captured = schema.Commands.Select(command => Key(command.CommandPath)).ToHashSet(StringComparer.Ordinal);
+        string[][] Missing(IEnumerable<string[]> paths) => paths
+            .Where(candidate => !captured.Contains(Key(candidate)))
+            .DistinctBy(Key, StringComparer.Ordinal).OrderBy(Key, StringComparer.Ordinal).ToArray();
+        var missingDeclaredChildren = Missing(schema.Commands.SelectMany(command => command.Subcommands
+            .Select(child => command.CommandPath.Append(child).ToArray())));
+        var missingParents = Missing(schema.Commands.Where(command => command.CommandPath.Count > 0)
+            .Select(command => command.CommandPath.Take(command.CommandPath.Count - 1).ToArray()));
+        var reviewRequiredPaths = schema.Commands.Where(command => command.NeedsReview)
+            .Select(command => command.CommandPath.ToArray()).OrderBy(Key, StringComparer.Ordinal).ToArray();
+        var rootCapturePresent = captured.Contains("");
+        await output.WriteLineAsync(JsonSerializer.Serialize(new
+        {
+            schemaVersion = schema.SchemaVersion,
+            schema.Trust,
+            schema.Authorization,
+            schema.ExecutionEligible,
+            capturedCommandCount = captured.Count,
+            rootCapturePresent,
+            versionCapturePresent = schema.ObservedVersion is not null,
+            declaredCoverageComplete = rootCapturePresent && missingDeclaredChildren.Length == 0 && missingParents.Length == 0,
+            missingDeclaredChildren,
+            missingParents,
+            reviewRequiredPaths,
+            limitation = "Coverage of declared captures only; not proof of complete discovery, authorization, or execution."
+        }, JsonOptions));
+        return 0;
     }
 
     private static async Task<int> RunRegistryAsync(string[] args, TextWriter output, TextWriter error)
