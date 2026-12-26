@@ -122,6 +122,7 @@ public static class GhDiscovery
         long initialLength;
         LinuxRegularFile.Identity? linuxIdentity = null;
         WindowsRegularFile.Identity? windowsIdentity = null;
+        MacOsRegularFile.Identity? macOsIdentity = null;
         FileInfo? portableFile = null;
         if (OperatingSystem.IsLinux())
         {
@@ -141,9 +142,19 @@ public static class GhDiscovery
             windowsIdentity = identity;
             initialLength = identity.Length;
         }
+        else if (OperatingSystem.IsMacOS())
+        {
+            if (!MacOsRegularFile.TryGetIdentity(executablePath, out var identity) ||
+                identity.Length <= 0 || identity.Length > MaximumExecutableBytes ||
+                (((UnixFileMode)identity.Mode &
+                  (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) == 0))
+                return null;
+            macOsIdentity = identity;
+            initialLength = identity.Length;
+        }
         else if (!OperatingSystem.IsWindows())
         {
-            // Unix managed APIs expose mode and length, but not a
+            // Other Unix managed APIs expose mode and length, but not a
             // stable identity from the same no-follow, nonblocking open handle.
             portableFile = new FileInfo(executablePath);
             portableFile.Refresh();
@@ -169,8 +180,10 @@ public static class GhDiscovery
                          ? LinuxRegularFile.OpenRead(executablePath, linux)
                          : windowsIdentity is { } windows
                              ? WindowsRegularFile.OpenRead(executablePath, windows)
-                             : new FileStream(executablePath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                                 HashBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                             : macOsIdentity is { } macOs
+                                 ? MacOsRegularFile.OpenRead(executablePath, macOs)
+                                 : new FileStream(executablePath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                                     HashBufferSize, FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (stream.Length != initialLength)
@@ -185,6 +198,7 @@ public static class GhDiscovery
         cancellationToken.ThrowIfCancellationRequested();
         if ((linuxIdentity is { } linuxAfter && !LinuxRegularFile.MatchesPath(executablePath, linuxAfter)) ||
             (windowsIdentity is { } windowsAfter && !WindowsRegularFile.MatchesPath(executablePath, windowsAfter)) ||
+            (macOsIdentity is { } macOsAfter && !MacOsRegularFile.MatchesPath(executablePath, macOsAfter)) ||
             (portableFile is not null && !PortableFileStillMatches(portableFile, initialLength)) ||
             !IsSamePhysicalPath(executablePath, ResolvePhysicalPath(executablePath, cancellationToken)))
             return null;

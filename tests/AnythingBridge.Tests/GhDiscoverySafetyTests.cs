@@ -29,6 +29,18 @@ internal static class GhDiscoverySafetyTests
             return;
         }
 
+        if (OperatingSystem.IsMacOS() && !MacOsRegularFile.IsSupportedArchitecture)
+        {
+            var unsupportedRoot = CreatePrivateDirectory(Path.Combine(testRoot, "unsupported-native-discovery"));
+            var unsupportedPath = Path.Combine(unsupportedRoot, "gh");
+            await File.WriteAllTextAsync(unsupportedPath, "inert unsupported-platform fixture\n");
+            SetExecutableMode(unsupportedPath);
+            check(await GhDiscovery.InspectAsync(unsupportedPath) is null,
+                "macOS executable inspection fails closed without a supported native identity ABI");
+            Console.WriteLine("Executable discovery checks not run: macOS native identity supports x64/arm64 only.");
+            return;
+        }
+
         var root = CreatePrivateDirectory(Path.Combine(testRoot, "gh-discovery-safety-" + Guid.NewGuid().ToString("N")));
         var tools = CreatePrivateDirectory(Path.Combine(root, "tools"));
         var executableName = OperatingSystem.IsWindows() ? "gh.exe" : "gh";
@@ -45,7 +57,17 @@ internal static class GhDiscoverySafetyTests
             return;
         }
 
+        if (OperatingSystem.IsMacOS() && !MacOsRegularFile.TryGetIdentity(executablePath, out _))
+        {
+            check(await GhDiscovery.InspectAsync(executablePath) is null,
+                "macOS without required lstat/fstat symbols fails closed for executable inspection");
+            check(false, "supported macOS runner must expose the required inode64 ABI for an inert regular file");
+            return;
+        }
+
         var discovered = await GhDiscovery.FindAsync(tools);
+        if (OperatingSystem.IsMacOS())
+            check(discovered is not null, "macOS fingerprints an inert regular executable using native identity");
         check(await GhDiscovery.InspectAsync(Path.Combine(tools, "not-present", executableName)) is null,
             "inspection reports missing executable paths as unavailable inventory");
 
@@ -148,11 +170,16 @@ internal static class GhDiscoverySafetyTests
         if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows())
         {
             await VerifyParentLinkDriftAsync(root, check);
+        }
+
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsWindows() ||
+            (OperatingSystem.IsMacOS() && MacOsRegularFile.IsSupportedArchitecture))
+        {
             await VerifyFinalOpenObjectDriftAsync(root, check);
         }
         else
         {
-            Console.WriteLine("Executable identity drift checks skipped: Darwin retains managed path and length checks.");
+            Console.WriteLine("Executable identity drift checks not run: no supported native identity helper is available.");
         }
         await VerifyFifoReplacementIsNonblockingAsync(root, check);
     }
@@ -206,10 +233,12 @@ internal static class GhDiscoverySafetyTests
 
     private static async Task VerifyFifoReplacementIsNonblockingAsync(string root, Action<bool, string> check)
     {
-        if (!OperatingSystem.IsLinux() ||
-            RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+        var linuxSupported = OperatingSystem.IsLinux() &&
+                             RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
+        var macOsSupported = OperatingSystem.IsMacOS() && MacOsRegularFile.IsSupportedArchitecture;
+        if (!linuxSupported && !macOsSupported)
         {
-            Console.WriteLine("FIFO replacement check skipped: it requires Linux x64/arm64.");
+            Console.WriteLine("FIFO replacement check not run: this platform has no supported nonblocking peer-release path.");
             return;
         }
 
@@ -225,15 +254,29 @@ internal static class GhDiscoverySafetyTests
             beforeFinalOpen: () =>
             {
                 File.Delete(executablePath);
-                if (Mkfifo(executablePath, 0x180) != 0)
+                var created = macOsSupported
+                    ? MkfifoMacOs(executablePath, 0x180)
+                    : Mkfifo(executablePath, 0x180);
+                if (created != 0)
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 finalOpenReached.TrySetResult();
             }));
         await finalOpenReached.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         var returnedWithoutPeer = await Task.WhenAny(inspection, Task.Delay(TimeSpan.FromSeconds(1))) == inspection;
-        var peer = Task.Run(() => OpenFifoReadWritePeer(executablePath));
-        await peer.WaitAsync(TimeSpan.FromSeconds(2));
+        if (linuxSupported)
+        {
+            var peer = Task.Run(() => OpenFifoReadWritePeer(executablePath));
+            await peer.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        else if (!returnedWithoutPeer)
+        {
+            // Darwin's nonblocking write-only FIFO open returns immediately. If
+            // discovery unexpectedly used a blocking read open, this pairs with
+            // that pending reader and releases it before the bounded wait below.
+            var peer = Task.Run(() => OpenDarwinFifoWritePeer(executablePath));
+            await peer.WaitAsync(TimeSpan.FromSeconds(2));
+        }
         var result = await inspection.WaitAsync(TimeSpan.FromSeconds(2));
         check(returnedWithoutPeer && result is null,
             "inspection rejects a FIFO introduced after metadata validation without waiting for a peer");
@@ -370,6 +413,15 @@ internal static class GhDiscoverySafetyTests
             throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
+    private static void OpenDarwinFifoWritePeer(string path)
+    {
+        // O_NONBLOCK makes this open bounded; it can pair with a blocked
+        // O_RDONLY open or return immediately when discovery already finished.
+        var descriptor = OpenMacOs(path, 0x00000001 | 0x00000004 | 0x01000000);
+        if (descriptor >= 0 && CloseMacOs(descriptor) != 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
     private static bool IsLinkCreationFailure(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or NotSupportedException or Win32Exception;
 
@@ -444,4 +496,13 @@ internal static class GhDiscoverySafetyTests
 
     [DllImport("libc", EntryPoint = "close", SetLastError = true)]
     private static extern int Close(int descriptor);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "mkfifo", SetLastError = true)]
+    private static extern int MkfifoMacOs([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "open", SetLastError = true)]
+    private static extern int OpenMacOs([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "close", SetLastError = true)]
+    private static extern int CloseMacOs(int descriptor);
 }

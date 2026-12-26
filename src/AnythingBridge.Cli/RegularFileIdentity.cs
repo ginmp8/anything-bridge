@@ -178,3 +178,167 @@ internal static class WindowsRegularFile
         SafeFileHandle handle,
         out ByHandleFileInformation information);
 }
+
+/// <summary>macOS no-follow identity checks for passive executable reads.</summary>
+internal static class MacOsRegularFile
+{
+    private const int OpenReadOnly = 0x00000000;
+    private const int OpenNonBlocking = 0x00000004;
+    private const int OpenNoFollow = 0x00000100;
+    private const int OpenCloseOnExec = 0x01000000;
+    private const ushort FileTypeMask = 0xF000;
+    private const ushort RegularFile = 0x8000;
+
+    // Apple LP64 struct stat: dev/mode/nlink/inode/uid/gid/rdev at 0..28,
+    // four 16-byte timespecs at 32..96, size at 96, and reserved tail to 144.
+    // Keep the full native size so lstat/fstat cannot overwrite a short buffer.
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    private struct Stat64
+    {
+        [FieldOffset(0)] public int Device;
+        [FieldOffset(4)] public ushort Mode;
+        [FieldOffset(6)] public ushort LinkCount;
+        [FieldOffset(8)] public ulong Inode;
+        [FieldOffset(16)] public uint UserId;
+        [FieldOffset(20)] public uint GroupId;
+        [FieldOffset(24)] public int SpecialDevice;
+        [FieldOffset(32)] public long AccessTimeSeconds;
+        [FieldOffset(40)] public long AccessTimeNanoseconds;
+        [FieldOffset(48)] public long ModificationTimeSeconds;
+        [FieldOffset(56)] public long ModificationTimeNanoseconds;
+        [FieldOffset(64)] public long ChangeTimeSeconds;
+        [FieldOffset(72)] public long ChangeTimeNanoseconds;
+        [FieldOffset(80)] public long BirthTimeSeconds;
+        [FieldOffset(88)] public long BirthTimeNanoseconds;
+        [FieldOffset(96)] public long Length;
+        [FieldOffset(104)] public long Blocks;
+        [FieldOffset(112)] public int BlockSize;
+        [FieldOffset(116)] public uint Flags;
+        [FieldOffset(120)] public uint Generation;
+        [FieldOffset(124)] public int Spare;
+        [FieldOffset(128)] public long Reserved0;
+        [FieldOffset(136)] public long Reserved1;
+    }
+
+    internal readonly record struct Identity(
+        int Device,
+        ulong Inode,
+        long Length,
+        ushort Mode,
+        long ModificationTimeSeconds,
+        long ModificationTimeNanoseconds,
+        long ChangeTimeSeconds,
+        long ChangeTimeNanoseconds);
+
+    internal static bool IsSupportedArchitecture =>
+        RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
+
+    internal static bool TryGetIdentity(string path, out Identity identity)
+    {
+        identity = default;
+        if (!OperatingSystem.IsMacOS() || !IsSupportedArchitecture)
+            return false;
+
+        try
+        {
+            return LstatNative(path, out var result) == 0 && TryCreateIdentity(result, out identity);
+        }
+        catch (Exception exception) when (IsNativeApiUnavailable(exception))
+        {
+            return false;
+        }
+    }
+
+    internal static FileStream OpenRead(string path, Identity expected)
+    {
+        if (!OperatingSystem.IsMacOS() || !IsSupportedArchitecture)
+            throw new IOException("macOS regular-file identity is unavailable on this architecture.");
+
+        SafeFileHandle? handle = null;
+        try
+        {
+            var descriptor = OpenNative(path, OpenReadOnly | OpenNonBlocking | OpenNoFollow | OpenCloseOnExec);
+            if (descriptor < 0)
+                throw new IOException("Cannot open executable as a regular file.");
+
+            handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+            if (!TryGetHandleIdentity(descriptor, out var actual) || actual != expected)
+                throw new IOException("Opened executable identity changed.");
+
+            var stream = new FileStream(handle, FileAccess.Read);
+            handle = null;
+            return stream;
+        }
+        catch (Exception exception) when (IsNativeApiUnavailable(exception))
+        {
+            handle?.Dispose();
+            throw new IOException("macOS regular-file identity APIs are unavailable.", exception);
+        }
+        catch
+        {
+            handle?.Dispose();
+            throw;
+        }
+    }
+
+    internal static bool MatchesPath(string path, Identity expected) =>
+        TryGetIdentity(path, out var actual) && actual == expected;
+
+    private static bool TryGetHandleIdentity(int descriptor, out Identity identity)
+    {
+        identity = default;
+        return FstatNative(descriptor, out var result) == 0 && TryCreateIdentity(result, out identity);
+    }
+
+    private static bool TryCreateIdentity(Stat64 result, out Identity identity)
+    {
+        identity = default;
+        if ((result.Mode & FileTypeMask) != RegularFile || result.Length < 0)
+            return false;
+
+        identity = new Identity(
+            result.Device,
+            result.Inode,
+            result.Length,
+            result.Mode,
+            result.ModificationTimeSeconds,
+            result.ModificationTimeNanoseconds,
+            result.ChangeTimeSeconds,
+            result.ChangeTimeNanoseconds);
+        return true;
+    }
+
+    private static int LstatNative(string path, out Stat64 result) =>
+        RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? LstatArm64(path, out result)
+            : LstatX64(path, out result);
+
+    private static int FstatNative(int descriptor, out Stat64 result) =>
+        RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? FstatArm64(descriptor, out result)
+            : FstatX64(descriptor, out result);
+
+    private static bool IsNativeApiUnavailable(Exception exception) =>
+        exception is EntryPointNotFoundException or DllNotFoundException or BadImageFormatException;
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "lstat", SetLastError = true)]
+    private static extern int LstatArm64(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        out Stat64 result);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "lstat$INODE64", SetLastError = true)]
+    private static extern int LstatX64(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        out Stat64 result);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "fstat", SetLastError = true)]
+    private static extern int FstatArm64(int descriptor, out Stat64 result);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "fstat$INODE64", SetLastError = true)]
+    private static extern int FstatX64(int descriptor, out Stat64 result);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "open", SetLastError = true)]
+    private static extern int OpenNative(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        int flags);
+}
