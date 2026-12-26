@@ -18,8 +18,9 @@ internal static class ReviewedOpenApiTests
 
     internal static async Task RunAsync(Action<bool, string> check, string testRoot)
     {
-        var root = Path.Combine(testRoot, "reviewed-openapi-" + Guid.NewGuid().ToString("N"));
+        var root = Path.GetFullPath(Path.Combine(testRoot, "reviewed-openapi-" + Guid.NewGuid().ToString("N")));
         Directory.CreateDirectory(root);
+        root = HttpReceiptRecoveryTests.ResolvePhysicalPath(root);
         try
         {
             await VerifyClosedReviewAsync(check, root);

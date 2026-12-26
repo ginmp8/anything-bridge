@@ -313,9 +313,14 @@ internal static class ScopedIntegrationHttpTests
             await WriteGrantsAsync(revokeAfterAuthorizationPath, token,
                 grantA with { Scopes = Array.Empty<ScopedIntegrationBinding>() }, grantB);
             var revocationReachedDispatchCheck = 0;
+            // Clock calls 1 and 2 are bearer authentication and initial scoped authorization;
+            // the replacement must be observed by the subsequent final reauthorization.
             clock.Arm(2, () =>
             {
-                File.Move(revokeAfterAuthorizationPath, grantsPath, overwrite: true);
+                if (OperatingSystem.IsWindows())
+                    File.Replace(revokeAfterAuthorizationPath, grantsPath, destinationBackupFileName: null);
+                else
+                    File.Move(revokeAfterAuthorizationPath, grantsPath, overwrite: true);
                 Interlocked.Exchange(ref revocationReachedDispatchCheck, 1);
             });
             var revokedAfterAuthorization = await clientA.CallToolAsync(repoA.Id, cancellationToken: token);
