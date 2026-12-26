@@ -93,17 +93,24 @@ internal static class GeneratedMcpStdioTests
                 ScopedIntegrationCatalog.DotnetSdkInventoryKind, dotnetPath, dotnetSha,
                 cancellationToken: ct)
                 ?? throw new InvalidOperationException("Could not register the generated .NET scope.");
+            var sdkVersionId = "dotnet-version-fixture";
+            var sdkVersion = await ScopedIntegrationCatalog.RegisterAsync(catalogPath, sdkVersionId,
+                ScopedIntegrationCatalog.DotnetSdkVersionKind, dotnetPath, dotnetSha, cancellationToken: ct)
+                ?? throw new InvalidOperationException("Could not register the generated .NET version scope.");
             check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, ghA.Id, true, ct) &&
                   await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, ghB.Id, true, ct) &&
-                  await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, sdk.Id, true, ct),
+                  await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, sdk.Id, true, ct) &&
+                  await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, sdkVersion.Id, true, ct),
                 "only explicitly enabled typed integrations are available to generated stdio");
 
             var ghContract = RequireContract("gh");
             var dotnetContract = RequireContract("dotnet");
+            var dotnetVersionContract = RequireContract("dotnet-version");
             var tokenA = NewToken();
             var tokenB = NewToken();
             var dotnetToken = NewToken();
-            var tokens = new[] { tokenA, tokenB, dotnetToken };
+            var dotnetVersionToken = NewToken();
+            var tokens = new[] { tokenA, tokenB, dotnetToken, dotnetVersionToken };
             var expiry = DateTimeOffset.UtcNow.AddMinutes(10);
             var stderr = new List<ConcurrentQueue<string>>();
             var runtimePin = await ResolveRuntimeHostPinAsync();
@@ -210,12 +217,30 @@ internal static class GeneratedMcpStdioTests
                         "an unsupported-platform granted dotnet scope is denied before execution");
             }
 
+            await WriteGrantsAsync(grantsPath,
+                [new ClientGrant("stdio-dotnet-version", dotnetVersionToken, expiry, [Bind(sdkVersion)])], ct);
+            var stderrVersion = new ConcurrentQueue<string>();
+            stderr.Add(stderrVersion);
+            {
+                var transport = CreateTransport(runtimePin, assembly, "dotnet-version", sdkVersionId,
+                    catalogPath, grantsPath, root, dotnetVersionToken, stderrVersion);
+                await using var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+                var tools = await client.ListToolsAsync(cancellationToken: ct);
+                var versionResult = await client.CallToolAsync(dotnetVersionContract.ToolName, cancellationToken: ct);
+                if (hasSupportedDotnetHost)
+                    check(HasExactTool(tools, dotnetVersionContract) && IsDotnetVersionSuccess(versionResult, dotnetSha),
+                        "the separate version grant reaches real --version through official MCP stdio");
+                else
+                    check(IsDenied(versionResult, dotnetVersionToken),
+                        "unsupported host denies the version operation before launch");
+            }
+
             var observation = ReadDotnetObservation(Path.Combine(root, "dotnet-observation.json"));
             if (hasSupportedDotnetHost)
-                check(Lines(dotnetCalls).SequenceEqual(["called"]) &&
-                      Lines(dotnetStarts).SequenceEqual(["started"]) &&
+                check(Lines(dotnetCalls).SequenceEqual(["called", "called"]) &&
+                      Lines(dotnetStarts).SequenceEqual(["started", "started"]) &&
                       observation is { Calls: 1, Exact: true, Started: true },
-                    "the supported platform used one exact sanitized --list-sdks invocation through the real runner");
+                    "the supported platform used exact sanitized inventory and version invocations through the real runner");
             else
                 check(Lines(dotnetCalls).Length == 0 && Lines(dotnetStarts).Length == 0 &&
                       observation is { Calls: 0, Exact: false, Started: false },
@@ -230,13 +255,22 @@ internal static class GeneratedMcpStdioTests
                 .DispatchAsync(sdk with { Enabled = true, ExecutablePath = Path.Combine(root, "other-dotnet") }, ct);
             check(wrongPath.IsError is true && wrongPinRunner.Calls == 0,
                 "a nonstandard executable path is rejected before the pinned host process runner");
+            var wrongVersionPin = await new ScopedIntegrationDispatcher(_ => null, dotnetRunner: wrongPinRunner)
+                .DispatchAsync(sdkVersion with { Enabled = true, Sha256 = new string('0', 64) }, ct);
+            var wrongVersionPath = await new ScopedIntegrationDispatcher(_ => null, dotnetRunner: wrongPinRunner)
+                .DispatchAsync(sdkVersion with { Enabled = true, ExecutablePath = Path.Combine(root, "other-dotnet") }, ct);
+            check(wrongVersionPin.IsError is true && wrongVersionPath.IsError is true && wrongPinRunner.Calls == 0,
+                "wrong version-operation digest and host paths are rejected before process launch");
 
-            check(Lines(launcherCleared).SequenceEqual([GhA, GhB, DotnetId]),
+            check(Lines(launcherCleared).SequenceEqual([GhA, GhB, DotnetId, sdkVersionId]),
                 "every fixture launcher consumes and clears its bearer environment before dispatch");
             if (hasSupportedDotnetHost)
             {
                 // Also use the published production CLI parser and default
                 // dispatcher rather than the test-only child for this real host.
+                await WriteGrantsAsync(grantsPath, [
+                    new ClientGrant("stdio-dotnet", dotnetToken, expiry, [Bind(sdk)]),
+                    new ClientGrant("stdio-dotnet-version", dotnetVersionToken, expiry, [Bind(sdkVersion)])], ct);
                 var cliAssembly = Path.GetFullPath(typeof(BridgeCommand).Assembly.Location);
                 var productionStderr = new ConcurrentQueue<string>();
                 stderr.Add(productionStderr);
@@ -247,6 +281,14 @@ internal static class GeneratedMcpStdioTests
                       IsDotnetSuccess(await client.CallToolAsync(dotnetContract.ToolName, cancellationToken: ct),
                           dotnetSha, dotnetToken),
                     "the actual generated production stdio CLI executes the standard platform SDK inventory with a scoped grant");
+                var versionStderr = new ConcurrentQueue<string>();
+                stderr.Add(versionStderr);
+                var versionTransport = CreateTransport(runtimePin, cliAssembly, "dotnet-version", sdkVersionId,
+                    catalogPath, grantsPath, root, dotnetVersionToken, versionStderr, production: true);
+                await using var versionClient = await McpClient.CreateAsync(versionTransport, cancellationToken: ct);
+                check(HasExactTool(await versionClient.ListToolsAsync(cancellationToken: ct), dotnetVersionContract) &&
+                      IsDotnetVersionSuccess(await versionClient.CallToolAsync(dotnetVersionContract.ToolName, cancellationToken: ct), dotnetSha),
+                    "the actual production stdio CLI runs the separately granted version operation");
             }
             check(stderr.All(lines => lines.All(line =>
                     !tokens.Any(secret => line.Contains(secret, StringComparison.Ordinal)))),
@@ -280,7 +322,8 @@ internal static class GeneratedMcpStdioTests
             !File.Exists(Path.Combine(root, "fixture-owner.txt")) ||
             await File.ReadAllTextAsync(Path.Combine(root, "fixture-owner.txt")) != "generated-mcp-stdio-fixture-v1" ||
             (cli == "gh" ? integrationId is not (GhA or GhB) :
-                cli != "dotnet" || integrationId != DotnetId))
+                cli == "dotnet" ? integrationId != DotnetId :
+                cli != "dotnet-version" || integrationId != "dotnet-version-fixture"))
             return 2;
         var pathComparer = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
@@ -306,7 +349,7 @@ internal static class GeneratedMcpStdioTests
         var dotnetRunner = new FixtureDotnetRunner(
             Path.Combine(root, "dotnet-runner-calls.txt"),
             Path.Combine(root, "dotnet-starts.txt"),
-            Path.Combine(root, "dotnet-observation.json"));
+            Path.Combine(root, "dotnet-observation.json"), cli == "dotnet-version" ? "--version" : "--list-sdks");
         try
         {
             await File.AppendAllTextAsync(Path.Combine(root, "launcher-cleared.txt"),
@@ -666,12 +709,19 @@ internal static class GeneratedMcpStdioTests
         GeneratedMcpContract.TryCreate(cli, out var contract) && contract is not null
             ? contract : throw new InvalidOperationException("Generated MCP contract is unavailable.");
 
+    private static bool IsDotnetVersionSuccess(CallToolResult result, string expectedSha) =>
+        result.IsError is not true && result.StructuredContent is { ValueKind: JsonValueKind.Object } value &&
+        value.TryGetProperty("version", out var responseVersion) && responseVersion.GetInt32() == 1 &&
+        value.TryGetProperty("executableSha256", out var sha) && sha.GetString() == expectedSha &&
+        value.TryGetProperty("sdkVersion", out var sdkVersion) &&
+        DotnetSdkSemanticVersion.TryParseSingleLine(sdkVersion.GetString() + "\n", out _);
+
     private sealed record ClientGrant(
         string Id, string Token, DateTimeOffset ExpiresUtc, IReadOnlyList<ScopedIntegrationBinding> Scopes);
 
     private sealed record DotnetObservation(int Calls, bool Exact, bool Started);
 
-    private sealed class FixtureDotnetRunner(string callsPath, string startsPath, string observationPath) : IDotnetSdkProcessRunner
+    private sealed class FixtureDotnetRunner(string callsPath, string startsPath, string observationPath, string expectedArgument = "--list-sdks") : IDotnetSdkProcessRunner
     {
         private readonly DotnetSdkProcessRunner _real = new();
         private int _calls;
@@ -712,7 +762,7 @@ internal static class GeneratedMcpStdioTests
                         comparer.Equals(info.WorkingDirectory, Path.GetDirectoryName(pin.ExecutablePath)) &&
                         !info.UseShellExecute && info.CreateNoWindow &&
                         info.RedirectStandardInput && info.RedirectStandardOutput && info.RedirectStandardError &&
-                        info.ArgumentList.Count == 1 && info.ArgumentList[0] == "--list-sdks" &&
+                        info.ArgumentList.Count == 1 && info.ArgumentList[0] == expectedArgument &&
                         info.Environment.Count == expected.Count &&
                         expected.All(pair => info.Environment.TryGetValue(pair.Key, out var value) &&
                                              string.Equals(value, pair.Value, StringComparison.Ordinal)) &&

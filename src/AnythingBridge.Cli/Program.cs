@@ -12,7 +12,7 @@ if (args.Length > 0 && args[0] == "serve-stdio-generated")
         !GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null ||
         !GeneratedMcpStdio.IsValidConfiguration(cli, integrationId, catalogPath, grantsPath))
     {
-        Console.Error.WriteLine("Usage: anything serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+        Console.Error.WriteLine("Usage: anything serve-stdio-generated <gh|dotnet|dotnet-version|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
         return 2;
     }
 
@@ -506,7 +506,7 @@ namespace AnythingBridge
                     if (string.Equals(cli, "git", StringComparison.Ordinal) ||
                         !GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null)
                     {
-                        await error.WriteLineAsync("Usage: anything generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id>");
+                        await error.WriteLineAsync("Usage: anything generate mcp <gh|dotnet|dotnet-version> | generate mcp git <absolute-schema-registry-file> <schema-id>");
                         return 2;
                     }
 

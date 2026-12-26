@@ -43,6 +43,7 @@ internal static class GeneratedMcpSkillGenerator
         {
             GeneratedMcpKind.GitHubRepositoryMetadata => "Read metadata for the one GitHub.com repository selected and pinned by the local operator.",
             GeneratedMcpKind.DotnetSdkInventory => "List SDKs from the standard Windows or Debian/Linux .NET host pinned by the local operator.",
+            GeneratedMcpKind.DotnetSdkVersion => "Inspect the effective SDK version from the trusted system host directory under a separate explicit grant.",
             GeneratedMcpKind.GitRecentFirstParentCommits => "Read up to five recent first-parent commit IDs from the one local Git repository pinned by the local operator.",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         });

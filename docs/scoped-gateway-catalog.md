@@ -16,13 +16,14 @@ anything gateway-catalog init <absolute-catalog-file> --confirm
 anything gateway-catalog list <absolute-catalog-file>
 anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm
 anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
+anything gateway-catalog register-dotnet-version <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
 anything gateway-catalog enable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog disable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog remove <absolute-catalog-file> <id> --confirm
 ```
 
 Registration checks the selected executable identity without launching it.
-Only the fixed repository metadata and SDK inventory integration kinds
+Only the fixed repository metadata, SDK inventory, and SDK version integration kinds
 are accepted. The .NET operator command checks the standard administrator-managed
 Windows or Debian/Linux host for the current platform; it does not accept a caller-selected executable, project,
 build/test command, arguments, or execution directory. GH registration pins
@@ -37,7 +38,9 @@ grant file are unaffected. A bounded version-1 catalog (32 KiB, at most 16 entri
 The catalog file has exactly `version` and `integrations`; each row has `id`,
 `generation`, `kind`, `enabled`, `executablePath`, and `sha256`, plus
 `account`, `owner`, and `repository` only for `github_repository_metadata`.
-The other recognized kind is `dotnet_sdk_inventory`. No caller argument mapping
+The recognized .NET kinds are `dotnet_sdk_inventory` and `dotnet_sdk_version`;
+they have the same closed six-field catalog row shape but distinct kind,
+generation, fingerprint, and exact client grant. No caller argument mapping
 or additional fields are recognized. File parsing validates descriptor shape,
 not executable bytes or publisher trust. The typed runtime adapters revalidate
 actual executable identity and, for .NET, the supported standard host before

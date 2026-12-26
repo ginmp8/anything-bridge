@@ -62,6 +62,8 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
                     await DispatchGitHubAsync(integration, cancellationToken),
                 ScopedIntegrationCatalog.DotnetSdkInventoryKind =>
                     await DispatchDotnetAsync(integration, cancellationToken),
+                ScopedIntegrationCatalog.DotnetSdkVersionKind =>
+                    await DispatchDotnetVersionAsync(integration, cancellationToken),
                 ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind =>
                     await DispatchGitRecentFirstParentCommitsAsync(integration, cancellationToken),
                 _ => Failed()
@@ -153,6 +155,18 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
         return Success(new DotnetInventoryResponse(1, pin.Sha256, result.Inventory));
     }
 
+    private async Task<CallToolResult> DispatchDotnetVersionAsync(ScopedIntegration integration, CancellationToken cancellationToken)
+    {
+        var standardHost = DotnetSdkHostPin.DefaultHost();
+        if (standardHost is null || integration.Account is not null || integration.Owner is not null || integration.Repository is not null ||
+            !PathEquals(integration.ExecutablePath, standardHost)) return Failed();
+        var pin = await DotnetSdkHostPin.TryCreateAsync(standardHost, integration.Sha256, cancellationToken);
+        if (pin is null) return Failed();
+        var result = await new DotnetSdkVersionProbe(_dotnetRunner).RunAsync(pin, cancellationToken);
+        return result.Succeeded && result.SdkVersion is not null
+            ? Success(new DotnetVersionResponse(1, pin.Sha256, result.SdkVersion)) : Failed();
+    }
+
     private static async Task<CallToolResult> DispatchGitRecentFirstParentCommitsAsync(
         ScopedIntegration integration,
         CancellationToken cancellationToken)
@@ -223,4 +237,6 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
         int Version,
         string ExecutableSha256,
         DotnetSdkInventory Inventory);
+
+    private sealed record DotnetVersionResponse(int Version, string ExecutableSha256, string SdkVersion);
 }

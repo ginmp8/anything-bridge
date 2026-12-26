@@ -5,13 +5,14 @@ namespace AnythingBridge;
 /// <summary>Local operator catalog administration; no command creates a client grant.</summary>
 internal static class ScopedIntegrationCatalogCommands
 {
-    internal const string Usage = "gateway-catalog <init|list|register-gh|register-dotnet|register-git|enable|disable|remove> ...";
+    internal const string Usage = "gateway-catalog <init|list|register-gh|register-dotnet|register-dotnet-version|register-git|enable|disable|remove> ...";
     private const string Help =
         "Usage:\n" +
         "  anything gateway-catalog init <absolute-catalog-file> --confirm\n" +
         "  anything gateway-catalog list <absolute-catalog-file>\n" +
         "  anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm\n" +
         "  anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm\n" +
+        "  anything gateway-catalog register-dotnet-version <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm\n" +
         "  anything gateway-catalog register-git <absolute-catalog-file> <id> <absolute-schema-registry-file> <schema-id> <absolute-repository-root> --confirm\n" +
         "  anything gateway-catalog enable <absolute-catalog-file> <id> --confirm\n" +
         "  anything gateway-catalog disable <absolute-catalog-file> <id> --confirm\n" +
@@ -91,6 +92,20 @@ internal static class ScopedIntegrationCatalogCommands
                     "dotnet_sdk_inventory", pin.ExecutablePath, pin.Sha256, null, null, null, token);
                 if (entry is null)
                     return await DeniedAsync(error);
+                await output.WriteLineAsync(JsonSerializer.Serialize(Describe(entry), JsonOptions));
+                return 0;
+            }
+
+            if (args is ["gateway-catalog", "register-dotnet-version", var versionFile, var versionId, var versionHash, "--confirm"])
+            {
+                if (!ValidDigest(versionHash)) return await InvalidAsync(error);
+                var standardHost = DotnetSdkHostPin.DefaultHost();
+                if (standardHost is null || !DotnetSdkHostPin.IsTrustedResolutionDirectory(Path.GetDirectoryName(standardHost)) ||
+                    await DotnetSdkHostPin.TryCreateAsync(standardHost, versionHash, token) is not { } pin)
+                    return await DeniedAsync(error);
+                var entry = await ScopedIntegrationCatalog.RegisterAsync(versionFile, versionId,
+                    ScopedIntegrationCatalog.DotnetSdkVersionKind, pin.ExecutablePath, pin.Sha256, null, null, null, token);
+                if (entry is null) return await DeniedAsync(error);
                 await output.WriteLineAsync(JsonSerializer.Serialize(Describe(entry), JsonOptions));
                 return 0;
             }

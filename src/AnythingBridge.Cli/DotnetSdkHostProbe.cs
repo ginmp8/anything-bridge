@@ -18,6 +18,29 @@ internal sealed class DotnetSdkHostPin
     internal string ExecutablePath { get; }
     internal string Sha256 { get; }
 
+    internal static bool IsTrustedResolutionDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Path.IsPathFullyQualified(directory)) return false;
+        try
+        {
+            var canonical = Path.GetFullPath(directory);
+            var expected = OperatingSystem.IsLinux() ? "/usr/share/dotnet" :
+                OperatingSystem.IsWindows() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet") : string.Empty;
+            if (expected.Length == 0 || !string.Equals(canonical, expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) return false;
+            var current = new DirectoryInfo(canonical);
+            while (current is not null)
+            {
+                current.Refresh();
+                if (!current.Exists || (current.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                var marker = Path.Combine(current.FullName, "global.json");
+                if (File.Exists(marker) || Directory.Exists(marker)) return false;
+                current = current.Parent;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) { return false; }
+    }
+
     // The public entry point never accepts an executable path. Each supported
     // platform has one reviewed system installation location.
     internal static string? DefaultHost()
@@ -181,6 +204,70 @@ internal sealed record DotnetSdkProbeResult(DotnetSdkInventory? Inventory, strin
     internal bool Succeeded => Inventory is not null && FailureCode is null;
 }
 
+internal sealed record DotnetSdkVersionResult(string? SdkVersion, string? FailureCode)
+{
+    internal bool Succeeded => SdkVersion is not null && FailureCode is null;
+}
+
+/// <summary>Opt-in effective SDK version inspection from the isolated system host directory.</summary>
+internal sealed class DotnetSdkVersionProbe
+{
+    private readonly IDotnetSdkProcessRunner _runner;
+    private readonly TimeSpan _timeout;
+
+    internal DotnetSdkVersionProbe(IDotnetSdkProcessRunner? runner = null, TimeSpan? timeout = null)
+    {
+        _runner = runner ?? new DotnetSdkProcessRunner();
+        _timeout = timeout ?? DotnetSdkHostProbe.DefaultTimeout;
+        if (_timeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout));
+    }
+
+    internal async Task<DotnetSdkVersionResult> RunAsync(DotnetSdkHostPin pin, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(pin);
+        if (!DotnetSdkHostPin.IsTrustedResolutionDirectory(Path.GetDirectoryName(pin.ExecutablePath)))
+            return new(null, "unsafe_resolution_directory");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_timeout);
+        try
+        {
+            if (!await pin.MatchesCurrentAsync(timeout.Token)) return new(null, "executable_changed");
+            var start = DotnetSdkHostProbe.CreateStartInfo(pin, "--version");
+            var capture = await _runner.RunAsync(pin, start, timeout.Token);
+            if (capture.FailureCode is not null)
+                return new(null, capture.FailureCode == "cancelled" ? (cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out") : capture.FailureCode);
+            if (!await pin.MatchesCurrentAsync(timeout.Token)) return new(null, "executable_changed");
+            if (capture.ExitCode != 0) return new(null, "command_failed");
+            if (capture.StandardOutput.Length > DotnetSdkHostProbe.MaximumCapturedCharacters ||
+                capture.StandardError.Length > DotnetSdkHostProbe.MaximumCapturedCharacters) return new(null, "output_limit_exceeded");
+            if (capture.StandardError.Length != 0 || !DotnetSdkSemanticVersion.TryParseSingleLine(capture.StandardOutput, out var version))
+                return new(null, "invalid_version");
+            return new(version, null);
+        }
+        catch (OperationCanceledException) { return new(null, cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out"); }
+    }
+}
+
+internal static class DotnetSdkSemanticVersion
+{
+    internal static bool TryParseSingleLine(string output, out string version)
+    {
+        version = string.Empty;
+        if (output.Length is < 6 or > 128 || output[^1] != '\n' || output.Count(c => c == '\n') != 1) return false;
+        var value = output[..^1];
+        if (value.EndsWith('\r')) value = value[..^1];
+        if (value.Length is < 5 or > 127 || value.Any(c => c > 0x7e || c < 0x21)) return false;
+        var parts = value.Split('-', 2);
+        var numeric = parts[0].Split('.');
+        if (numeric.Length != 3 || numeric.Any(p => p.Length == 0 || p.Length > 9 || p.Any(c => !char.IsAsciiDigit(c)) || p.Length > 1 && p[0] == '0')) return false;
+        if (parts.Length == 2 && (parts[1].Length == 0 || parts[1].Length > 64 ||
+            parts[1].Split('.').Any(p => p.Length == 0 || p.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '-'))))) return false;
+        version = value;
+        return true;
+    }
+}
+
 internal sealed class DotnetSdkHostProbe
 {
     internal const int MaximumCapturedCharacters = 16_384;
@@ -244,6 +331,9 @@ internal sealed class DotnetSdkHostProbe
     }
 
     internal static ProcessStartInfo CreateStartInfo(DotnetSdkHostPin pin)
+        => CreateStartInfo(pin, "--list-sdks");
+
+    internal static ProcessStartInfo CreateStartInfo(DotnetSdkHostPin pin, string fixedArgument)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -258,7 +348,8 @@ internal sealed class DotnetSdkHostProbe
             StandardErrorEncoding = Encoding.UTF8
         };
 
-        startInfo.ArgumentList.Add("--list-sdks");
+        if (fixedArgument is not ("--list-sdks" or "--version")) throw new ArgumentException("Unsupported fixed dotnet operation.", nameof(fixedArgument));
+        startInfo.ArgumentList.Add(fixedArgument);
         startInfo.Environment.Clear();
         startInfo.Environment["DOTNET_ROOT"] = Path.GetDirectoryName(pin.ExecutablePath)!;
         startInfo.Environment["DOTNET_MULTILEVEL_LOOKUP"] = "0";

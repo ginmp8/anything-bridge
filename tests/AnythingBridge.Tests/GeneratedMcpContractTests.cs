@@ -7,9 +7,9 @@ internal static class GeneratedMcpContractTests
 {
     internal static async Task RunAsync(Action<bool, string> check)
     {
-        foreach (var cli in new[] { "gh", "dotnet" })
+        foreach (var cli in new[] { "gh", "dotnet", "dotnet-version" })
         {
-            var canonicalName = cli == "gh" ? "github_repository_metadata" : "dotnet_sdk_inventory";
+            var canonicalName = cli == "gh" ? "github_repository_metadata" : cli == "dotnet" ? "dotnet_sdk_inventory" : "dotnet_sdk_version";
             check(GeneratedMcpContract.TryCreate(cli, out var contract) && contract is not null &&
                   contract.Cli == cli && contract.ToolName == canonicalName,
                 "generator selects only the exact reviewed CLI contract");
@@ -25,7 +25,7 @@ internal static class GeneratedMcpContractTests
             var expectedArguments = cli == "gh"
                 ? new[] { "repo", "view", "github.com/{operatorPinnedOwner}/{operatorPinnedRepository}",
                     "--json", "name,description,url,visibility,isPrivate,defaultBranchRef" }
-                : new[] { "--list-sdks" };
+                : new[] { cli == "dotnet" ? "--list-sdks" : "--version" };
             var invocation = root.GetProperty("fixedInvocation");
             check(exit == 0 && error.ToString().Length == 0 &&
                   root.GetProperty("schemaVersion").GetInt32() == 1 &&
@@ -61,6 +61,11 @@ internal static class GeneratedMcpContractTests
                   !denied.GetProperty("processStderrForwarded").GetBoolean(),
                 "generated structured success and generic denial contracts match the reviewed adapter");
         }
+
+        check(GeneratedMcpContract.TryCreate("dotnet", out var inventory) && inventory is not null &&
+              inventory.ToolName == "dotnet_sdk_inventory" &&
+              JsonDocument.Parse(inventory.ToJson()).RootElement.GetProperty("fixedInvocation").GetProperty("argvTemplate")[0].GetString() == "--list-sdks",
+            "frozen dotnet inventory contract remains exactly --list-sdks after version operation is added");
 
         foreach (var unsupported in new[] { "", "GH", "gh repo view", "dotnet build", "sh", "--help" })
         {

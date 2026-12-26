@@ -9,6 +9,7 @@ internal enum GeneratedMcpKind
 {
     GitHubRepositoryMetadata,
     DotnetSdkInventory,
+    DotnetSdkVersion,
     GitRecentFirstParentCommits
 }
 
@@ -105,6 +106,12 @@ internal sealed class GeneratedMcpContract
         }
         """;
 
+    private const string DotnetVersionOutputSchemaJson = """
+        { "type":"object", "additionalProperties":false, "required":["version","executableSha256","sdkVersion"],
+          "properties": { "version":{"type":"integer","const":1}, "executableSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "sdkVersion":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9.-]+)?$","maxLength":127} } }
+        """;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true
@@ -124,6 +131,7 @@ internal sealed class GeneratedMcpContract
     {
         GeneratedMcpKind.GitHubRepositoryMetadata => "gh",
         GeneratedMcpKind.DotnetSdkInventory => "dotnet",
+        GeneratedMcpKind.DotnetSdkVersion => "dotnet-version",
         GeneratedMcpKind.GitRecentFirstParentCommits => "git",
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
@@ -134,6 +142,7 @@ internal sealed class GeneratedMcpContract
     {
         GeneratedMcpKind.GitHubRepositoryMetadata => "github_repository_metadata",
         GeneratedMcpKind.DotnetSdkInventory => "dotnet_sdk_inventory",
+        GeneratedMcpKind.DotnetSdkVersion => "dotnet_sdk_version",
         GeneratedMcpKind.GitRecentFirstParentCommits => GitHeadProbeMcp.RecentFirstParentCommitsToolName,
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
@@ -149,6 +158,12 @@ internal sealed class GeneratedMcpContract
         if (string.Equals(cli, "dotnet", StringComparison.Ordinal))
         {
             contract = new GeneratedMcpContract(GeneratedMcpKind.DotnetSdkInventory);
+            return true;
+        }
+
+        if (string.Equals(cli, "dotnet-version", StringComparison.Ordinal))
+        {
+            contract = new GeneratedMcpContract(GeneratedMcpKind.DotnetSdkVersion);
             return true;
         }
 
@@ -196,6 +211,7 @@ internal sealed class GeneratedMcpContract
         {
             GeneratedMcpKind.GitHubRepositoryMetadata => "GitHub repository metadata",
             GeneratedMcpKind.DotnetSdkInventory => ".NET SDK inventory",
+            GeneratedMcpKind.DotnetSdkVersion => ".NET effective SDK version",
             GeneratedMcpKind.GitRecentFirstParentCommits => "Recent first-parent Git commits",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         },
@@ -208,6 +224,8 @@ internal sealed class GeneratedMcpContract
             GeneratedMcpKind.DotnetSdkInventory =>
                 "List installed SDKs using the operator-pinned standard Windows dotnet host and fixed --list-sdks operation. " +
                 "This tool accepts no arguments and cannot select a host, path, command, or grant. No shell is used.",
+            GeneratedMcpKind.DotnetSdkVersion =>
+                "Inspect the effective SDK version using the separately pinned standard Windows or Debian/Linux dotnet host from its trusted system directory. This tool accepts no arguments and performs no project operation.",
             GeneratedMcpKind.GitRecentFirstParentCommits =>
                 "Read at most five recent first-parent commit IDs from the single Git repository and standard Git host fixed by the local operator. " +
                 "This tool accepts no arguments and cannot select a revision, repository, executable, command, or flags. No shell is used.",
@@ -218,6 +236,7 @@ internal sealed class GeneratedMcpContract
         {
             GeneratedMcpKind.GitHubRepositoryMetadata => GitHubOutputSchemaJson,
             GeneratedMcpKind.DotnetSdkInventory => DotnetOutputSchemaJson,
+            GeneratedMcpKind.DotnetSdkVersion => DotnetVersionOutputSchemaJson,
             GeneratedMcpKind.GitRecentFirstParentCommits => GitOutputSchemaJson,
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         }),
@@ -227,6 +246,7 @@ internal sealed class GeneratedMcpContract
             {
                 GeneratedMcpKind.GitHubRepositoryMetadata => "GitHub repository metadata",
                 GeneratedMcpKind.DotnetSdkInventory => ".NET SDK inventory",
+                GeneratedMcpKind.DotnetSdkVersion => ".NET effective SDK version",
                 GeneratedMcpKind.GitRecentFirstParentCommits => "Recent first-parent Git commits",
                 _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
             },
@@ -324,6 +344,15 @@ internal sealed class GeneratedMcpContract
             argumentTransport = "ProcessStartInfo.ArgumentList",
             argvTemplate = new[] { "--list-sdks" },
             resourceBinding = "The standard Windows dotnet host pinned by the local operator; no executable path is emitted here.",
+            acceptsCallerArguments = false,
+            usesShell = false
+        },
+        GeneratedMcpKind.DotnetSdkVersion => new
+        {
+            executableSelector = "operator-pinned-standard-windows-or-debian-linux-dotnet-host",
+            argumentTransport = "ProcessStartInfo.ArgumentList",
+            argvTemplate = new[] { "--version" },
+            resourceBinding = "The standard dotnet host pinned by the local operator; working directory is the trusted system host directory with no global.json in its ancestor chain.",
             acceptsCallerArguments = false,
             usesShell = false
         },

@@ -225,7 +225,8 @@ internal static class ScopedIntegrationHttp
     // receives its own descriptor and multi-client contract validation.
     private static bool IsSupportedHttpKind(ScopedIntegration integration) =>
         integration.Kind is ScopedIntegrationCatalog.GitHubRepositoryMetadataKind or
-            ScopedIntegrationCatalog.DotnetSdkInventoryKind;
+            ScopedIntegrationCatalog.DotnetSdkInventoryKind or
+            ScopedIntegrationCatalog.DotnetSdkVersionKind;
 
     private static Tool CreateTool(ScopedIntegration integration) => new()
     {
@@ -237,9 +238,13 @@ internal static class ScopedIntegrationHttp
                 "Read metadata for the exact GitHub repository selected by the local operator. Takes no arguments.",
             ScopedIntegrationCatalog.DotnetSdkInventoryKind =>
                 "Read .NET SDK inventory from the pinned standard host. Takes no arguments.",
+            ScopedIntegrationCatalog.DotnetSdkVersionKind =>
+                "Inspect the effective .NET SDK version using the separately pinned standard host. Takes no arguments.",
             _ => "Read the operator-selected integration. Takes no arguments."
         },
         InputSchema = EmptyObjectSchema,
+        OutputSchema = integration.Kind == ScopedIntegrationCatalog.DotnetSdkVersionKind
+            ? DotnetVersionOutputSchema : null,
         Annotations = new ToolAnnotations
         {
             ReadOnlyHint = true,
@@ -266,6 +271,17 @@ internal static class ScopedIntegrationHttp
     {
         using var document = JsonDocument.Parse("{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}");
         return document.RootElement.Clone();
+    }
+
+    private static JsonElement DotnetVersionOutputSchema
+    {
+        get
+        {
+            using var document = JsonDocument.Parse("""
+                {"type":"object","additionalProperties":false,"required":["version","executableSha256","sdkVersion"],"properties":{"version":{"type":"integer","const":1},"executableSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"sdkVersion":{"type":"string","pattern":"^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[A-Za-z0-9.-]+)?$","maxLength":127}}}
+                """);
+            return document.RootElement.Clone();
+        }
     }
 
     private static bool TryGetDistinctLocalPaths(string? catalogPath, string? grantsPath,

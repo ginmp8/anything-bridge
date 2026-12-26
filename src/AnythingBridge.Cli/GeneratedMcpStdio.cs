@@ -194,6 +194,8 @@ internal static class GeneratedMcpStdio
             ScopedIntegrationCatalog.GitHubRepositoryMetadataKind,
         GeneratedMcpKind.DotnetSdkInventory =>
             ScopedIntegrationCatalog.DotnetSdkInventoryKind,
+        GeneratedMcpKind.DotnetSdkVersion =>
+            ScopedIntegrationCatalog.DotnetSdkVersionKind,
         GeneratedMcpKind.GitRecentFirstParentCommits =>
             ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
         _ => null

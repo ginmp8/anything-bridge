@@ -12,7 +12,7 @@ Use only for the generator contracts visible in current `anything --help`. Read 
 ## Supported workflow
 
 - `generate mcp gh` emits the fixed `github_repository_metadata` descriptor.
-- `generate mcp dotnet` emits the fixed `dotnet_sdk_inventory` descriptor. Actual invocation is supported only on the pinned standard Windows or Debian/Linux .NET host.
+- `generate mcp dotnet` emits the unchanged fixed `dotnet_sdk_inventory` descriptor. `generate mcp dotnet-version` emits the distinct closed `dotnet_sdk_version` descriptor using only fixed `--version`; invocation requires its separately registered, enabled catalog generation and exact client grant.
 - `generate mcp git <absolute-schema-registry-file> <schema-id>` accepts only a reviewed version 1 `git rev-list` schema for standard Git. The typed tool is `git_recent_first_parent_commits`, with fixed `HEAD`, first-parent traversal, and a maximum of five commit IDs.
 - Treat each output as version 1 inventory-only JSON with a closed, empty caller input schema. It is not an executable manifest, grant, or client configuration.
 - For service operation, separately register the exact typed integration, explicitly enable it, and configure a distinct scoped grant for the intended local client. Follow [catalog and grants](../../docs/scoped-gateway-catalog.md); never broaden a binding to make a test pass.
@@ -23,4 +23,4 @@ The fixed generated server reconstructs known descriptors from code. It does not
 
 ## Versions and limits
 
-Generated descriptor contract version is 1. Git schema registry version is 1. Tool names and adapter mappings are fixed by this source snapshot; their format versions are not a release/version guarantee. Standard Git first-parent read is available on supported Linux x64/arm64 and Windows hosts; .NET SDK inventory is available only from the standard Windows or Debian/Linux host. Other platforms fail closed. Read the contract for exact pin, path, grant, output, and residual race limits.
+Generated descriptor contract version is 1. Git schema registry version is 1. Tool names and adapter mappings are fixed by this source snapshot; their format versions are not a release/version guarantee. Standard Git first-parent read is available on supported Linux x64/arm64 and Windows hosts; .NET SDK inventory and the separately granted .NET version inspection are available only from the standard Windows or Debian/Linux host. Other platforms fail closed. Read the contract for exact pin, path, grant, output, and residual race limits.

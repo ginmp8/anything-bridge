@@ -4,7 +4,7 @@
 for one exact capability name. It reads only that explicitly supplied catalog,
 validates it with the existing scoped catalog reader, and checks the selected
 entry's pinned executable identity using the existing adapter pin readers.
-Supported names are `github_repository_metadata`, `dotnet_sdk_inventory`, and
+Supported names are `github_repository_metadata`, `dotnet_sdk_inventory`, `dotnet_sdk_version`, and
 `git_recent_first_parent_commits`.
 
 A unique enabled exact entry is reported as a `candidate` with reason

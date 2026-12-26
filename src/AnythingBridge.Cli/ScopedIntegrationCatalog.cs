@@ -18,6 +18,7 @@ internal static class ScopedIntegrationCatalog
 {
     internal const string GitHubRepositoryMetadataKind = "github_repository_metadata";
     internal const string DotnetSdkInventoryKind = "dotnet_sdk_inventory";
+    internal const string DotnetSdkVersionKind = "dotnet_sdk_version";
     internal const string GitRecentFirstParentCommitsKind = "git_recent_first_parent_commits";
     internal const int MaximumIntegrations = 16;
     private const int MaximumBytes = 32 * 1024;
@@ -230,6 +231,7 @@ internal static class ScopedIntegrationCatalog
             GitHubRepositoryMetadataKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256",
                 "account", "owner", "repository"],
             DotnetSdkInventoryKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256"],
+            DotnetSdkVersionKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256"],
             GitRecentFirstParentCommitsKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256",
                 "repositoryRoot", "schemaId", "schemaSha256"],
             _ => []
@@ -278,7 +280,7 @@ internal static class ScopedIntegrationCatalog
     {
         integration = null;
         if (!IsValidId(id) || generation == Guid.Empty ||
-            kind is not (GitHubRepositoryMetadataKind or DotnetSdkInventoryKind or GitRecentFirstParentCommitsKind) ||
+            kind is not (GitHubRepositoryMetadataKind or DotnetSdkInventoryKind or DotnetSdkVersionKind or GitRecentFirstParentCommitsKind) ||
             !TryGetCanonicalExecutablePath(kind, executablePath, out var canonicalPath) ||
             sha256 is not { Length: 64 } || !sha256.All(Uri.IsHexDigit))
             return false;
@@ -333,6 +335,7 @@ internal static class ScopedIntegrationCatalog
             {
                 GitHubRepositoryMetadataKind => OperatingSystem.IsWindows() ? "gh.exe" : "gh",
                 DotnetSdkInventoryKind => OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet",
+                DotnetSdkVersionKind => OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet",
                 GitRecentFirstParentCommitsKind => OperatingSystem.IsWindows() ? "git.exe" : "git",
                 _ => string.Empty
             };

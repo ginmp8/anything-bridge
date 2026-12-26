@@ -67,6 +67,23 @@ internal static class DotnetSdkHostProbeTests
                 !startInfo.Environment.ContainsKey("PATH") && startInfo.WorkingDirectory == Path.GetDirectoryName(executable),
                 "probe uses exact --list-sdks arguments, no shell, and a sanitized environment");
 
+            check(DotnetSdkSemanticVersion.TryParseSingleLine("10.0.201\n", out var parsedVersion) && parsedVersion == "10.0.201" &&
+                  DotnetSdkSemanticVersion.TryParseSingleLine("10.0.201-rc.1\r\n", out _) &&
+                  !DotnetSdkSemanticVersion.TryParseSingleLine("10.0.201\nextra\n", out _) &&
+                  !DotnetSdkSemanticVersion.TryParseSingleLine("10.0.201\n\n", out _) &&
+                  !DotnetSdkSemanticVersion.TryParseSingleLine("10.0\n", out _) &&
+                  !DotnetSdkSemanticVersion.TryParseSingleLine("10.0.201-" + new string('x', 65) + "\n", out _) &&
+                  !DotnetSdkSemanticVersion.TryParseSingleLine("10.0.201\npath\n", out _),
+                "version parser accepts one bounded semantic version line and rejects extra output");
+            var deniedVersionRunner = new FixtureRunner((_, _) => throw new InvalidOperationException("Untrusted resolution directory must never launch."));
+            var deniedVersion = await new DotnetSdkVersionProbe(deniedVersionRunner).RunAsync(pin);
+            check(deniedVersion.FailureCode == "unsafe_resolution_directory" && deniedVersionRunner.Calls == 0,
+                "version probe rejects a nonstandard caller directory before starting the process");
+            var versionStart = DotnetSdkHostProbe.CreateStartInfo(pin, "--version");
+            check(versionStart.ArgumentList.SequenceEqual(["--version"]) &&
+                  versionStart.WorkingDirectory == Path.GetDirectoryName(executable) && !versionStart.Environment.ContainsKey("PATH"),
+                "version probe uses only fixed --version with the pinned host directory and sanitized environment");
+
             var timeoutRunner = new FixtureRunner(async (_, token) =>
             {
                 await Task.Delay(Timeout.InfiniteTimeSpan, token);

@@ -21,11 +21,12 @@ generated file and turn it into commands.
 | --- | --- | --- |
 | `gh` | `github_repository_metadata` | Fixed `gh repo view github.com/<owner>/<repo> --json name,description,url,visibility,isPrivate,defaultBranchRef`; the executable, account and repository are exact operator-selected pins. |
 | `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard Windows or Debian/Linux host (`/usr/share/dotnet/dotnet` on Linux). |
+| `dotnet-version` | `dotnet_sdk_version` | Fixed `dotnet --version`, from the separately registered standard host, with the working directory fixed to its trusted system directory and `global.json` absent throughout that directory's ancestor chain. |
 | `git` plus a reviewed registry record for `rev-list` | `git_recent_first_parent_commits` | Existing typed `GitHeadProbe` adapter runs fixed `git -C <pinned-root> --no-pager --no-optional-locks rev-list --first-parent --max-count=5 HEAD --` with the standard Git host. |
 
 The scoped generated .NET adapter accepts only the reviewed standard host for
 the current Windows or Debian/Linux platform. Unsupported platforms fail
-before process start. The operation remains the fixed `--list-sdks` inventory.
+before process start. The `dotnet` operation remains the fixed `--list-sdks` inventory. `dotnet-version` is a distinct opt-in contract, catalog kind, generation, and grant. Its closed output contains `version`, `executableSha256`, and `sdkVersion`; it reports the SDK selected by the pinned host from the trusted system directory and does not claim project-effective resolution.
 
 All three operations take **no caller arguments**. Nested flags like `repo`
 or `owner`, unexpected properties, arbitrary command names, unsupported
@@ -87,7 +88,7 @@ Configure the launcher to run this command (replace the placeholders, but
 never put the token on the command line):
 
 ```text
-anything serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+anything serve-stdio-generated <gh|dotnet|dotnet-version|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
 ```
 
 The launcher starts one local SDK stdio process. The CLI consumes its

@@ -103,9 +103,14 @@ internal static class ScopedIntegrationHttpTests
             ScopedIntegrationCatalog.DotnetSdkInventoryKind, dotnetPath, dotnetSha,
             cancellationToken: token)
             ?? throw new InvalidOperationException("Could not register the typed .NET inventory scope.");
+        var sdkVersionB = await ScopedIntegrationCatalog.RegisterAsync(catalogPath, "sdk-version-b",
+            ScopedIntegrationCatalog.DotnetSdkVersionKind, dotnetPath, dotnetSha, cancellationToken: token)
+            ?? throw new InvalidOperationException("Could not register the typed .NET version scope.");
         check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, repoA.Id, true, token) &&
               await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, repoB.Id, true, token) &&
               await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, sdkB.Id, true, token),
+            "only explicitly enabled catalog entries can appear at the gateway");
+        check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, sdkVersionB.Id, true, token),
             "only explicitly enabled catalog entries can appear at the gateway");
 
         var executableA = GhExecutableIdentity.TryCreate(await GhDiscovery.InspectAsync(ghPath, token)).Value
@@ -174,7 +179,7 @@ internal static class ScopedIntegrationHttpTests
         var clock = new LifecycleClock(DateTimeOffset.UtcNow);
         var expiry = clock.GetUtcNow().AddMinutes(10);
         var grantA = new ClientGrant("client-a", tokenA, expiry, [Bind(repoA)]);
-        var grantB = new ClientGrant("client-b", tokenB, expiry, [Bind(repoB), Bind(sdkB)]);
+        var grantB = new ClientGrant("client-b", tokenB, expiry, [Bind(repoB), Bind(sdkB), Bind(sdkVersionB)]);
         var grantC = new ClientGrant("client-c", tokenC, expiry, [Bind(repoB)]);
         await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
 
@@ -206,7 +211,7 @@ internal static class ScopedIntegrationHttpTests
                 "two independently authenticated official SDK clients negotiate the real endpoint");
             var toolsA = await clientA.ListToolsAsync(cancellationToken: token);
             var toolsB = await clientB.ListToolsAsync(cancellationToken: token);
-            check(HasOnlyTools(toolsA, "repo-a") && HasOnlyTools(toolsB, "repo-b", "sdk-b"),
+            check(HasOnlyTools(toolsA, "repo-a") && HasOnlyTools(toolsB, "repo-b", "sdk-b", "sdk-version-b"),
                 "each live SDK list contains only its separately granted typed integration IDs");
 
             var aFirst = await clientA.CallToolAsync("repo-a", cancellationToken: token);
@@ -227,6 +232,9 @@ internal static class ScopedIntegrationHttpTests
             var guessedDotnet = await clientA.CallToolAsync("sdk-b", cancellationToken: token);
             check(IsGenericDenial(guessedDotnet) && Volatile.Read(ref ghStarts) == 2 && dotnetRunner.Calls == 0,
                 "A cannot guess B's .NET integration ID or invoke its adapter");
+            var guessedVersion = await clientA.CallToolAsync("sdk-version-b", cancellationToken: token);
+            check(IsGenericDenial(guessedVersion) && dotnetRunner.Calls == 0,
+                "the separately registered version scope is invisible and denied without its exact client grant");
 
             using (var rawHttp = new HttpClient(new HttpClientHandler
                    { UseProxy = false, AllowAutoRedirect = false, UseCookies = false }))
@@ -244,12 +252,29 @@ internal static class ScopedIntegrationHttpTests
                 var sdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
                 check(IsDotnetSuccess(sdk, dotnetSha) && dotnetRunner.HasOnlyFixedRealInvocation,
                     "B executes only the pinned standard platform dotnet --list-sdks host and returns its hashed inventory");
+                var version = await clientB.CallToolAsync("sdk-version-b", cancellationToken: token);
+                check(IsDotnetVersionSuccess(version, dotnetSha) && dotnetRunner.HasExactVersionInvocation,
+                    "the separately granted version operation uses the real pinned host through official HTTP MCP and reports one semantic SDK version");
+                var versionArgs = await clientB.CallToolAsync("sdk-version-b",
+                    new Dictionary<string, object?> { ["workingDirectory"] = "/project", ["args"] = new[] { "build" } },
+                    cancellationToken: token);
+                check(IsGenericDenial(versionArgs) && dotnetRunner.Calls == 2,
+                    "caller-supplied path and argument fields are rejected before another version process starts");
+                grantB = grantB with { Scopes = [Bind(repoB), Bind(sdkB)] };
+                await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
+                var revokedVersion = await clientB.CallToolAsync("sdk-version-b", cancellationToken: token);
+                check(IsGenericDenial(revokedVersion) && dotnetRunner.Calls == 2,
+                    "revoking only the version scope blocks its later dispatch");
             }
             else
             {
                 var deniedSdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
                 check(IsGenericDenial(deniedSdk) && dotnetRunner.Calls == 0,
                     "unsupported-host dotnet descriptor is denied before any process launch");
+                check(IsGenericDenial(await clientB.CallToolAsync("sdk-version-b", cancellationToken: token)) && dotnetRunner.Calls == 0,
+                    "unsupported-host .NET version descriptor is denied without launching");
+                grantB = grantB with { Scopes = [Bind(repoB), Bind(sdkB)] };
+                await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
             }
 
             // Same ID and same generation, but the catalog changes the pinned
@@ -371,8 +396,8 @@ internal static class ScopedIntegrationHttpTests
                 "new generation requires its own grant and still reaches the real validated adapter");
 
             if (hasSupportedDotnetHost)
-                check(dotnetRunner.Calls == 1 && dotnetRunner.HasOnlyFixedRealInvocation,
-                    "the .NET runner executed exactly one fixed real standard-host inventory call");
+                check(dotnetRunner.Calls == 2 && dotnetRunner.HasExactVersionInvocation,
+                    "the .NET runner executed exactly the separately granted inventory and version operations");
             else
                 check(dotnetRunner.Calls == 0,
                     "the unsupported-host test never launches its inert .NET descriptor");
@@ -552,6 +577,13 @@ internal static class ScopedIntegrationHttpTests
         inventory.TryGetProperty("source", out var source) && source.GetString() == "dotnet --list-sdks" &&
         inventory.TryGetProperty("sdks", out var sdks) && sdks.ValueKind == JsonValueKind.Array &&
         sdks.GetArrayLength() > 0;
+
+    private static bool IsDotnetVersionSuccess(CallToolResult result, string expectedSha) =>
+        result.IsError is not true && result.StructuredContent is { ValueKind: JsonValueKind.Object } value &&
+        value.TryGetProperty("version", out var version) && version.GetInt32() == 1 &&
+        value.TryGetProperty("executableSha256", out var pin) && pin.GetString() == expectedSha &&
+        value.TryGetProperty("sdkVersion", out var sdkVersion) &&
+        DotnetSdkSemanticVersion.TryParseSingleLine(sdkVersion.GetString() + "\n", out _);
 
     private static bool IsGenericDenial(CallToolResult result) =>
         result.IsError is true && result.StructuredContent is null &&
@@ -743,13 +775,14 @@ internal static class ScopedIntegrationHttpTests
         private int _exact = 1;
         internal int Calls => Volatile.Read(ref _calls);
         internal bool HasOnlyFixedRealInvocation => Calls == 1 && Volatile.Read(ref _exact) == 1;
+        internal bool HasExactVersionInvocation => Calls == 2 && Volatile.Read(ref _exact) == 1;
 
         public async Task<DotnetSdkProcessCapture> RunAsync(
             DotnetSdkHostPin pin,
             ProcessStartInfo startInfo,
             CancellationToken cancellationToken)
         {
-            Interlocked.Increment(ref _calls);
+            var call = Interlocked.Increment(ref _calls);
             var comparer = OperatingSystem.IsWindows()
                 ? StringComparer.OrdinalIgnoreCase
                 : StringComparer.Ordinal;
@@ -777,7 +810,7 @@ internal static class ScopedIntegrationHttpTests
                         comparer.Equals(startInfo.WorkingDirectory, Path.GetDirectoryName(pin.ExecutablePath)) &&
                         !startInfo.UseShellExecute && startInfo.CreateNoWindow && startInfo.RedirectStandardInput &&
                         startInfo.RedirectStandardOutput && startInfo.RedirectStandardError &&
-                        startInfo.ArgumentList.Count == 1 && startInfo.ArgumentList[0] == "--list-sdks" &&
+                        startInfo.ArgumentList.Count == 1 && startInfo.ArgumentList[0] == (call == 1 ? "--list-sdks" : "--version") && call <= 2 &&
                         startInfo.Environment.Count == expectedEnvironment.Count &&
                         expectedEnvironment.All(pair => startInfo.Environment.TryGetValue(pair.Key, out var value) &&
                                                         string.Equals(value, pair.Value, StringComparison.Ordinal));

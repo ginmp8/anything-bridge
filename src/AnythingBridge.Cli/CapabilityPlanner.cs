@@ -20,7 +20,7 @@ internal static class CapabilityPlanner
         WriteIndented = true
     };
 
-    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|git_recent_first_parent_commits> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]";
+    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -270,6 +270,9 @@ internal static class CapabilityPlanner
             }
             case ScopedIntegrationCatalog.DotnetSdkInventoryKind:
                 return await DotnetSdkHostPin.TryCreateAsync(entry.ExecutablePath, entry.Sha256, cancellationToken) is not null;
+            case ScopedIntegrationCatalog.DotnetSdkVersionKind:
+                return DotnetSdkHostPin.IsTrustedResolutionDirectory(Path.GetDirectoryName(entry.ExecutablePath)) &&
+                    await DotnetSdkHostPin.TryCreateAsync(entry.ExecutablePath, entry.Sha256, cancellationToken) is not null;
             case ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind:
             {
                 var current = await GitExecutablePin.TryCreateDefaultHostAsync(entry.Sha256, cancellationToken);
@@ -286,6 +289,7 @@ internal static class CapabilityPlanner
         {
             ScopedIntegrationCatalog.GitHubRepositoryMetadataKind => (ScopedIntegrationCatalog.GitHubRepositoryMetadataKind, "gh"),
             ScopedIntegrationCatalog.DotnetSdkInventoryKind => (ScopedIntegrationCatalog.DotnetSdkInventoryKind, "dotnet"),
+            ScopedIntegrationCatalog.DotnetSdkVersionKind => (ScopedIntegrationCatalog.DotnetSdkVersionKind, "dotnet-version"),
             ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind => (ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, "git"),
             _ => (string.Empty, string.Empty)
         };
