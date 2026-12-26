@@ -54,16 +54,26 @@ public static class GhCommandInspector
         using var inspectionBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         inspectionBudget.CancelAfter(InspectionTimeout);
         var inspectionToken = inspectionBudget.Token;
+        InspectionLocation location;
+        try
+        {
+            location = InspectionLocation.Create();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return Failure("isolation_unavailable");
+        }
+        using var ownedLocation = location;
         GhCommandReview Failed(string failure) => Failure(
             failure == "cancelled" && inspectionBudget.IsCancellationRequested && !cancellationToken.IsCancellationRequested
                 ? "timed_out"
                 : failure);
 
-        var version = await RunVersionAsync(executable, 0, processStarter, beforeValidation, inspectionToken);
+        var version = await RunVersionAsync(executable, location.Path, 0, processStarter, beforeValidation, inspectionToken);
         if (version.Failure is not null)
             return Failed(version.Failure);
 
-        var help = await RunHelpAsync(executable, 1, processStarter, beforeValidation, inspectionToken);
+        var help = await RunHelpAsync(executable, location.Path, 1, processStarter, beforeValidation, inspectionToken);
         if (help.Failure is not null)
             return Failed(help.Failure);
 
@@ -120,7 +130,7 @@ public static class GhCommandInspector
             if (parent is null || !parent.PathMatches || !parent.CommandTreeComplete ||
                 !parent.Commands.Any(command => command.Name == name))
                 continue;
-            var captured = await RunFixedHelpAsync(executable, preferred, stepIndex++, processStarter,
+            var captured = await RunFixedHelpAsync(executable, location.Path, preferred, stepIndex++, processStarter,
                 beforeValidation, inspectionToken);
             if (captured.Failure is not null)
                 return Failed(captured.Failure);
@@ -136,7 +146,7 @@ public static class GhCommandInspector
                 return Failed(cancellationToken.IsCancellationRequested ? "cancelled" : "timed_out");
 
             // Only strict command names parsed from recognized built-in sections reach this fixed --help path.
-            var target = await RunFixedHelpAsync(executable, item.Path, stepIndex++, processStarter,
+            var target = await RunFixedHelpAsync(executable, location.Path, item.Path, stepIndex++, processStarter,
                 beforeValidation, inspectionToken);
             if (target.Failure is not null)
                 return Failed(target.Failure);
@@ -152,16 +162,16 @@ public static class GhCommandInspector
         return CreateReview(executable, version.Output!, help.Output!, inventory, discoveryDiagnostics);
     }
 
-    internal static ProcessStartInfo CreateVersionStartInfo(GhExecutableIdentity executable)
+    internal static ProcessStartInfo CreateVersionStartInfo(GhExecutableIdentity executable, string inspectionDirectory)
     {
-        var startInfo = CreateBaseStartInfo(executable);
+        var startInfo = CreateBaseStartInfo(executable, inspectionDirectory);
         startInfo.ArgumentList.Add("version");
         return startInfo;
     }
 
-    internal static ProcessStartInfo CreateHelpStartInfo(GhExecutableIdentity executable)
+    internal static ProcessStartInfo CreateHelpStartInfo(GhExecutableIdentity executable, string inspectionDirectory)
     {
-        var startInfo = CreateBaseStartInfo(executable);
+        var startInfo = CreateBaseStartInfo(executable, inspectionDirectory);
         startInfo.ArgumentList.Add("help");
         return startInfo;
     }
@@ -276,12 +286,12 @@ public static class GhCommandInspector
 
     private static bool IsCommandName(string name) => GhHelpInventory.IsCommandName(name);
 
-    private static ProcessStartInfo CreateBaseStartInfo(GhExecutableIdentity executable)
+    private static ProcessStartInfo CreateBaseStartInfo(GhExecutableIdentity executable, string inspectionDirectory)
     {
         var startInfo = new ProcessStartInfo
         {
             FileName = executable.ExecutablePath,
-            WorkingDirectory = Path.GetTempPath(),
+            WorkingDirectory = inspectionDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -301,27 +311,36 @@ public static class GhCommandInspector
         startInfo.Environment["GH_PROMPT_DISABLED"] = "1";
         startInfo.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
         startInfo.Environment["NO_COLOR"] = "1";
+        startInfo.Environment["GH_CONFIG_DIR"] = Path.Combine(inspectionDirectory, "gh-config");
+        startInfo.Environment["HOME"] = inspectionDirectory;
+        startInfo.Environment["XDG_CONFIG_HOME"] = Path.Combine(inspectionDirectory, "xdg-config");
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.Environment["USERPROFILE"] = inspectionDirectory;
+            startInfo.Environment["APPDATA"] = System.IO.Path.Combine(inspectionDirectory, "appdata");
+            startInfo.Environment["LOCALAPPDATA"] = System.IO.Path.Combine(inspectionDirectory, "localappdata");
+        }
         return startInfo;
     }
 
     private static Task<InspectionCapture> RunVersionAsync(
-        GhExecutableIdentity executable, int stepIndex, Func<Process, bool> processStarter,
+        GhExecutableIdentity executable, string inspectionDirectory, int stepIndex, Func<Process, bool> processStarter,
         Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
-        var process = new Process { StartInfo = CreateVersionStartInfo(executable) };
+        var process = new Process { StartInfo = CreateVersionStartInfo(executable, inspectionDirectory) };
         return StartAndCaptureAsync(process, executable, stepIndex, processStarter, beforeValidation, cancellationToken);
     }
 
     private static Task<InspectionCapture> RunHelpAsync(
-        GhExecutableIdentity executable, int stepIndex, Func<Process, bool> processStarter,
+        GhExecutableIdentity executable, string inspectionDirectory, int stepIndex, Func<Process, bool> processStarter,
         Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
-        var process = new Process { StartInfo = CreateHelpStartInfo(executable) };
+        var process = new Process { StartInfo = CreateHelpStartInfo(executable, inspectionDirectory) };
         return StartAndCaptureAsync(process, executable, stepIndex, processStarter, beforeValidation, cancellationToken);
     }
 
     private static Task<InspectionCapture> RunFixedHelpAsync(
-        GhExecutableIdentity executable, string path, int stepIndex, Func<Process, bool> processStarter,
+        GhExecutableIdentity executable, string inspectionDirectory, string path, int stepIndex, Func<Process, bool> processStarter,
         Action<int>? beforeValidation, CancellationToken cancellationToken)
     {
         var components = path.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -329,7 +348,7 @@ public static class GhCommandInspector
             components.Any(component => !IsCommandName(component)))
             return Task.FromResult(InspectionCapture.Failed("invalid_help_path"));
 
-        var startInfo = CreateBaseStartInfo(executable);
+        var startInfo = CreateBaseStartInfo(executable, inspectionDirectory);
         foreach (var component in components)
             startInfo.ArgumentList.Add(component);
         startInfo.ArgumentList.Add("--help");
@@ -468,4 +487,67 @@ public static class GhCommandInspector
     }
 
     private sealed class OutputLimitException : Exception;
+
+    private sealed class InspectionLocation : IDisposable
+    {
+        private readonly string _marker;
+        private readonly string _ownershipToken;
+        public string Path { get; }
+
+        private InspectionLocation(string path, string marker, string ownershipToken) =>
+            (Path, _marker, _ownershipToken) = (path, marker, ownershipToken);
+
+        public static InspectionLocation Create()
+        {
+            var directory = Directory.CreateTempSubdirectory("anythingbridge-gh-inspect-");
+            var path = directory.FullName;
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                    FileSystemAclExtensions.SetAccessControl(directory, HttpClientGrantStore.CreatePrivateDirectorySecurity());
+                else
+                    File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                var token = Guid.NewGuid().ToString("N");
+                var marker = System.IO.Path.Combine(path, ".anythingbridge-owner");
+                using (var stream = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    stream.Write(Encoding.ASCII.GetBytes(token));
+                return new(path, marker, token);
+            }
+            catch
+            {
+                // Allocation was atomic. Before any child starts, only remove the empty owned directory.
+                try { Directory.Delete(path, recursive: false); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (!Directory.Exists(Path) || (File.GetAttributes(Path) & FileAttributes.ReparsePoint) != 0 ||
+                    !File.Exists(_marker) || (File.GetAttributes(_marker) & FileAttributes.ReparsePoint) != 0 ||
+                    new FileInfo(_marker).Length != _ownershipToken.Length)
+                    return;
+                // Bound and attest the cleanup marker, do not follow a final link or read an arbitrary file.
+                using (var marker = OperatingSystem.IsLinux() ? LinuxRegularFile.OpenRead(_marker)
+                    : OperatingSystem.IsWindows() && WindowsRegularFile.TryGetIdentity(_marker, out var identity)
+                        ? WindowsRegularFile.OpenRead(_marker, identity)
+                        : !OperatingSystem.IsWindows() ? new FileStream(_marker, FileMode.Open, FileAccess.Read, FileShare.Read)
+                        : throw new IOException("Inspection ownership marker is not a regular file."))
+                {
+                    if (marker.Length != _ownershipToken.Length) return;
+                    Span<byte> bytes = stackalloc byte[32];
+                    marker.ReadExactly(bytes);
+                    if (!bytes.SequenceEqual(Encoding.ASCII.GetBytes(_ownershipToken))) return;
+                }
+                Directory.Delete(Path, recursive: true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                // Never mask the inspection result or broaden cleanup after an ownership or deletion failure.
+            }
+        }
+    }
 }

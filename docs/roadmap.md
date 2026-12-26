@@ -38,7 +38,7 @@ identified as a document or source inspection.
 | #4 | GhDiscovery | PATH limits, non-executable files on Unix, fingerprint changes | Filesystem race between verification and start |
 | #5 | Registry | Concurrent saves and v1 read with v2 export | Multi-process recovery and lifecycle validation |
 | #6 | RepositoryMetadataPolicy and HttpClientGrants | Client, repository and executable scope, revocation before dispatch, expired HTTP client | Operator grant management and pairing |
-| #7 | GhCommandInspector and GhHelpInventory | Bounded nested built-in help inventory, typed syntax fixtures, provenance, drift checks, and review-only authority | Compatibility evidence across gh versions; aliases and extensions remain excluded |
+| #7 | GhCommandInspector and GhHelpInventory | Bounded nested built-in help inventory, typed syntax fixtures, provenance, drift checks, review-only authority, disposable isolated config; [real gh help probe](command-schema-inventory.md#real-github-cli-help-probe) covers gh 2.108.0 on Debian | Additional versions/platforms, inventory truncation and manual review of ambiguous syntax; aliases and extensions remain excluded |
 | #8 | Fixed GH, .NET, Git and help runners | Structured arguments and scoped environments, bounded wait on cancellation or output fault even with uncooperative pipes, live-leader process-tree cleanup | Strong containment after leader exit across platforms and remaining isolation/resource-limit evidence |
 | #9 | TrustedGhProfile and repo-view | Account mismatch denied, lookalike response host rejected | Repeat authorized live read with recorded versions |
 | #10 | ScopedStdio | SDK client lists one tool, rejects scope change and dispatches once | Independent client acceptance on a clean installation |

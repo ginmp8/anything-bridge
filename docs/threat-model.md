@@ -37,6 +37,17 @@ inspection and active-profile reads before dispatch. These are cooperative
 cancellation checks, not guarantees that every underlying filesystem call
 returns immediately.
 
+Every gh help inspection creates one fresh disposable directory under the OS
+temporary root and uses it for all version/help working directories, `GH_CONFIG_DIR`,
+`HOME`, and `XDG_CONFIG_HOME`; Windows also receives isolated `USERPROFILE`,
+`APPDATA`, and `LOCALAPPDATA`. The process environment is cleared before these
+fixed values are set. The inspector does not supply or copy the user's account,
+credentials, configuration, aliases, or extensions. This is configuration
+isolation, not a general subprocess filesystem sandbox. Cleanup targets only
+the atomically allocated, private directory with its bounded ownership marker;
+if ownership cannot be checked or bounded child cleanup fails, it must not
+broaden removal. Captured help remains review-only and grants no authorization.
+
 The final check narrows the check-to-launch window; it does not eliminate it.
 The inspected stream is closed before the OS launches the executable by its
 pathname. A same-user or privileged process may change the file, parent

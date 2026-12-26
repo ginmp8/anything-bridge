@@ -61,6 +61,45 @@ if (args is ["slow", "--help"])
     return 0;
 }
 
+if (args is ["--real-gh-inspection-e2e", var ghExecutable, var ghSha256])
+{
+    // Explicit opt-in real help/version probe; never touches the user's registry or GH config.
+    if (!Path.IsPathFullyQualified(ghExecutable) || ghSha256.Length != 64 || ghSha256.Any(ch => !Uri.IsHexDigit(ch)))
+        return 2;
+    using var ghDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+    var ghIdentity = GhExecutableIdentity.TryCreate(await GhDiscovery.InspectAsync(ghExecutable, ghDeadline.Token));
+    if (!ghIdentity.IsValid || !string.Equals(ghIdentity.Value!.Sha256, ghSha256, StringComparison.OrdinalIgnoreCase))
+        return 2;
+    var ghReview = await GhCommandInspector.InspectAsync(ghIdentity.Value, ghDeadline.Token);
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+    {
+        ghReview.SchemaVersion, ghReview.ReviewOnly, ghReview.GrantsExecution, ghReview.Failure,
+        Version = ghReview.VersionOutput?.Split('\n')[0], Entries = ghReview.Inventory?.Count ?? 0,
+        DiagnosticCodes = ghReview.Diagnostics.Select(item => item.Code).Distinct().Order().ToArray(),
+        RepoViewPresent = ghReview.Inventory?.Any(item => item.Path == "repo view") == true
+    }));
+    return ghReview.Failure is null && ghReview.ReviewOnly && !ghReview.GrantsExecution &&
+           ghReview.Inventory?.Any(item => item.Path == "repo view") == true ? 0 : 1;
+}
+
+if (args is ["--gh-inspection-tests-only"])
+{
+    var inspectionRoot = Path.Combine(Path.GetTempPath(), "anythingbridge-gh-fixture-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(inspectionRoot);
+    var ghChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunAsync((condition, description) =>
+        {
+            if (!condition) throw new InvalidOperationException("Failed: " + description);
+            ghChecks++;
+        }, inspectionRoot);
+        Console.WriteLine($"All {ghChecks} gh inspection integration checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(inspectionRoot, recursive: true); }
+}
+
 if (args.Length >= 2 && args[0] == "--gh-command-inspector-output-fixture")
     return AnythingBridge.Tests.GhCommandInspectorIntegrationTests.RunOutputFixture(args[1], args[2..]);
 
@@ -690,13 +729,22 @@ try
               "GH_NO_UPDATE_NOTIFIER" or "GIT_TERMINAL_PROMPT" or "SystemRoot"),
         "metadata process receives only the trusted profile and fixed non-secret environment");
 
-    var versionStartInfo = GhCommandInspector.CreateVersionStartInfo(identity);
-    var helpStartInfo = GhCommandInspector.CreateHelpStartInfo(identity);
+    var inspectorDirectory = Path.Combine(Path.GetTempPath(), $"anythingbridge-inspector-startinfo-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(inspectorDirectory);
+    var versionStartInfo = GhCommandInspector.CreateVersionStartInfo(identity, inspectorDirectory);
+    var helpStartInfo = GhCommandInspector.CreateHelpStartInfo(identity, inspectorDirectory);
     Check(versionStartInfo.ArgumentList.SequenceEqual(["version"]) && helpStartInfo.ArgumentList.SequenceEqual(["help"]),
         "review-only inspection exposes only gh version and help operations");
-    Check(versionStartInfo.Environment.Keys.All(key => key is "GH_PROMPT_DISABLED" or "GH_NO_UPDATE_NOTIFIER" or "NO_COLOR" or "SystemRoot") &&
-          !versionStartInfo.Environment.ContainsKey("GH_CONFIG_DIR"),
-        "command inspection runs without inherited credentials or an authenticated profile");
+    var inspectorEnvironment = versionStartInfo.Environment;
+    Check(inspectorEnvironment["GH_CONFIG_DIR"] == Path.Combine(inspectorDirectory, "gh-config") &&
+          inspectorEnvironment["HOME"] == inspectorDirectory &&
+          inspectorEnvironment["XDG_CONFIG_HOME"] == Path.Combine(inspectorDirectory, "xdg-config") &&
+          (!OperatingSystem.IsWindows() || inspectorEnvironment["USERPROFILE"] == inspectorDirectory) &&
+          inspectorEnvironment.Keys.All(key => key is "GH_CONFIG_DIR" or "HOME" or "XDG_CONFIG_HOME" or "USERPROFILE" or "APPDATA" or "LOCALAPPDATA" or
+              "GH_PROMPT_DISABLED" or "GH_NO_UPDATE_NOTIFIER" or "NO_COLOR" or "SystemRoot") &&
+          versionStartInfo.WorkingDirectory == inspectorDirectory && helpStartInfo.WorkingDirectory == inspectorDirectory,
+        "inspection pins gh config, home, XDG config and working paths to one synthetic isolated location");
+    Directory.Delete(inspectorDirectory);
     var reviewFixture = GhCommandInspector.CreateReview(identity, "gh version fixture", "Usage: gh <command>");
     Check(reviewFixture.ReviewOnly && !reviewFixture.GrantsExecution &&
           reviewFixture.SchemaVersion == GhCommandInspector.CurrentSchemaVersion &&

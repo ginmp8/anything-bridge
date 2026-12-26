@@ -17,7 +17,8 @@ internal static class GhCommandInspectorIntegrationTests
     ];
 
     private sealed record Scenario(string ExecutablePath, byte[] OriginalBytes, GhExecutableIdentity Identity);
-    private sealed record InspectionRun(GhCommandReview Review, int StartCalls, bool[] StartInfoWasExact);
+    private sealed record InspectionRun(GhCommandReview Review, int StartCalls, bool[] StartInfoWasExact,
+        string[] InspectionDirectories);
 
     internal static async Task RunAsync(Action<bool, string> check, string testRoot)
     {
@@ -36,7 +37,8 @@ internal static class GhCommandInspectorIntegrationTests
         var expectedPaths = new[] { "", "repo", "repo view", "alpha", "repo nested", "repo nested show" };
         check(positiveValidations.SequenceEqual([0, 1, 2, 3, 4, 5, 6]) &&
               positive.StartCalls == 7 && positive.StartInfoWasExact.All(exact => exact) &&
-              positive.StartInfoWasExact.Length == 7,
+              positive.StartInfoWasExact.Length == 7 && positive.InspectionDirectories.Distinct().Count() == 1 &&
+              positive.InspectionDirectories.All(directory => !Directory.Exists(directory)),
             "bounded nested help prioritizes existing repo view and passes exact path, argv, environment and pin checks");
         check(positive.Review.Failure is null && positive.Review.SchemaVersion == 3 &&
               positive.Review.VersionOutput == FixtureVersion &&
@@ -81,6 +83,8 @@ internal static class GhCommandInspectorIntegrationTests
         }, token);
         check(changedValidations.SequenceEqual([0, 1]) && changed.StartCalls == 1 &&
               changed.StartInfoWasExact.SequenceEqual([true]) &&
+              changed.InspectionDirectories.Distinct().Count() == 1 &&
+              changed.InspectionDirectories.All(directory => !Directory.Exists(directory)) &&
               HasFailureWithoutPartialReview(changed.Review, "executable_changed"),
             "same-path equal-length replacement after version denies root help and discards partial review");
 
@@ -107,6 +111,8 @@ internal static class GhCommandInspectorIntegrationTests
         }, token);
         check(deletedValidations.SequenceEqual([0, 1]) && deleted.StartCalls == 1 &&
               deleted.StartInfoWasExact.SequenceEqual([true]) &&
+              deleted.InspectionDirectories.Distinct().Count() == 1 &&
+              deleted.InspectionDirectories.All(directory => !Directory.Exists(directory)) &&
               HasFailureWithoutPartialReview(deleted.Review, "executable_unavailable"),
             "deletion after version blocks the next start and discards partial review");
 
@@ -122,6 +128,8 @@ internal static class GhCommandInspectorIntegrationTests
             }, callerCancellation.Token);
             check(cancelledValidations.SequenceEqual([0, 1]) && cancelled.StartCalls == 1 &&
                   cancelled.StartInfoWasExact.SequenceEqual([true]) &&
+                  cancelled.InspectionDirectories.Distinct().Count() == 1 &&
+                  cancelled.InspectionDirectories.All(directory => !Directory.Exists(directory)) &&
                   HasFailureWithoutPartialReview(cancelled.Review, "cancelled"),
                 "caller cancellation after version denies the next start and discards partial review");
         }
@@ -160,9 +168,11 @@ internal static class GhCommandInspectorIntegrationTests
     {
         var startCalls = 0;
         var exactStarts = new List<bool>();
+        var inspectionDirectories = new List<string>();
         bool StartInertFixture(Process process)
         {
             var invocation = startCalls++;
+            inspectionDirectories.Add(process.StartInfo.WorkingDirectory);
             var exact = invocation < ExpectedArguments.Length &&
                 HasExactGhStartInfo(process.StartInfo, scenario.Identity, ExpectedArguments[invocation]);
             var pinned = runtimePin.MatchesCurrentAsync(cancellationToken).GetAwaiter().GetResult();
@@ -186,7 +196,7 @@ internal static class GhCommandInspectorIntegrationTests
         }
         var review = await GhCommandInspector.InspectAsync(scenario.Identity, StartInertFixture,
             beforeValidation, cancellationToken);
-        return new(review, startCalls, exactStarts.ToArray());
+        return new(review, startCalls, exactStarts.ToArray(), inspectionDirectories.ToArray());
     }
 
     private static async Task<InspectionRun> InspectDepthLimitAsync(Scenario scenario, DotnetSdkHostPin runtimePin,
@@ -194,9 +204,11 @@ internal static class GhCommandInspectorIntegrationTests
     {
         var startCalls = 0;
         var exactStarts = new List<bool>();
+        var inspectionDirectories = new List<string>();
         bool StartInertFixture(Process process)
         {
             var invocation = startCalls++;
+            inspectionDirectories.Add(process.StartInfo.WorkingDirectory);
             var arguments = process.StartInfo.ArgumentList.ToArray();
             var valid = invocation switch
             {
@@ -232,25 +244,32 @@ internal static class GhCommandInspectorIntegrationTests
         var validations = 0;
         var review = await GhCommandInspector.InspectAsync(scenario.Identity, StartInertFixture,
             _ => validations++, cancellationToken);
-        return new(review, startCalls, exactStarts.ToArray());
+        return new(review, startCalls, exactStarts.ToArray(), inspectionDirectories.ToArray());
     }
 
     private static bool HasExactGhStartInfo(ProcessStartInfo info, GhExecutableIdentity executable,
         IReadOnlyList<string> expectedArguments)
     {
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var directory = info.WorkingDirectory;
         var expectedEnvironment = new Dictionary<string, string?>(comparer)
         {
-            ["GH_PROMPT_DISABLED"] = "1", ["GH_NO_UPDATE_NOTIFIER"] = "1", ["NO_COLOR"] = "1"
+            ["GH_PROMPT_DISABLED"] = "1", ["GH_NO_UPDATE_NOTIFIER"] = "1", ["NO_COLOR"] = "1",
+            ["GH_CONFIG_DIR"] = Path.Combine(directory, "gh-config"), ["HOME"] = directory,
+            ["XDG_CONFIG_HOME"] = Path.Combine(directory, "xdg-config")
         };
         if (OperatingSystem.IsWindows())
         {
+            expectedEnvironment["USERPROFILE"] = directory;
+            expectedEnvironment["APPDATA"] = Path.Combine(directory, "appdata");
+            expectedEnvironment["LOCALAPPDATA"] = Path.Combine(directory, "localappdata");
             var windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
             if (!string.IsNullOrWhiteSpace(windowsDirectory))
                 expectedEnvironment["SystemRoot"] = windowsDirectory;
         }
         return comparer.Equals(info.FileName, executable.ExecutablePath) &&
-               comparer.Equals(info.WorkingDirectory, Path.GetTempPath()) &&
+               Path.GetFullPath(directory) == directory &&
+               Path.GetDirectoryName(directory) == Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar) &&
                !info.UseShellExecute && info.CreateNoWindow && !info.RedirectStandardInput &&
                info.RedirectStandardOutput && info.RedirectStandardError &&
                info.StandardOutputEncoding?.CodePage == Encoding.UTF8.CodePage &&

@@ -221,3 +221,22 @@ The focused cases cover passive explicit and approved PATH detection, consent
 and pin denial, unsafe argv, malformed and ambiguous help, typed nested fields,
 manual correction, schema persistence, executable and version drift, bounded
 output, cancellation cleanup, and real non-GitHub `dotnet` help capture.
+
+## Real GitHub CLI help probe
+
+The opt-in integration probe uses a caller-supplied absolute executable path
+and SHA-256, never the user registry, and invokes only the existing fixed
+version and recognized built-in help paths through `GhCommandInspector`:
+
+```text
+dotnet run --project tests/AnythingBridge.Tests --configuration Release --no-build -- --real-gh-inspection-e2e <absolute-gh-path> <sha256>
+```
+
+On December 26, 2026, a verified local Debian/Linux gh 2.108.0 executable
+(SHA-256 `2b97bfda7384af0f6015b4dbe90e5179e85d875e0f074d83b29a38c62ac11bba`)
+returned exit 0, schema version 3, review-only true, grantsExecution false,
+128 bounded entries, and the `repo view` entry. Truncation, ambiguous flag and
+usage syntax, unrecognized types/sections, unstructured arguments, and omitted
+child help were reported for manual review; aliases/extensions were not
+expanded. This is actual single-version help inventory evidence, not complete
+command coverage, live account access, or arbitrary command execution.
