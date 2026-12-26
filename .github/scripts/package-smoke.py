@@ -9,7 +9,7 @@ import tempfile
 
 from package_evidence import verify_embedded_evidence, write_artifact_evidence, write_embedded_evidence
 from package_evidence_fixtures import run_offline_file_inventory_fixture, run_offline_mismatch_fixture
-from package_file_inventory import FILE_INVENTORY_NAME, write_file_inventory
+from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory, write_file_inventory
 from package_cli_identity import verify_cli_version
 from package_cli_identity_fixtures import run_identity_fixtures
 
@@ -48,11 +48,10 @@ with tempfile.TemporaryDirectory() as temporary:
     # Generate evidence from the exact published dependency manifest before
     # archiving, so it is included in the package that is subsequently extracted.
     write_embedded_evidence(output, commit, rid)
-    # The sidecar describes every file in the final ZIP staging tree, including
-    # the dependency and build evidence written above. It stays outside the ZIP.
+    # The sidecar describes every file in the final package staging tree, including
+    # the dependency and build evidence written above. It stays outside the archive.
     windows = rid == "win-x64"
-    if windows:
-        write_file_inventory(output, destination / FILE_INVENTORY_NAME)
+    write_file_inventory(output, destination / FILE_INVENTORY_NAME)
     archive = Path(shutil.make_archive(
         str(destination / f"anything-bridge-{rid}-{commit}"),
         "zip" if windows else "gztar", output,
@@ -60,6 +59,7 @@ with tempfile.TemporaryDirectory() as temporary:
     fixture = root / "fixture"
     shutil.unpack_archive(archive, fixture)
     verify_embedded_evidence(fixture, commit, rid)
+    verify_file_inventory(destination / FILE_INVENTORY_NAME, fixture)
     runtime = json.loads((fixture / "AnythingBridge.Cli.runtimeconfig.json").read_text())
     if not runtime["runtimeOptions"].get("includedFrameworks"):
         raise SystemExit("Expected a self-contained runtime")

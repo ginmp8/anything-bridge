@@ -15,6 +15,7 @@ from macos_package_arch import runtime_identifier
 from package_checksum import verify_checksum
 from package_runtime_config import verify_runtime_config
 from package_cli_identity import verify_cli_version
+from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory
 from package_evidence import (
     verify_artifact_binding,
     verify_artifact_evidence,
@@ -40,7 +41,7 @@ def main() -> None:
     if not artifact_directory.is_dir():
         raise SystemExit("Artifact path must be a directory")
     archive = artifact_directory / f"anything-bridge-{rid}-{build_sha}.tar.gz"
-    expected_names = {archive.name, "package-evidence.json", "SHA256SUMS"}
+    expected_names = {archive.name, "package-evidence.json", "SHA256SUMS", FILE_INVENTORY_NAME}
     try:
         entries = list(artifact_directory.iterdir())
     except OSError as error:
@@ -49,7 +50,7 @@ def main() -> None:
         {entry.name for entry in entries} != expected_names
         or any(entry.is_symlink() or not entry.is_file() for entry in entries)
     ):
-        raise SystemExit("Artifact directory must contain only the archive, package evidence, and SHA256SUMS")
+        raise SystemExit("Artifact directory must contain only the archive, package evidence, SHA256SUMS, and file inventory")
     try:
         verify_checksum(artifact_directory, archive)
         evidence = verify_artifact_evidence(
@@ -65,6 +66,7 @@ def main() -> None:
             embedded = verify_embedded_evidence(extraction_directory, build_sha, rid)
             verify_artifact_binding(evidence, embedded)
             verify_runtime_config(extraction_directory)
+            verify_file_inventory(artifact_directory / FILE_INVENTORY_NAME, extraction_directory)
         except (ValueError, OSError) as error:
             raise SystemExit(str(error)) from error
         executable = extraction_directory / "AnythingBridge.Cli"
@@ -85,7 +87,7 @@ def main() -> None:
         if not result.stdout.startswith("Usage: anything "):
             raise SystemExit(f"Packaged CLI returned unexpected --help output: {result.stdout}")
         verify_cli_version(executable, build_sha, env={"PATH": os.defpath, "HOME": str(extraction_directory / "no-home"), "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
-    print(f"Downloaded native macOS {rid} package passed checksum, evidence, bounded extraction, runtime configuration, and offline --help and exact build identity checks")
+    print(f"Downloaded native macOS {rid} package passed checksum, evidence, bounded extraction, runtime configuration, file inventory, and offline --help and exact build identity checks")
 
 
 if __name__ == "__main__":

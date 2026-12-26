@@ -269,9 +269,9 @@ def run_offline_mismatch_fixture() -> None:
 
 def run_offline_file_inventory_fixture() -> None:
     expected_files = [
-        {"path": "AnythingBridge.Cli.deps.json", "sizeBytes": 13},
-        {"path": "AnythingBridge.Cli.runtimeconfig.json", "sizeBytes": 23},
-        {"path": "runtimes/win-x64/native/fixture.bin", "sizeBytes": 14},
+        {"path": "AnythingBridge.Cli.deps.json", "sizeBytes": 13, "sha256": "9a7c98f29f5907860bd09f2b9aecf45da825ee834e7fefb32ac1b4ddc7975d4e"},
+        {"path": "AnythingBridge.Cli.runtimeconfig.json", "sizeBytes": 23, "sha256": "159a36762e5de3ce4b17c58cfa80d732fcbad91b8b5689d89c6e5cb8ef38ec42"},
+        {"path": "runtimes/win-x64/native/fixture.bin", "sizeBytes": 14, "sha256": "6f1df20bf31a9f51f8e9e29fba0ae257a9f1dac91c3f5150ad0b57d1c7225ebb"},
     ]
     file_payloads = {
         "AnythingBridge.Cli.deps.json": b"deps-fixture\n",
@@ -296,11 +296,33 @@ def run_offline_file_inventory_fixture() -> None:
             raise SystemExit("Generated physical file inventory did not match the immutable fixture")
         verify_file_inventory(sidecar_path, package_directory)
         print("Offline intact physical file inventory fixture passed")
+        for bad_digest in ("", "A" * 64, "z" * 64, 123, None):
+            malformed = [dict(record) for record in expected_files]
+            malformed[0]["sha256"] = bad_digest
+            sidecar_path.write_text(json.dumps(malformed), encoding="utf-8")
+            try:
+                verify_file_inventory(sidecar_path, package_directory)
+            except ValueError as error:
+                if "SHA-256" not in str(error):
+                    raise
+            else:
+                raise SystemExit("Malformed physical file digest was not rejected")
+        legacy = [{"path": record["path"], "sizeBytes": record["sizeBytes"]} for record in expected_files]
+        sidecar_path.write_text(json.dumps(legacy), encoding="utf-8")
+        try:
+            verify_file_inventory(sidecar_path, package_directory)
+        except ValueError as error:
+            if "sha256" not in str(error):
+                raise
+        else:
+            raise SystemExit("Legacy size-only inventory was not rejected")
+        sidecar_path.write_text(json.dumps(expected_files), encoding="utf-8")
 
         mismatch_cases = (
             ("missing", {"remove": "AnythingBridge.Cli.runtimeconfig.json"}),
             ("extra", {"add": ("extra.json", b"extra")}),
             ("different size", {"replace": ("AnythingBridge.Cli.deps.json", b"different-length")}),
+            ("same-size changed bytes", {"replace": ("AnythingBridge.Cli.deps.json", b"DEPS-fixture\n")}),
         )
         for label, mutation in mismatch_cases:
             extracted_directory = root / f"extracted-{label.replace(' ', '-')}"

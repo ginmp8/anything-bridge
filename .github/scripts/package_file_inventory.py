@@ -2,14 +2,16 @@
 
 The sidecar lists every regular file below the publish directory after embedded
 evidence is written, including dependency JSON, runtime files, native files, and
-the embedded unsigned evidence JSON. No file in the ZIP tree is excluded. The
+the embedded unsigned evidence JSON. No file in the package tree is excluded. The
 sidecar itself, package-evidence.json, and SHA256SUMS live outside that tree.
-Path and byte length comparison is a consistency check, not authentication.
+Path, byte length, and SHA-256 comparison is consistency evidence, not authentication.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from pathlib import Path
 
 FILE_INVENTORY_NAME = "anything-bridge.package-file-inventory.json"
@@ -40,7 +42,9 @@ def _observe_files(package_directory: Path) -> list[dict[str, object]]:
             elif path.is_file():
                 relative_path = path.relative_to(root).as_posix()
                 _validate_relative_path(relative_path)
-                records.append({"path": relative_path, "sizeBytes": path.stat().st_size})
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                records.append({"path": relative_path, "sizeBytes": path.stat().st_size, "sha256": digest})
             else:
                 raise ValueError("Package file inventory encountered a non-regular file")
 
@@ -70,16 +74,19 @@ def _read_expected_inventory(sidecar_path: Path) -> list[dict[str, object]]:
     records: list[dict[str, object]] = []
     paths: set[str] = set()
     for record in value:
-        if not isinstance(record, dict) or set(record) != {"path", "sizeBytes"}:
-            raise ValueError("Package file inventory entries must contain only path and sizeBytes")
+        if not isinstance(record, dict) or set(record) != {"path", "sizeBytes", "sha256"}:
+            raise ValueError("Package file inventory entries must contain only path, sizeBytes, and sha256")
         relative_path = _validate_relative_path(record["path"])
         size_bytes = record["sizeBytes"]
         if type(size_bytes) is not int or size_bytes < 0:
             raise ValueError("Package file inventory byte lengths must be non-negative integers")
+        digest = record["sha256"]
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise ValueError("Package file inventory SHA-256 must be 64 lowercase hexadecimal characters")
         if relative_path in paths:
             raise ValueError("Package file inventory contains a duplicate path")
         paths.add(relative_path)
-        records.append({"path": relative_path, "sizeBytes": size_bytes})
+        records.append({"path": relative_path, "sizeBytes": size_bytes, "sha256": digest})
 
     if records != sorted(records, key=lambda record: record["path"]):
         raise ValueError("Package file inventory entries must be in ordinal path order")
