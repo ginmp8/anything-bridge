@@ -69,8 +69,11 @@ V3 is a separate file with `version`, `trust: inventory-only`, and up to 16
 `executablePath`, 64-hex `sha256`, a closed list of capability identifiers,
 `policyReferences`, and a constrained `source` (`local-registration`,
 `import`, `migration`, or `restore`). Supported capability
-identifiers are `github_repository_metadata`, `dotnet_sdk_inventory`, and
-`github_cli_help_inventory`. These identifiers describe inventory only. The
+identifiers are `github_repository_metadata`, `dotnet_sdk_inventory`,
+`github_cli_help_inventory`, `dotnet_sdk_version`,
+`git_recent_first_parent_commits`, and `git_recent_first_parent_metadata`.
+Older readers that do not recognize the additional descriptors refuse them
+without changing stored inventory. These identifiers describe inventory only. The
 manifest stores no command or arguments and never launches an executable.
 Policy references are bounded opaque IDs; the importer neither resolves nor
 applies them. Imports do not modify Registry, scoped catalogs, generations,

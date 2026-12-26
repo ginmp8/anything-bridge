@@ -33,6 +33,35 @@ internal static class PortableInventoryManifestTests
                   document.RootElement.GetProperty("trust").GetString() == "inventory-only",
                 "portable export declares v3 inventory-only trust");
 
+        // Newly implemented fixed read-only adapters must be representable without enabling execution.
+        var expandedPath = Path.Combine(root, "expanded-descriptors.json");
+        var newCapabilities = new[] { "dotnet_sdk_version", "git_recent_first_parent_commits", "git_recent_first_parent_metadata" };
+        var registeredNew = await BridgeCommand.RunAsync(
+            ["inventory-manifest", "register", expandedPath, "reviewed-tools", executable, new string('a', 64),
+                string.Join(",", newCapabilities), "policy:metadata-only", "--confirm"], TextWriter.Null, TextWriter.Null);
+        check(registeredNew == 0, "portable inventory can register current fixed read-only adapter descriptors");
+        if (registeredNew == 0)
+        {
+            var expandedExport = await PortableInventoryManifest.ExportAsync(expandedPath);
+            using var parsed = JsonDocument.Parse(expandedExport);
+            var row = parsed.RootElement.GetProperty("integrations")[0];
+            check(parsed.RootElement.GetProperty("trust").GetString() == "inventory-only" &&
+                  row.GetProperty("capabilities").EnumerateArray().Select(v => v.GetString()).SequenceEqual(newCapabilities) &&
+                  !row.TryGetProperty("enabled", out _) && !row.TryGetProperty("grant", out _),
+                "new portable descriptors persist by exact name without executable authority");
+            var importedExpanded = Path.Combine(root, "expanded-imported.json");
+            await PortableInventoryManifest.ImportAsync(importedExpanded, expandedPath);
+            check((await PortableInventoryManifest.ListAsync(importedExpanded)).Single().Capabilities.Count == 3,
+                "current descriptors roundtrip through strict v3 import");
+            var beforeInvalid = await File.ReadAllBytesAsync(importedExpanded);
+            var invalidExpanded = await BridgeCommand.RunAsync(
+                ["inventory-manifest", "update", importedExpanded, "reviewed-tools", executable,
+                    new string('b', 64), "git_recent_first_parent_metadata,shell", "-", "--confirm"],
+                TextWriter.Null, TextWriter.Null);
+            check(invalidExpanded != 0 && (await File.ReadAllBytesAsync(importedExpanded)).SequenceEqual(beforeInvalid),
+                "unknown execution descriptor remains denied without altering new inventory");
+        }
+
         var legacyV1Path = Path.Combine(root, "legacy-v1.json");
         await File.WriteAllTextAsync(legacyV1Path, JsonSerializer.Serialize(new
         {

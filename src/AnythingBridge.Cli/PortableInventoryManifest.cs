@@ -8,7 +8,10 @@ public enum PortableCapability
 {
     GithubRepositoryMetadata,
     DotnetSdkInventory,
-    GithubCliHelpInventory
+    GithubCliHelpInventory,
+    DotnetSdkVersion,
+    GitRecentFirstParentCommits,
+    GitRecentFirstParentMetadata
 }
 
 public sealed record PortableInventoryEntry(string Id, string ExecutablePath, string Sha256,
@@ -202,6 +205,9 @@ public static class PortableInventoryManifest
         "github_repository_metadata" => nameof(PortableCapability.GithubRepositoryMetadata),
         "dotnet_sdk_inventory" => nameof(PortableCapability.DotnetSdkInventory),
         "github_cli_help_inventory" => nameof(PortableCapability.GithubCliHelpInventory),
+        "dotnet_sdk_version" => nameof(PortableCapability.DotnetSdkVersion),
+        "git_recent_first_parent_commits" => nameof(PortableCapability.GitRecentFirstParentCommits),
+        "git_recent_first_parent_metadata" => nameof(PortableCapability.GitRecentFirstParentMetadata),
         _ => string.Empty
     };
 

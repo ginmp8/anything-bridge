@@ -99,6 +99,9 @@ internal static class PortableInventoryManifestCommands
             "github_repository_metadata" => PortableCapability.GithubRepositoryMetadata,
             "dotnet_sdk_inventory" => PortableCapability.DotnetSdkInventory,
             "github_cli_help_inventory" => PortableCapability.GithubCliHelpInventory,
+            "dotnet_sdk_version" => PortableCapability.DotnetSdkVersion,
+            "git_recent_first_parent_commits" => PortableCapability.GitRecentFirstParentCommits,
+            "git_recent_first_parent_metadata" => PortableCapability.GitRecentFirstParentMetadata,
             _ => throw new JsonException("Capability descriptor is unsupported.")
         }).ToArray();
     }
