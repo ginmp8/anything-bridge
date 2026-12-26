@@ -1,0 +1,24 @@
+---
+name: mcp-generator
+description: Generate and review Anything Bridge's fixed inventory-only MCP descriptors for GitHub metadata, .NET SDK inventory, or reviewed Git history. Use for supported MCP adapter generation or schema contract checks.
+---
+
+# MCP generator
+
+## Activation and non-use
+
+Use only for the generator contracts visible in current `anything --help`. Read [generated MCP stdio](../../docs/generated-mcp-stdio.md) first. Missing CLI, registry, schema, executable pin, or required host means report the prerequisite and stop. Generation is passive. Do not generate arbitrary CLI adapters, install or pair a client, start a service without approval, or infer that a descriptor grants authority.
+
+## Supported workflow
+
+- `generate mcp gh` emits the fixed `github_repository_metadata` descriptor.
+- `generate mcp dotnet` emits the fixed `dotnet_sdk_inventory` descriptor. Actual invocation is supported only on the pinned standard administrator-managed Windows .NET host.
+- `generate mcp git <absolute-schema-registry-file> <schema-id>` accepts only a reviewed version 1 `git rev-list` schema for standard Git. The typed tool is `git_recent_first_parent_commits`, with fixed `HEAD`, first-parent traversal, and a maximum of five commit IDs.
+- Treat each output as version 1 inventory-only JSON with a closed, empty caller input schema. It is not an executable manifest, grant, or client configuration.
+- For service operation, separately register the exact typed integration, explicitly enable it, and configure a distinct scoped grant for the intended local client. Follow [catalog and grants](../../docs/scoped-gateway-catalog.md); never broaden a binding to make a test pass.
+
+The generated server reconstructs known descriptors from code. It does not interpret a generated file as arbitrary commands. There is no shell fallback, dynamic argv, remote pairing, or generated HTTP Git tool. See [contract source](../../src/AnythingBridge.Cli/GeneratedMcpContract.cs) and [CLI syntax](../../src/AnythingBridge.Cli/Program.cs).
+
+## Versions and limits
+
+Generated descriptor contract version is 1. Git schema registry version is 1. Tool names and adapter mappings are fixed by this source snapshot; their format versions are not a release/version guarantee. Standard Git first-parent read is available on supported Linux x64/arm64 and Windows hosts; the .NET adapter refuses non-Windows execution. Read the contract for exact pin, path, grant, output, and residual race limits.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bridge Testing"
+  short_description: "Run deterministic bridge checks"
+  default_prompt: "Run supported fixture and skill package checks and report exact evidence."

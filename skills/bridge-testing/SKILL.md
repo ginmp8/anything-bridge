@@ -1,0 +1,38 @@
+---
+name: bridge-testing
+description: Validate Anything Bridge skills and supported fixture workflows, including generated MCP allow/deny cases and missing-runtime behavior. Use for deterministic test runs, package checks, or evidence review.
+---
+
+# Bridge testing
+
+## Activation and non-use
+
+Use for local credential-free verification of an existing checkout. Read the [test instructions](../../docs/roadmap.md#reproduce-the-checks) and [generated stdio test contract](../../docs/generated-mcp-stdio.md#verification-and-remaining-boundaries). If .NET 10, locked dependencies, process launch, or required loopback access is unavailable, report the blocker; do not substitute a live account. Do not weaken assertions or copy raw child/session logs into the package.
+
+## Supported checks
+
+From repository root, the reproducible source checks are:
+
+```sh
+dotnet restore AnythingBridge.slnx --locked-mode
+dotnet build AnythingBridge.slnx --no-restore --configuration Release
+dotnet run --project tests/AnythingBridge.Tests --no-build --configuration Release
+```
+
+For the reviewed generated MCP conversion workflow, run:
+
+```sh
+dotnet run --project tests/AnythingBridge.Tests --configuration Release -- --reviewed-mcp-tests-only
+```
+
+This runs the production stdio server against a disposable local Git repository and credential-free test grant, checking an ungranted denial, exact tool discovery, successful first-parent history, invalid-input denials, and revocation. It is portable to supported Linux Git hosts. The separate `--git-head-e2e` path is Windows-gated and must not be reported as passed on Linux. Neither path proves external client pairing, live GitHub access, or production authorization.
+
+The full suite exercises generated .NET denial before process start on non-Windows. The focused Windows-only host gate is a separate result and is not established by that denial.
+
+The broader credential-free suite also starts its own `fixture/approved` stdio fixture, rejects a repository override, checks that an empty call dispatches once, verifies a redacted backend denial, and covers expired/revoked HTTP clients. Never replace these fixtures with a live account.
+
+Run `python3 tests/skills/validate.py` for deterministic skill metadata, local-reference, package-content, and declared-workflow checks. It uses only Python's standard library and reads the checked-in source contracts; it does not install the skills or dependencies.
+
+## Evidence and versions
+
+Record exact command, exit status, check count, skipped platform cases, and host/runtime. The focused suite may be used as a representative host workflow only when it actually starts the production bridge fixture and checks denied and successful calls. Test flags and supported workflows are defined by [test Program](../../tests/AnythingBridge.Tests/Program.cs), [generated MCP tests](../../tests/AnythingBridge.Tests/ReviewedMcpConversionTests.cs), and [issue evidence](../../docs/roadmap.md). Do not infer behavior from this skill text when source disagrees.

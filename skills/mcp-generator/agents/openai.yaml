@@ -1,0 +1,4 @@
+interface:
+  display_name: "MCP Generator"
+  short_description: "Review fixed MCP descriptors"
+  default_prompt: "Generate and review only the fixed Anything Bridge MCP descriptor in scope."
