@@ -52,8 +52,14 @@ def _snapshot_artifacts(artifact_directory: Path, build_sha: str, snapshot: Path
         raise ValueError("Artifact directory path must not contain a symbolic link or path alias")
     directory = os.open(supplied, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        if set(os.listdir(directory)) != expected:
-            raise ValueError("Artifact directory must contain only the four expected regular files")
+        actual = set(os.listdir(directory))
+        if actual != expected:
+            missing = ", ".join(sorted(expected - actual)) or "none"
+            extra_count = len(actual - expected)
+            raise ValueError(
+                "Artifact directory must contain only the four expected regular files "
+                f"(missing expected names: [{missing}]; extra entry count: {extra_count})"
+            )
         for name in sorted(expected):
             limit = MAX_UNCOMPRESSED_BYTES if name.endswith(".tar.gz") else _MAX_SIDECAR_BYTES
             descriptor = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)

@@ -175,6 +175,58 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
         if result.returncode == 0 or "Unsigned consistency verified for build " in result.stdout:
             raise SystemExit(f"{label} CLI failure returned success or printed success identity")
 
+    def require_artifact_membership_diagnostics() -> None:
+        raw_name_one = "unexpected\n\x1braw-one.txt"
+        raw_name_two = "extra\x07raw-two.txt"
+        membership_prefix = "Artifact directory must contain only the four expected regular files"
+        initial_original_artifacts = snapshot(artifacts_a)
+        cases = (
+            ("missing-only", (FILE_INVENTORY_NAME,), (),
+             f"{membership_prefix} (missing expected names: [{FILE_INVENTORY_NAME}]; extra entry count: 0)"),
+            ("extra-only", (), (raw_name_one,),
+             f"{membership_prefix} (missing expected names: [none]; extra entry count: 1)"),
+            ("combined", ("package-evidence.json", FILE_INVENTORY_NAME), (raw_name_one, raw_name_two),
+             f"{membership_prefix} (missing expected names: [{FILE_INVENTORY_NAME}, package-evidence.json]; extra entry count: 2)"),
+        )
+        for label, missing_names, extra_names, expected_message in cases:
+            candidate = fixture_root / f"artifact-membership-{label}"
+            shutil.copytree(artifacts_a, candidate)
+            for name in missing_names:
+                (candidate / name).unlink()
+            for name in extra_names:
+                (candidate / name).write_bytes(b"inert unexpected entry")
+            initial_candidate = snapshot(candidate)
+            initial_stage = snapshot(stage_a)
+            for command in ("stage-linux-package.py", "recheck-linux-package.py"):
+                target = private_parent / f"diagnostic-{label}"
+                result = run_cli(command, candidate, commit_a, target if command == "stage-linux-package.py" else stage_a)
+                require_cli_failure_without_identity(f"{label} {command}", result)
+                output = result.stdout + result.stderr
+                if result.returncode != 2 or result.stdout or expected_message not in result.stderr:
+                    raise SystemExit(f"{label} {command} did not print the exact expected artifact membership diagnostic")
+                if any(name in output for name in extra_names):
+                    raise SystemExit(f"{label} {command} exposed an unexpected artifact entry name")
+                if (target.exists() or snapshot(candidate) != initial_candidate or snapshot(stage_a) != initial_stage
+                        or snapshot(artifacts_a) != initial_original_artifacts):
+                    raise SystemExit(f"{label} {command} changed its target, input artifacts, or existing stage")
+
+        wrong_sha = fixture_root / "artifact-membership-wrong-sha"
+        shutil.copytree(artifacts_a, wrong_sha)
+        checksum_path = wrong_sha / "SHA256SUMS"
+        checksum_path.write_text(f"{'0' * 64}  anything-bridge-linux-x64-{commit_a}.tar.gz\n", encoding="ascii")
+        initial_wrong_sha = snapshot(wrong_sha)
+        initial_stage = snapshot(stage_a)
+        for command in ("stage-linux-package.py", "recheck-linux-package.py"):
+            target = private_parent / "diagnostic-wrong-sha"
+            result = run_cli(command, wrong_sha, commit_a, target if command == "stage-linux-package.py" else stage_a)
+            require_cli_failure_without_identity(f"wrong SHA {command}", result)
+            if (result.returncode != 2 or result.stdout
+                    or "Linux package checksum verification failed" not in result.stderr):
+                raise SystemExit(f"Wrong SHA {command} changed its existing checksum failure diagnostic")
+            if (target.exists() or snapshot(wrong_sha) != initial_wrong_sha or snapshot(stage_a) != initial_stage
+                    or snapshot(artifacts_a) != initial_original_artifacts):
+                raise SystemExit(f"Wrong SHA {command} changed its target, input artifacts, or existing stage")
+
     stage_a_result = run_cli("stage-linux-package.py", artifacts_a, commit_a, stage_a)
     require_cli_success(
         "Build A stage",
@@ -222,6 +274,8 @@ def run_two_build_side_by_side_fixture(root: Path) -> None:
         initial_artifacts_a, initial_artifacts_b, initial_stage_a, initial_stage_b
     ):
         raise SystemExit("Positive side-by-side rechecks modified original inputs or stages")
+
+    require_artifact_membership_diagnostics()
 
     require_recheck_failure("Wrong build pairing", artifacts_b, commit_b, stage_a)
     require_recheck_failure("Wrong commit identity", artifacts_a, commit_b, stage_a)
