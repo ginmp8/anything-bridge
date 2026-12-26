@@ -20,6 +20,7 @@ internal static class ScopedIntegrationCatalog
     internal const string DotnetSdkInventoryKind = "dotnet_sdk_inventory";
     internal const string DotnetSdkVersionKind = "dotnet_sdk_version";
     internal const string GitRecentFirstParentCommitsKind = "git_recent_first_parent_commits";
+    internal const string GitRecentFirstParentMetadataKind = "git_recent_first_parent_metadata";
     internal const int MaximumIntegrations = 16;
     private const int MaximumBytes = 32 * 1024;
     private const int MaximumPathCharacters = 32_768;
@@ -87,6 +88,16 @@ internal static class ScopedIntegrationCatalog
 
         return await RegisterCoreAsync(path, id, GitRecentFirstParentCommitsKind, pin.ExecutablePath, pin.Sha256,
             null, null, null, canonicalRepositoryRoot, record.Id, schemaSha256, cancellationToken);
+    }
+
+    internal static async Task<ScopedIntegration?> RegisterGitMetadataAsync(string path, string id,
+        string repositoryRoot, string sha256, CancellationToken cancellationToken = default)
+    {
+        var pin = await GitExecutablePin.TryCreateDefaultHostAsync(sha256, cancellationToken);
+        if (pin is null || !GitRepositoryRoot.TryValidate(repositoryRoot, out var canonicalRoot, cancellationToken))
+            return null;
+        return await RegisterCoreAsync(path, id, GitRecentFirstParentMetadataKind, pin.ExecutablePath, pin.Sha256,
+            null, null, null, canonicalRoot, null, null, cancellationToken);
     }
 
     private static async Task<ScopedIntegration?> RegisterCoreAsync(
@@ -234,6 +245,8 @@ internal static class ScopedIntegrationCatalog
             DotnetSdkVersionKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256"],
             GitRecentFirstParentCommitsKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256",
                 "repositoryRoot", "schemaId", "schemaSha256"],
+            GitRecentFirstParentMetadataKind => ["id", "generation", "kind", "enabled", "executablePath", "sha256",
+                "repositoryRoot"],
             _ => []
         };
         if (expected.Length == 0 || !HasExactProperties(element, expected))
@@ -251,7 +264,7 @@ internal static class ScopedIntegrationCatalog
         var account = kind == GitHubRepositoryMetadataKind ? ReadString(element, "account") : null;
         var owner = kind == GitHubRepositoryMetadataKind ? ReadString(element, "owner") : null;
         var repository = kind == GitHubRepositoryMetadataKind ? ReadString(element, "repository") : null;
-        var repositoryRoot = kind == GitRecentFirstParentCommitsKind ? ReadString(element, "repositoryRoot") : null;
+        var repositoryRoot = kind is GitRecentFirstParentCommitsKind or GitRecentFirstParentMetadataKind ? ReadString(element, "repositoryRoot") : null;
         var schemaId = kind == GitRecentFirstParentCommitsKind ? ReadString(element, "schemaId") : null;
         var schemaSha256 = kind == GitRecentFirstParentCommitsKind ? ReadString(element, "schemaSha256") : null;
         return TryCreateIntegration(id, generation, kind!, enabled.GetBoolean(), executablePath, sha,
@@ -280,7 +293,7 @@ internal static class ScopedIntegrationCatalog
     {
         integration = null;
         if (!IsValidId(id) || generation == Guid.Empty ||
-            kind is not (GitHubRepositoryMetadataKind or DotnetSdkInventoryKind or DotnetSdkVersionKind or GitRecentFirstParentCommitsKind) ||
+            kind is not (GitHubRepositoryMetadataKind or DotnetSdkInventoryKind or DotnetSdkVersionKind or GitRecentFirstParentCommitsKind or GitRecentFirstParentMetadataKind) ||
             !TryGetCanonicalExecutablePath(kind, executablePath, out var canonicalPath) ||
             sha256 is not { Length: 64 } || !sha256.All(Uri.IsHexDigit))
             return false;
@@ -295,16 +308,17 @@ internal static class ScopedIntegrationCatalog
                 repositoryValidation.Value!.Owner, repositoryValidation.Value!.Repository);
             return true;
         }
-        if (kind == GitRecentFirstParentCommitsKind)
+        if (kind is GitRecentFirstParentCommitsKind or GitRecentFirstParentMetadataKind)
         {
             if (account is not null || owner is not null || repository is not null ||
                 !TryGetCanonicalLocalResource(repositoryRoot, out var canonicalRepositoryRoot) ||
-                schemaId is null || !CommandSchemaRegistry.IsValidId(schemaId) ||
-                schemaSha256 is not { Length: 64 } || !schemaSha256.All(Uri.IsHexDigit))
+                (kind == GitRecentFirstParentCommitsKind && (schemaId is null || !CommandSchemaRegistry.IsValidId(schemaId) ||
+                schemaSha256 is not { Length: 64 } || !schemaSha256.All(Uri.IsHexDigit))) ||
+                (kind == GitRecentFirstParentMetadataKind && (schemaId is not null || schemaSha256 is not null)))
                 return false;
             integration = new ScopedIntegration(id!, generation, kind, enabled, canonicalPath,
                 sha256.ToLowerInvariant(), null, null, null, canonicalRepositoryRoot, schemaId,
-                schemaSha256.ToLowerInvariant());
+                schemaSha256?.ToLowerInvariant());
             return true;
         }
         if (account is not null || owner is not null || repository is not null || repositoryRoot is not null ||
@@ -336,11 +350,11 @@ internal static class ScopedIntegrationCatalog
                 GitHubRepositoryMetadataKind => OperatingSystem.IsWindows() ? "gh.exe" : "gh",
                 DotnetSdkInventoryKind => OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet",
                 DotnetSdkVersionKind => OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet",
-                GitRecentFirstParentCommitsKind => OperatingSystem.IsWindows() ? "git.exe" : "git",
+                GitRecentFirstParentCommitsKind or GitRecentFirstParentMetadataKind => OperatingSystem.IsWindows() ? "git.exe" : "git",
                 _ => string.Empty
             };
             if (name.Length == 0 || !string.Equals(Path.GetFileName(canonical), name, comparison) ||
-                kind == GitRecentFirstParentCommitsKind && !GitExecutablePin.IsDefaultHostPath(canonical))
+                kind is GitRecentFirstParentCommitsKind or GitRecentFirstParentMetadataKind && !GitExecutablePin.IsDefaultHostPath(canonical))
                 return false;
             // Structural validation only. The operator command and, later,
             // the actual adapter must verify the live executable pin.
@@ -562,6 +576,8 @@ internal static class ScopedIntegrationCatalog
             writer.WriteString("schemaId", entry.SchemaId);
             writer.WriteString("schemaSha256", entry.SchemaSha256);
         }
+        else if (entry.Kind == GitRecentFirstParentMetadataKind)
+            writer.WriteString("repositoryRoot", entry.RepositoryRoot);
         writer.WriteEndObject();
     }
 

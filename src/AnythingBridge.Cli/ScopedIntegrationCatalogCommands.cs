@@ -5,7 +5,7 @@ namespace AnythingBridge;
 /// <summary>Local operator catalog administration; no command creates a client grant.</summary>
 internal static class ScopedIntegrationCatalogCommands
 {
-    internal const string Usage = "gateway-catalog <init|list|register-gh|register-dotnet|register-dotnet-version|register-git|enable|disable|remove> ...";
+    internal const string Usage = "gateway-catalog <init|list|register-gh|register-dotnet|register-dotnet-version|register-git|register-git-metadata|enable|disable|remove> ...";
     private const string Help =
         "Usage:\n" +
         "  anything gateway-catalog init <absolute-catalog-file> --confirm\n" +
@@ -14,6 +14,7 @@ internal static class ScopedIntegrationCatalogCommands
         "  anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm\n" +
         "  anything gateway-catalog register-dotnet-version <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm\n" +
         "  anything gateway-catalog register-git <absolute-catalog-file> <id> <absolute-schema-registry-file> <schema-id> <absolute-repository-root> --confirm\n" +
+        "  anything gateway-catalog register-git-metadata <absolute-catalog-file> <id> <standard-git-sha256> <absolute-repository-root> --confirm\n" +
         "  anything gateway-catalog enable <absolute-catalog-file> <id> --confirm\n" +
         "  anything gateway-catalog disable <absolute-catalog-file> <id> --confirm\n" +
         "  anything gateway-catalog remove <absolute-catalog-file> <id> --confirm\n" +
@@ -126,6 +127,18 @@ internal static class ScopedIntegrationCatalogCommands
                 return 0;
             }
 
+            if (args is ["gateway-catalog", "register-git-metadata", var metadataFile, var metadataId,
+                    var metadataHash, var metadataRepository, "--confirm"])
+            {
+                if (!ValidDigest(metadataHash) || !Path.IsPathFullyQualified(metadataRepository))
+                    return await InvalidAsync(error);
+                var entry = await ScopedIntegrationCatalog.RegisterGitMetadataAsync(
+                    metadataFile, metadataId, metadataRepository, metadataHash, token);
+                if (entry is null) return await DeniedAsync(error);
+                await output.WriteLineAsync(JsonSerializer.Serialize(Describe(entry), JsonOptions));
+                return 0;
+            }
+
             if (args is ["gateway-catalog", "enable" or "disable", var toggleFile, var toggleId, "--confirm"])
             {
                 if (!await ScopedIntegrationCatalog.SetEnabledAsync(toggleFile, toggleId, args[1] == "enable", token))
@@ -160,6 +173,9 @@ internal static class ScopedIntegrationCatalogCommands
             entry.ExecutablePath, entry.Sha256, entry.RepositoryRoot, entry.SchemaId, entry.SchemaSha256,
             entry.ScopeFingerprint, authority = "inventory-only"
         }
+        : entry.Kind == ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind
+        ? new { entry.Id, generation = entry.Generation.ToString("N"), entry.Kind, entry.Enabled,
+            entry.ExecutablePath, entry.Sha256, entry.RepositoryRoot, entry.ScopeFingerprint, authority = "inventory-only" }
         : new
         {
             entry.Id, generation = entry.Generation.ToString("N"), entry.Kind, entry.Enabled,

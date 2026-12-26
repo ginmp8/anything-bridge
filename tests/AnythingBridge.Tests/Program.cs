@@ -384,6 +384,23 @@ if (args is ["--registry-stage-fixture", var stagingDirectory])
     return 0;
 }
 
+if (args is ["--git-metadata-tests-only"])
+{
+    var gitMetadataChecks = 0;
+    await AnythingBridge.Tests.GeneratedMcpContractTests.RunAsync((condition, description) =>
+    {
+        gitMetadataChecks++;
+        if (!condition) throw new Exception("Failed: " + description);
+    });
+    await AnythingBridge.Tests.GitHeadProbeTests.RunAsync((condition, description) =>
+    {
+        gitMetadataChecks++;
+        if (!condition) throw new Exception("Failed: " + description);
+    });
+    Console.WriteLine($"Git probe checks completed: {gitMetadataChecks}.");
+    return 0;
+}
+
 if (args is ["--git-head-e2e"])
 {
     var focusedChecks = 0;

@@ -20,7 +20,7 @@ internal static class CapabilityPlanner
         WriteIndented = true
     };
 
-    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]";
+    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits|git_recent_first_parent_metadata> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--notification-manifest <absolute-file>]";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -278,6 +278,11 @@ internal static class CapabilityPlanner
                 var current = await GitExecutablePin.TryCreateDefaultHostAsync(entry.Sha256, cancellationToken);
                 return current is not null && StringComparer.Ordinal.Equals(current.ExecutablePath, entry.ExecutablePath);
             }
+            case ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind:
+            {
+                var current = await GitExecutablePin.TryCreateDefaultHostAsync(entry.Sha256, cancellationToken);
+                return current is not null && StringComparer.Ordinal.Equals(current.ExecutablePath, entry.ExecutablePath);
+            }
             default:
                 return false;
         }
@@ -291,6 +296,7 @@ internal static class CapabilityPlanner
             ScopedIntegrationCatalog.DotnetSdkInventoryKind => (ScopedIntegrationCatalog.DotnetSdkInventoryKind, "dotnet"),
             ScopedIntegrationCatalog.DotnetSdkVersionKind => (ScopedIntegrationCatalog.DotnetSdkVersionKind, "dotnet-version"),
             ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind => (ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, "git"),
+            ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind => (ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind, "git-metadata"),
             _ => (string.Empty, string.Empty)
         };
         return kind.Length != 0;

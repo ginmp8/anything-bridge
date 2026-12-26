@@ -49,6 +49,8 @@ internal static class GitHeadProbeTests
 
         VerifyStagedChangesExitCodes(check);
         VerifyRecentFirstParentCommitCapture(check);
+        VerifyRecentFirstParentMetadataCapture(check);
+        await VerifyInertMetadataReadAsync(check);
         if (!isWindows)
         {
             Console.WriteLine("Real Windows Git HEAD probe skipped: standard Git for Windows is required.");
@@ -422,6 +424,141 @@ internal static class GitHeadProbeTests
             "failed recent-history command remains distinct from an empty result");
     }
 
+    private static void VerifyRecentFirstParentMetadataCapture(Action<bool, string> check)
+    {
+        const string id = "0123456789abcdef0123456789abcdef01234567";
+        var valid = GitHeadProbe.InterpretRecentFirstParentMetadataCapture(new(0,
+            "-42 " + id + "\n", string.Empty, null));
+        check(valid.Succeeded && valid.Commits is [{ CommitterTimestamp: -42, ParentObjectIds.Count: 0 }],
+            "metadata parser accepts canonical ID, Unix timestamp, and empty actual parent list");
+        var parent = new string('a', 40);
+        var mergeLine = "1700000000 " + id + " " + parent + " " + new string('b', 40) + "\n";
+        var merge = GitHeadProbe.InterpretRecentFirstParentMetadataCapture(new(0, mergeLine, string.Empty, null));
+        check(merge.Succeeded && merge.Commits![0].ParentObjectIds.Count == 2,
+            "metadata parser preserves every actual parent even under first-parent traversal");
+        check(GitHeadProbe.InterpretRecentFirstParentMetadataCapture(new(0,
+                "1 " + id + " " + parent + "\r\n2 " + parent + "\r\n", string.Empty, null)).Succeeded,
+            "metadata parser accepts CRLF first-parent records");
+        foreach (var invalid in new[]
+                 {
+                     "1 " + id + " " + id + "\n",
+                     "1 " + id + " " + new string('a', 64) + "\n",
+                     "1 " + id + " " + parent + "\n2 " + new string('b', 40) + "\n",
+                     "1 " + id.ToUpperInvariant() + "\n", "+1 " + id + "\n", "01 " + id + "\n",
+                     "1 " + id + " " + parent.ToUpperInvariant() + "\n", "1 " + id + " " + parent + " " + parent + "\n",
+                     "1 " + id + "\n2 " + id + "\n", "1 " + id + " extra\n", "1 " + id
+                 })
+            check(!GitHeadProbe.InterpretRecentFirstParentMetadataCapture(new(0, invalid, string.Empty, null)).Succeeded,
+                "metadata parser fails closed on noncanonical, duplicate, malformed, or unterminated records");
+    }
+
+    private static async Task VerifyInertMetadataReadAsync(Action<bool, string> check)
+    {
+        var path = GitExecutablePin.DefaultHostPath();
+        if (path is null || !File.Exists(path))
+        {
+            Console.WriteLine("Inert real-Git metadata probe skipped: standard Git host is unavailable.");
+            return;
+        }
+        await using var stream = File.OpenRead(path);
+        var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream)).ToLowerInvariant();
+        var pin = await GitExecutablePin.TryCreateDefaultHostAsync(hash);
+        var root = Path.Combine(Path.GetTempPath(), "anything-bridge-git-metadata-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var init = await RunFixtureGitAsync(pin!, root, ["init", "--quiet", "--initial-branch=main", root]);
+            check(init.ExitCode == 0, "inert metadata fixture initializes a temporary local repository");
+            if (init.ExitCode != 0 || pin is null) return;
+            var first = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "fixture"]);
+            check(first.ExitCode == 0, "inert metadata fixture creates one local commit");
+            if (first.ExitCode != 0) return;
+            var beforeHead = await File.ReadAllTextAsync(Path.Combine(root, ".git", "HEAD"));
+            var indexPath = Path.Combine(root, ".git", "index");
+            var beforeIndex = File.Exists(indexPath) ? await HashFileAsync(indexPath) : Array.Empty<byte>();
+            var actual = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "--no-pager", "--no-optional-locks", "rev-list", "--timestamp", "--parents",
+                 "--first-parent", "--max-count=5", "HEAD", "--"]);
+            var metadata = await new GitHeadProbe().RunRecentFirstParentMetadataAsync(pin, root);
+            var fields = actual.StandardOutput.TrimEnd('\r', '\n').Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            check(actual.ExitCode == 0 && metadata.Succeeded && metadata.Commits!.Count == 1 &&
+                  fields.Length == 2 && metadata.Commits[0].CommitterTimestamp.ToString(
+                      System.Globalization.CultureInfo.InvariantCulture) == fields[0] &&
+                  metadata.Commits[0].CommitObjectId == fields[1] && metadata.Commits[0].ParentObjectIds.Count == 0,
+                "production metadata exactly matches real rev-list ID, committer timestamp, and actual parent list");
+            var afterHead = await File.ReadAllTextAsync(Path.Combine(root, ".git", "HEAD"));
+            var afterIndex = File.Exists(indexPath) ? await HashFileAsync(indexPath) : Array.Empty<byte>();
+            check(beforeHead == afterHead && beforeIndex.SequenceEqual(afterIndex),
+                "metadata probe leaves temporary repository HEAD and index unchanged");
+            var branch = await RunFixtureGitAsync(pin, root, ["-C", root, "checkout", "--quiet", "-b", "side"]);
+            var side = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "side"]);
+            var sideHead = await RunFixtureGitAsync(pin, root, ["-C", root, "rev-parse", "HEAD"]);
+            var mainCheckout = await RunFixtureGitAsync(pin, root, ["-C", root, "checkout", "--quiet", "main"]);
+            var main = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "main"]);
+            var merge = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "merge", "--no-ff", "--no-edit", "side"]);
+            var mergeActual = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "--no-pager", "--no-optional-locks", "rev-list", "--timestamp", "--parents",
+                 "--first-parent", "--max-count=5", "HEAD", "--"]);
+            var mergeMetadata = await new GitHeadProbe().RunRecentFirstParentMetadataAsync(pin, root);
+            var actualRecords = mergeActual.StandardOutput.TrimEnd('\r', '\n').Split('\n')
+                .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToArray();
+            check(branch.ExitCode == 0 && side.ExitCode == 0 && mainCheckout.ExitCode == 0 &&
+                  main.ExitCode == 0 && merge.ExitCode == 0 && mergeMetadata.Succeeded &&
+                  mergeMetadata.Commits!.Count >= 3 && mergeMetadata.Commits[0].ParentObjectIds.Count == 2 &&
+                  !mergeMetadata.Commits.Any(item => item.CommitObjectId == sideHead.StandardOutput.Trim()) &&
+                  actualRecords.Length == mergeMetadata.Commits.Count &&
+                  actualRecords.Select((fields, index) => fields.Length >= 2 &&
+                      fields[1] == mergeMetadata.Commits[index].CommitObjectId &&
+                      fields[0] == mergeMetadata.Commits[index].CommitterTimestamp.ToString(
+                          System.Globalization.CultureInfo.InvariantCulture) &&
+                      fields.Skip(2).SequenceEqual(mergeMetadata.Commits[index].ParentObjectIds)).All(matches => matches),
+                "real merge confirms first-parent traversal excludes side commits while parent metadata preserves both actual parents");
+            check(!(await new GitHeadProbe().RunRecentFirstParentMetadataAsync(
+                      pin, root + Path.DirectorySeparatorChar + "missing")).Succeeded,
+                "metadata probe rejects an unpinned repository path");
+            // Shallow and graft metadata can rewrite parent boundaries. Do not claim actual parents for either.
+            var shallow = Path.Combine(root, ".git", "shallow");
+            await File.WriteAllTextAsync(shallow, mergeMetadata.Commits![0].CommitObjectId + "\n");
+            check(!(await new GitHeadProbe().RunRecentFirstParentMetadataAsync(pin, root)).Succeeded,
+                "metadata probe refuses shallow parent rewriting");
+            File.Delete(shallow);
+            var graft = Path.Combine(root, ".git", "info", "grafts");
+            Directory.CreateDirectory(Path.GetDirectoryName(graft)!);
+            await File.WriteAllTextAsync(graft, mergeMetadata.Commits[0].CommitObjectId + "\n");
+            check(!(await new GitHeadProbe().RunRecentFirstParentMetadataAsync(pin, root)).Succeeded,
+                "metadata probe refuses local graft parent rewriting");
+            File.Delete(graft);
+            var info = GitHeadProbe.CreateStartInfo(pin, root, GitProbeOperation.RecentFirstParentMetadata);
+            check(info.ArgumentList.SequenceEqual(["-C", root, "--no-pager", "--no-optional-locks",
+                      "rev-list", "--timestamp", "--parents", "--first-parent", "--max-count=5", "HEAD", "--"]) &&
+                  !info.UseShellExecute && info.Environment["GIT_NO_LAZY_FETCH"] == "1" &&
+                  info.Environment["GIT_ALLOW_PROTOCOL"] == string.Empty,
+                "metadata command has exact fixed argv and the existing isolated no-network Git environment");
+            check(await GitExecutablePin.TryCreateDefaultHostAsync(new string('0', 64)) is null,
+                "metadata operation rejects an incorrect pinned Git executable digest");
+            var tooLarge = new GitHeadProbe(new FixtureRunner((_, _) => Task.FromResult(new GitHeadProcessCapture(
+                0, new string('x', GitHeadProbe.MaximumMetadataCapturedCharacters + 1), string.Empty, null))))
+                .RunRecentFirstParentMetadataAsync(pin, root);
+            check((await tooLarge).FailureCode == "output_limit_exceeded",
+                "metadata operation enforces its separate bounded capture limit");
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task<byte[]> HashFileAsync(string path)
+    {
+        await using var file = File.OpenRead(path);
+        return await SHA256.HashDataAsync(file);
+    }
+
     private static async Task VerifyMcpAsync(
         GitExecutablePin pin,
         string repository,
@@ -537,9 +674,9 @@ internal static class GitHeadProbeTests
         }), cancellationToken: deadline.Token);
 
         var tools = await client.ListToolsAsync(cancellationToken: deadline.Token);
-        check(tools.Count == 3 && tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal)
+        check(tools.Count == 4 && tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal)
                 .SetEquals([GitHeadProbeMcp.ToolName, GitHeadProbeMcp.StagedChangesToolName,
-                    GitHeadProbeMcp.RecentFirstParentCommitsToolName]),
+                    GitHeadProbeMcp.RecentFirstParentCommitsToolName, GitHeadProbeMcp.RecentFirstParentMetadataToolName]),
             "actual CLI stdio exposes only the three fixed pinned Git probes");
         var result = await client.CallToolAsync(GitHeadProbeMcp.ToolName, cancellationToken: deadline.Token);
         var actualObjectId = result.StructuredContent is { } actualReport

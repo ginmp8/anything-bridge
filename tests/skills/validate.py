@@ -57,7 +57,7 @@ EVIDENCE = {
     "bridge-runtime": (
         "docs/generated-mcp-stdio.md",
         (
-            "serve-stdio-generated <gh|dotnet|dotnet-version|git>",
+            "serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata>",
             "distinct opt-in contract",
             "standard Git host",
             "standard Windows or Debian/Linux host",

@@ -9,6 +9,7 @@ internal static class GitHeadProbeMcp
     internal const string ToolName = "git_head_commit";
     internal const string StagedChangesToolName = "git_has_staged_changes";
     internal const string RecentFirstParentCommitsToolName = "git_recent_first_parent_commits";
+    internal const string RecentFirstParentMetadataToolName = "git_recent_first_parent_metadata";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     internal static McpServerTool CreateTool(
@@ -70,6 +71,21 @@ internal static class GitHeadProbeMcp
             });
     }
 
+    internal static McpServerTool CreateRecentFirstParentMetadataTool(
+        GitExecutablePin pin, string repositoryRoot, GitHeadProbe? probe = null, SemaphoreSlim? dispatchSlot = null)
+    {
+        probe ??= new GitHeadProbe();
+        return CreateReadOnlyTool(RecentFirstParentMetadataToolName,
+            $"Read up to {GitHeadProbe.MaximumRecentFirstParentCommitIds} first-parent-traversed commit records with committer timestamps and actual parent IDs from the fixed repository.",
+            dispatchSlot ?? new SemaphoreSlim(1, 1), async cancellationToken =>
+            {
+                var result = await probe.RunRecentFirstParentMetadataAsync(pin, repositoryRoot, cancellationToken);
+                return result.Succeeded
+                    ? Report(new GitRecentFirstParentMetadataReport(1, result.Commits!))
+                    : Error($"The fixed Git recent-history metadata probe failed ({result.FailureCode ?? "unknown"}).");
+            });
+    }
+
     private static McpServerTool CreateReadOnlyTool(
         string name,
         string description,
@@ -120,7 +136,8 @@ internal static class GitHeadProbeMcp
             {
                 CreateTool(pin, repositoryRoot, probe, dispatchSlot),
                 CreateStagedChangesTool(pin, repositoryRoot, probe, dispatchSlot),
-                CreateRecentFirstParentCommitsTool(pin, repositoryRoot, probe, dispatchSlot)
+                CreateRecentFirstParentCommitsTool(pin, repositoryRoot, probe, dispatchSlot),
+                CreateRecentFirstParentMetadataTool(pin, repositoryRoot, probe, dispatchSlot)
             }
         };
         await using var server = McpServer.Create(new StdioServerTransport(options), options);
@@ -143,4 +160,5 @@ internal static class GitHeadProbeMcp
     private sealed record GitHeadCommitReport(int Version, string CommitObjectId);
     private sealed record GitStagedChangesReport(int Version, bool HasStagedChanges);
     private sealed record GitRecentFirstParentCommitsReport(int Version, IReadOnlyList<string> CommitObjectIds);
+    private sealed record GitRecentFirstParentMetadataReport(int Version, IReadOnlyList<GitRecentFirstParentCommitMetadata> Commits);
 }

@@ -198,6 +198,8 @@ internal static class GeneratedMcpStdio
             ScopedIntegrationCatalog.DotnetSdkVersionKind,
         GeneratedMcpKind.GitRecentFirstParentCommits =>
             ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind,
+        GeneratedMcpKind.GitRecentFirstParentMetadata =>
+            ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind,
         _ => null
     };
 

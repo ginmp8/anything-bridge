@@ -66,6 +66,8 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
                     await DispatchDotnetVersionAsync(integration, cancellationToken),
                 ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind =>
                     await DispatchGitRecentFirstParentCommitsAsync(integration, cancellationToken),
+                ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind =>
+                    await DispatchGitRecentFirstParentMetadataAsync(integration, cancellationToken),
                 _ => Failed()
             };
             cancellationToken.ThrowIfCancellationRequested();
@@ -188,6 +190,19 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
             : Failed();
     }
 
+    private static async Task<CallToolResult> DispatchGitRecentFirstParentMetadataAsync(
+        ScopedIntegration integration, CancellationToken cancellationToken)
+    {
+        if (integration.Account is not null || integration.Owner is not null || integration.Repository is not null ||
+            integration.RepositoryRoot is null || integration.SchemaId is not null || integration.SchemaSha256 is not null)
+            return Failed();
+        var pin = await GitExecutablePin.TryCreateDefaultHostAsync(integration.Sha256, cancellationToken);
+        if (pin is null || !PathEquals(integration.ExecutablePath, pin.ExecutablePath)) return Failed();
+        var result = await new GitHeadProbe().RunRecentFirstParentMetadataAsync(pin, integration.RepositoryRoot, cancellationToken);
+        return result.Succeeded && result.Commits is not null
+            ? Success(new GitRecentFirstParentMetadataResponse(1, result.Commits)) : Failed();
+    }
+
     private static TrustedGhProfile? CreateDefaultProfile(string account)
     {
         var result = TrustedGhProfile.TryCreate(account);
@@ -207,6 +222,7 @@ internal sealed class ScopedIntegrationDispatcher : IScopedIntegrationDispatcher
     }
 
     private sealed record GitRecentFirstParentCommitsResponse(int Version, IReadOnlyList<string> CommitObjectIds);
+    private sealed record GitRecentFirstParentMetadataResponse(int Version, IReadOnlyList<GitRecentFirstParentCommitMetadata> Commits);
 
     private static CallToolResult Success<T>(T value)
     {

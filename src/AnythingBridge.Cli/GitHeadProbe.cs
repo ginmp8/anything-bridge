@@ -213,7 +213,8 @@ internal static class GitRepositoryRoot
     internal static bool TryValidate(
         string? path,
         out string canonicalPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool requireCompleteHistory = false)
     {
         canonicalPath = string.Empty;
         cancellationToken.ThrowIfCancellationRequested();
@@ -261,6 +262,9 @@ internal static class GitRepositoryRoot
                 !HasNoExternalConfigIncludes(Path.Combine(gitDirectory, "config"), cancellationToken) ||
                 HasEntry(Path.Combine(gitDirectory, "config.worktree")) ||
                 HasEntry(Path.Combine(gitDirectory, "commondir")))
+                return false;
+            if (requireCompleteHistory && (HasEntry(Path.Combine(gitDirectory, "shallow")) ||
+                    HasEntry(Path.Combine(gitDirectory, "info", "grafts"))))
                 return false;
 
             var objects = Path.Combine(gitDirectory, "objects");
@@ -558,7 +562,8 @@ internal enum GitProbeOperation
 {
     HeadCommit,
     StagedChanges,
-    RecentFirstParentCommits
+    RecentFirstParentCommits,
+    RecentFirstParentMetadata
 }
 
 internal interface IGitHeadProcessRunner
@@ -587,10 +592,19 @@ internal sealed record GitRecentFirstParentCommitsProbeResult(
     internal bool Succeeded => CommitObjectIds is not null && FailureCode is null;
 }
 
+internal sealed record GitRecentFirstParentCommitMetadata(string CommitObjectId, long CommitterTimestamp,
+    IReadOnlyList<string> ParentObjectIds);
+internal sealed record GitRecentFirstParentMetadataProbeResult(
+    IReadOnlyList<GitRecentFirstParentCommitMetadata>? Commits, string? FailureCode)
+{
+    internal bool Succeeded => Commits is not null && FailureCode is null;
+}
+
 internal sealed class GitHeadProbe
 {
     internal const int MaximumCapturedCharacters = 512;
     internal const int MaximumRecentFirstParentCommitIds = 5;
+    internal const int MaximumMetadataCapturedCharacters = 2048;
     internal static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
     private readonly IGitHeadProcessRunner _runner;
@@ -632,6 +646,45 @@ internal sealed class GitHeadProbe
         CancellationToken cancellationToken = default) =>
         InterpretRecentFirstParentCommitsCapture(
             await CaptureAsync(pin, repositoryRoot, GitProbeOperation.RecentFirstParentCommits, cancellationToken));
+
+    internal async Task<GitRecentFirstParentMetadataProbeResult> RunRecentFirstParentMetadataAsync(
+        GitExecutablePin pin, string? repositoryRoot, CancellationToken cancellationToken = default) =>
+        InterpretRecentFirstParentMetadataCapture(
+            await CaptureAsync(pin, repositoryRoot, GitProbeOperation.RecentFirstParentMetadata, cancellationToken));
+
+    internal static GitRecentFirstParentMetadataProbeResult InterpretRecentFirstParentMetadataCapture(
+        GitHeadProcessCapture capture)
+    {
+        if (capture.FailureCode is { } failure) return new(null, failure);
+        if (capture.ExitCode != 0 || capture.StandardError.Length != 0) return new(null, "command_failed");
+        if (capture.StandardOutput.Length == 0) return new(Array.Empty<GitRecentFirstParentCommitMetadata>(), null);
+        if (!capture.StandardOutput.EndsWith('\n')) return new(null, "invalid_history_metadata");
+        var lines = capture.StandardOutput[..^1].Split('\n');
+        if (lines.Length > MaximumRecentFirstParentCommitIds) return new(null, "invalid_history_metadata");
+        var commits = new List<GitRecentFirstParentCommitMetadata>(lines.Length);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rawLine in lines)
+        {
+            var line = rawLine.EndsWith('\r') ? rawLine[..^1] : rawLine;
+            var fields = line.Split(' ', StringSplitOptions.None);
+            if (fields.Length < 2 || fields.Any(field => field.Length == 0) ||
+                fields[1].Length is not (40 or 64) || !fields[1].All(IsLowerHex) ||
+                !long.TryParse(fields[0], System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out var timestamp) ||
+                fields[0] != timestamp.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
+                fields.Skip(2).Any(parent => parent.Length != fields[1].Length || !parent.All(IsLowerHex) || parent == fields[1]) ||
+                (commits.Count > 0 && (commits[0].CommitObjectId.Length != fields[1].Length ||
+                  commits[^1].ParentObjectIds.FirstOrDefault() != fields[1])) ||
+                !seen.Add(fields[1])) return new(null, "invalid_history_metadata");
+            var parents = fields.Skip(2).ToArray();
+            if (parents.Distinct(StringComparer.Ordinal).Count() != parents.Length)
+                return new(null, "invalid_history_metadata");
+            commits.Add(new(fields[1], timestamp, parents));
+        }
+        return new(commits, null);
+    }
+
+    private static bool IsLowerHex(char value) => value is >= '0' and <= '9' or >= 'a' and <= 'f';
 
     internal static GitStagedChangesProbeResult InterpretStagedChangesCapture(GitHeadProcessCapture capture)
     {
@@ -692,7 +745,8 @@ internal sealed class GitHeadProbe
         timeout.CancelAfter(_timeout);
         try
         {
-            if (!GitRepositoryRoot.TryValidate(repositoryRoot, out var canonicalRoot, timeout.Token))
+            if (!GitRepositoryRoot.TryValidate(repositoryRoot, out var canonicalRoot, timeout.Token,
+                    requireCompleteHistory: operation == GitProbeOperation.RecentFirstParentMetadata))
                 return CaptureFailed("repository_rejected");
 
             if (!await pin.MatchesCurrentAsync(timeout.Token))
@@ -706,7 +760,9 @@ internal sealed class GitHeadProbe
 
             if (!await pin.MatchesCurrentAsync(timeout.Token))
                 return CaptureFailed("executable_changed");
-            if (capture.StandardOutput.Length > MaximumCapturedCharacters ||
+            var maximumCapture = operation == GitProbeOperation.RecentFirstParentMetadata
+                ? MaximumMetadataCapturedCharacters : MaximumCapturedCharacters;
+            if (capture.StandardOutput.Length > maximumCapture ||
                 capture.StandardError.Length > MaximumCapturedCharacters)
                 return CaptureFailed("output_limit_exceeded");
 
@@ -771,6 +827,8 @@ internal sealed class GitHeadProbe
                     "--no-textconv", "--ignore-submodules=all", "-O/dev/null", "HEAD", "--"],
             GitProbeOperation.RecentFirstParentCommits =>
                 ["rev-list", "--first-parent", $"--max-count={MaximumRecentFirstParentCommitIds}", "HEAD", "--"],
+            GitProbeOperation.RecentFirstParentMetadata =>
+                ["rev-list", "--timestamp", "--parents", "--first-parent", $"--max-count={MaximumRecentFirstParentCommitIds}", "HEAD", "--"],
             _ => throw new ArgumentOutOfRangeException(nameof(operation))
         };
         return ["-C", "{operatorPinnedRepositoryRoot}", "--no-pager", "--no-optional-locks", .. fixedArguments];
@@ -816,8 +874,10 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
         }
 
         process.StandardInput.Close();
-        var standardOutput = ReadBoundedAsync(process.StandardOutput, process, cancellationToken);
-        var standardError = ReadBoundedAsync(process.StandardError, process, cancellationToken);
+        var stdoutLimit = operation == GitProbeOperation.RecentFirstParentMetadata
+            ? GitHeadProbe.MaximumMetadataCapturedCharacters : GitHeadProbe.MaximumCapturedCharacters;
+        var standardOutput = ReadBoundedAsync(process.StandardOutput, process, stdoutLimit, cancellationToken);
+        var standardError = ReadBoundedAsync(process.StandardError, process, GitHeadProbe.MaximumCapturedCharacters, cancellationToken);
         try
         {
             await ProcessTreeStopper.WaitForCompletionAsync(cancellationToken, process.WaitForExitAsync(cancellationToken), standardOutput, standardError);
@@ -847,6 +907,7 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
     private static async Task<string> ReadBoundedAsync(
         StreamReader reader,
         Process process,
+        int maximumCapture,
         CancellationToken cancellationToken)
     {
         var output = new StringBuilder();
@@ -856,7 +917,7 @@ internal sealed class GitHeadProcessRunner : IGitHeadProcessRunner
             var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
             if (read == 0)
                 return output.ToString();
-            if (output.Length + read > GitHeadProbe.MaximumCapturedCharacters)
+            if (output.Length + read > maximumCapture)
             {
                 ProcessTreeStopper.TryKill(process);
                 throw new GitHeadOutputLimitException();

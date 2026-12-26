@@ -310,6 +310,74 @@ internal static class ReviewedMcpConversionTests
             check(stderr.All(line => !line.Contains(token, StringComparison.Ordinal)) &&
                   !File.ReadAllText(grantsPath).Contains(token, StringComparison.Ordinal),
                 "the stdio server and grant file disclose no fixture bearer");
+
+            const string metadataId = "git-metadata-fixture";
+            using (var output = new StringWriter())
+            using (var error = new StringWriter())
+                check(await BridgeCommand.RunAsync(
+                          ["gateway-catalog", "register-git-metadata", catalogPath, metadataId,
+                              identity.Sha256, repository, "--confirm"], output, error) == 0 &&
+                      error.ToString().Length == 0,
+                    "metadata registration creates its own pinned Git catalog entry without the reviewed rev-list schema");
+            check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, metadataId, true),
+                "metadata catalog entry remains disabled until separately enabled");
+            var metadataIntegration = (await ScopedIntegrationCatalog.ReadAsync(catalogPath))!
+                .Single(item => item.Id == metadataId);
+            check(metadataIntegration.Kind == ScopedIntegrationCatalog.GitRecentFirstParentMetadataKind &&
+                  metadataIntegration.Generation != integration.Generation &&
+                  metadataIntegration.ScopeFingerprint != integration.ScopeFingerprint &&
+                  metadataIntegration.SchemaId is null,
+                "metadata uses an independent catalog kind, generation, and scope fingerprint");
+
+            var metadataToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+            await WriteGrantsAsync(grantsPath, metadataToken, integration, [Bind(integration)], cancellationToken);
+            var metadataEnvironment = StdioClientTransportOptions.GetDefaultEnvironmentVariables();
+            metadataEnvironment.Remove(GeneratedMcpStdioLauncher.TokenEnvironmentVariable);
+            metadataEnvironment[GeneratedMcpStdioLauncher.TokenEnvironmentVariable] = metadataToken;
+            var metadataTransport = new StdioClientTransport(new StdioClientTransportOptions
+            {
+                Command = runtimePin.ExecutablePath,
+                Arguments = [cliAssembly, "serve-stdio-generated", "git-metadata", metadataId,
+                    catalogPath, grantsPath, "--confirm"],
+                WorkingDirectory = root,
+                InheritEnvironmentVariables = false,
+                EnvironmentVariables = metadataEnvironment,
+                StandardErrorLines = line => stderr.Enqueue(line),
+                Name = "git-history-metadata-fixture"
+            });
+            await using var metadataClient = await McpClient.CreateAsync(metadataTransport, cancellationToken: cancellationToken);
+            check((await metadataClient.ListToolsAsync(cancellationToken: cancellationToken)).Count == 0 &&
+                  IsDenied(await metadataClient.CallToolAsync(
+                      GitHeadProbeMcp.RecentFirstParentMetadataToolName, cancellationToken: cancellationToken), metadataToken),
+                "the existing ID-only grant does not authorize the separately named metadata tool");
+
+            await WriteGrantsAsync(grantsPath, metadataToken, metadataIntegration,
+                [Bind(metadataIntegration)], cancellationToken);
+            var metadataTools = await metadataClient.ListToolsAsync(cancellationToken: cancellationToken);
+            check(metadataTools.Count == 1 &&
+                  metadataTools[0].ProtocolTool.Name == GitHeadProbeMcp.RecentFirstParentMetadataToolName,
+                "the exact metadata grant exposes only the metadata tool");
+            var metadataExpectedResult = await RunGitAsync(gitPath, repository,
+                ["--no-pager", "--no-optional-locks", "rev-list", "--timestamp", "--parents",
+                 "--first-parent", "--max-count=5", "HEAD", "--"]);
+            var metadataSuccess = await metadataClient.CallToolAsync(
+                GitHeadProbeMcp.RecentFirstParentMetadataToolName, cancellationToken: cancellationToken);
+            check(IsMetadataSuccess(metadataSuccess, metadataExpectedResult.StandardOutput, metadataToken),
+                "granted metadata stdio call matches actual timestamp, ID and every actual parent from fixed Git");
+            var metadataArgsDenied = await metadataClient.CallToolAsync(
+                GitHeadProbeMcp.RecentFirstParentMetadataToolName,
+                new Dictionary<string, object?> { ["revision"] = "--all" }, cancellationToken: cancellationToken);
+            check(IsDenied(metadataArgsDenied, metadataToken),
+                "metadata tool rejects caller-selected revision arguments");
+            check(IsDenied(await metadataClient.CallToolAsync(
+                      GitHeadProbeMcp.RecentFirstParentCommitsToolName, cancellationToken: cancellationToken), metadataToken),
+                "metadata grant cannot authorize the existing ID-only tool");
+            await WriteGrantsAsync(grantsPath, metadataToken, metadataIntegration,
+                Array.Empty<ScopedIntegrationBinding>(), cancellationToken);
+            check((await metadataClient.ListToolsAsync(cancellationToken: cancellationToken)).Count == 0 &&
+                  IsDenied(await metadataClient.CallToolAsync(
+                      GitHeadProbeMcp.RecentFirstParentMetadataToolName, cancellationToken: cancellationToken), metadataToken),
+                "revoking the metadata grant removes its tool and blocks subsequent dispatch");
         }
         finally
         {
@@ -511,6 +579,30 @@ internal static class ReviewedMcpConversionTests
             .SequenceEqual(expectedCommitIds) &&
         result.Content is { Count: 1 } content && content[0] is TextContentBlock text &&
         text.Text.Contains(expectedCommitIds[0], StringComparison.Ordinal) && !text.Text.Contains(token, StringComparison.Ordinal);
+
+    private static bool IsMetadataSuccess(CallToolResult result, string expectedText, string token)
+    {
+        if (result.IsError is true || result.StructuredContent is not { ValueKind: JsonValueKind.Object } value ||
+            value.EnumerateObject().Select(property => property.Name).SequenceEqual(["version", "commits"]) is false ||
+            value.GetProperty("version").GetInt32() != 1 || result.Content is not { Count: 1 } content ||
+            content[0] is not TextContentBlock text || text.Text.Contains(token, StringComparison.Ordinal))
+            return false;
+        var expected = expectedText.TrimEnd('\r', '\n').Split('\n')
+            .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToArray();
+        var actual = value.GetProperty("commits").EnumerateArray().ToArray();
+        return expected.Length == actual.Length && actual.Select((record, index) =>
+        {
+            var fields = expected[index];
+            return fields.Length >= 2 &&
+                   record.EnumerateObject().Select(property => property.Name)
+                       .SequenceEqual(["commitObjectId", "committerTimestamp", "parentObjectIds"]) &&
+                   record.GetProperty("commitObjectId").GetString() == fields[1] &&
+                   record.GetProperty("committerTimestamp").GetInt64() ==
+                       long.Parse(fields[0], System.Globalization.CultureInfo.InvariantCulture) &&
+                   record.GetProperty("parentObjectIds").EnumerateArray().Select(parent => parent.GetString())
+                       .SequenceEqual(fields.Skip(2));
+        }).All(matches => matches);
+    }
 
     private static bool IsDenied(CallToolResult result, string token) =>
         result.IsError is true && result.StructuredContent is null &&

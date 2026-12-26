@@ -14,6 +14,7 @@ Use only for the generator contracts visible in current `anything --help`. Read 
 - `generate mcp gh` emits the fixed `github_repository_metadata` descriptor.
 - `generate mcp dotnet` emits the unchanged fixed `dotnet_sdk_inventory` descriptor. `generate mcp dotnet-version` emits the distinct closed `dotnet_sdk_version` descriptor using only fixed `--version`; invocation requires its separately registered, enabled catalog generation and exact client grant.
 - `generate mcp git <absolute-schema-registry-file> <schema-id>` accepts only a reviewed version 1 `git rev-list` schema for standard Git. The typed tool is `git_recent_first_parent_commits`, with fixed `HEAD`, first-parent traversal, and a maximum of five commit IDs.
+- `generate mcp git-metadata` emits the separately opted `git_recent_first_parent_metadata` descriptor for up to five commit IDs, committer timestamps, and actual parent ID lists. It has its own catalog kind, generation, and grant.
 - Treat each output as version 1 inventory-only JSON with a closed, empty caller input schema. It is not an executable manifest, grant, or client configuration.
 - For service operation, separately register the exact typed integration, explicitly enable it, and configure a distinct scoped grant for the intended local client. Follow [catalog and grants](../../docs/scoped-gateway-catalog.md); never broaden a binding to make a test pass.
 

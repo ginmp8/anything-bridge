@@ -14,7 +14,7 @@ Do not claim Windows native pairing, external MCP client compatibility, clean-ma
 ## Runtime surfaces
 
 - CLI development uses the repository's .NET 10 target and `global.json` SDK selection. The repo can build on supported development hosts when dependencies are available.
-- `serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm` needs a trusted local host to launch the process and supply that exact client's credential through protected process environment. It is not remote authentication.
+- `serve-stdio-generated <gh|dotnet|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm` needs a trusted local host to launch the process and supply that exact client's credential through protected process environment. It is not remote authentication.
 - GH metadata uses a pinned local GH executable and expected active GitHub.com account. A live request needs explicit exact-scope authorization and working account access.
 - The generated .NET SDK adapter calls only the pinned standard Windows or Debian/Linux host (`/usr/share/dotnet/dotnet` on Linux). Unsupported platforms deny before process start.
 - Generated Git first-parent reads use the standard Git host, a reviewed `git rev-list` schema, a pinned local repository, and an enabled exact scoped grant. Linux support is limited to x64/arm64 with statx support; Windows acceptance is separate.

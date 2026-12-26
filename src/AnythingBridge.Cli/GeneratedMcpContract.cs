@@ -10,7 +10,8 @@ internal enum GeneratedMcpKind
     GitHubRepositoryMetadata,
     DotnetSdkInventory,
     DotnetSdkVersion,
-    GitRecentFirstParentCommits
+    GitRecentFirstParentCommits,
+    GitRecentFirstParentMetadata
 }
 
 /// <summary>
@@ -106,6 +107,16 @@ internal sealed class GeneratedMcpContract
         }
         """;
 
+    private const string GitMetadataOutputSchemaJson = """
+        { "type":"object", "additionalProperties":false, "required":["version","commits"], "properties":{
+          "version":{"type":"integer","const":1}, "commits":{"type":"array","maxItems":5,"items":{
+            "type":"object","additionalProperties":false,"required":["commitObjectId","committerTimestamp","parentObjectIds"],"properties":{
+              "commitObjectId":{"type":"string","pattern":"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+              "committerTimestamp":{"type":"integer"},
+              "parentObjectIds":{"type":"array","items":{"type":"string","pattern":"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}}
+            }}}} }
+        """;
+
     private const string DotnetVersionOutputSchemaJson = """
         { "type":"object", "additionalProperties":false, "required":["version","executableSha256","sdkVersion"],
           "properties": { "version":{"type":"integer","const":1}, "executableSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
@@ -133,6 +144,7 @@ internal sealed class GeneratedMcpContract
         GeneratedMcpKind.DotnetSdkInventory => "dotnet",
         GeneratedMcpKind.DotnetSdkVersion => "dotnet-version",
         GeneratedMcpKind.GitRecentFirstParentCommits => "git",
+        GeneratedMcpKind.GitRecentFirstParentMetadata => "git-metadata",
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
 
@@ -144,6 +156,7 @@ internal sealed class GeneratedMcpContract
         GeneratedMcpKind.DotnetSdkInventory => "dotnet_sdk_inventory",
         GeneratedMcpKind.DotnetSdkVersion => "dotnet_sdk_version",
         GeneratedMcpKind.GitRecentFirstParentCommits => GitHeadProbeMcp.RecentFirstParentCommitsToolName,
+        GeneratedMcpKind.GitRecentFirstParentMetadata => GitHeadProbeMcp.RecentFirstParentMetadataToolName,
         _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
     };
 
@@ -170,6 +183,11 @@ internal sealed class GeneratedMcpContract
         if (string.Equals(cli, "git", StringComparison.Ordinal))
         {
             contract = new GeneratedMcpContract(GeneratedMcpKind.GitRecentFirstParentCommits);
+            return true;
+        }
+        if (string.Equals(cli, "git-metadata", StringComparison.Ordinal))
+        {
+            contract = new GeneratedMcpContract(GeneratedMcpKind.GitRecentFirstParentMetadata);
             return true;
         }
 
@@ -213,6 +231,7 @@ internal sealed class GeneratedMcpContract
             GeneratedMcpKind.DotnetSdkInventory => ".NET SDK inventory",
             GeneratedMcpKind.DotnetSdkVersion => ".NET effective SDK version",
             GeneratedMcpKind.GitRecentFirstParentCommits => "Recent first-parent Git commits",
+            GeneratedMcpKind.GitRecentFirstParentMetadata => "Recent first-parent Git commit metadata",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         },
         Description = Kind switch
@@ -229,6 +248,8 @@ internal sealed class GeneratedMcpContract
             GeneratedMcpKind.GitRecentFirstParentCommits =>
                 "Read at most five recent first-parent commit IDs from the single Git repository and standard Git host fixed by the local operator. " +
                 "This tool accepts no arguments and cannot select a revision, repository, executable, command, or flags. No shell is used.",
+            GeneratedMcpKind.GitRecentFirstParentMetadata =>
+                "Read up to five first-parent-traversed Git commit records with committer timestamps and actual parent IDs from the fixed local repository. Parent IDs are the actual parent list; traversal follows only the first parent.",
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         },
         InputSchema = ParseElement(InputSchemaJson),
@@ -238,6 +259,7 @@ internal sealed class GeneratedMcpContract
             GeneratedMcpKind.DotnetSdkInventory => DotnetOutputSchemaJson,
             GeneratedMcpKind.DotnetSdkVersion => DotnetVersionOutputSchemaJson,
             GeneratedMcpKind.GitRecentFirstParentCommits => GitOutputSchemaJson,
+            GeneratedMcpKind.GitRecentFirstParentMetadata => GitMetadataOutputSchemaJson,
             _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
         }),
         Annotations = new ToolAnnotations
@@ -248,6 +270,7 @@ internal sealed class GeneratedMcpContract
                 GeneratedMcpKind.DotnetSdkInventory => ".NET SDK inventory",
                 GeneratedMcpKind.DotnetSdkVersion => ".NET effective SDK version",
                 GeneratedMcpKind.GitRecentFirstParentCommits => "Recent first-parent Git commits",
+                GeneratedMcpKind.GitRecentFirstParentMetadata => "Recent first-parent Git commit metadata",
                 _ => throw new InvalidOperationException("Unsupported generated MCP kind.")
             },
             ReadOnlyHint = true,
@@ -361,6 +384,15 @@ internal sealed class GeneratedMcpContract
             executableSelector = "operator-pinned-standard-git-host",
             argumentTransport = "ProcessStartInfo.ArgumentList",
             argvTemplate = GitHeadProbe.CreateArgumentTemplate(GitProbeOperation.RecentFirstParentCommits),
+            resourceBinding = "One normal local Git repository root pinned by the local operator; the repository and revision are not request inputs.",
+            acceptsCallerArguments = false,
+            usesShell = false
+        },
+        GeneratedMcpKind.GitRecentFirstParentMetadata => new
+        {
+            executableSelector = "operator-pinned-standard-git-host",
+            argumentTransport = "ProcessStartInfo.ArgumentList",
+            argvTemplate = GitHeadProbe.CreateArgumentTemplate(GitProbeOperation.RecentFirstParentMetadata),
             resourceBinding = "One normal local Git repository root pinned by the local operator; the repository and revision are not request inputs.",
             acceptsCallerArguments = false,
             usesShell = false

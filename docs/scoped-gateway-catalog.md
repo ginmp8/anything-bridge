@@ -17,6 +17,7 @@ anything gateway-catalog list <absolute-catalog-file>
 anything gateway-catalog register-gh <absolute-catalog-file> <id> <absolute-gh-path> <sha256> <account> <owner> <repository> --confirm
 anything gateway-catalog register-dotnet <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
 anything gateway-catalog register-dotnet-version <absolute-catalog-file> <id> <standard-dotnet-sha256> --confirm
+anything gateway-catalog register-git-metadata <absolute-catalog-file> <id> <standard-git-sha256> <absolute-repository-root> --confirm
 anything gateway-catalog enable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog disable <absolute-catalog-file> <id> --confirm
 anything gateway-catalog remove <absolute-catalog-file> <id> --confirm

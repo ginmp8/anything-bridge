@@ -62,6 +62,30 @@ internal static class GeneratedMcpContractTests
                 "generated structured success and generic denial contracts match the reviewed adapter");
         }
 
+        check(GeneratedMcpContract.TryCreate("git-metadata", out var gitMetadata) &&
+              gitMetadata is not null && gitMetadata.ToolName == "git_recent_first_parent_metadata" &&
+              GeneratedMcpContract.TryCreate("git", out var idOnly) && idOnly is not null &&
+              gitMetadata.Kind != idOnly.Kind,
+            "metadata history is an independently named generated contract");
+        if (gitMetadata is not null)
+        {
+            using var generated = JsonDocument.Parse(gitMetadata.ToJson());
+            var invocation = generated.RootElement.GetProperty("fixedInvocation");
+            var argv = invocation.GetProperty("argvTemplate").EnumerateArray().Select(item => item.GetString()).ToArray();
+            check(argv.SequenceEqual(["-C", "{operatorPinnedRepositoryRoot}", "--no-pager", "--no-optional-locks",
+                      "rev-list", "--timestamp", "--parents", "--first-parent", "--max-count=5", "HEAD", "--"]) &&
+                  !invocation.GetProperty("acceptsCallerArguments").GetBoolean() &&
+                  generated.RootElement.GetProperty("tool").GetProperty("inputSchema")
+                      .GetProperty("additionalProperties").ValueKind == JsonValueKind.False,
+                "metadata descriptor fixes timestamp, parent, first-parent, max-count, HEAD, and closed input");
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            check(await BridgeCommand.RunAsync(["generate", "mcp", "git-metadata"], output, error) == 0 &&
+                  JsonDocument.Parse(output.ToString()).RootElement.GetProperty("kind").GetString() ==
+                      "git_recent_first_parent_metadata",
+                "generate mcp exposes the separate metadata descriptor");
+        }
+
         check(GeneratedMcpContract.TryCreate("dotnet", out var inventory) && inventory is not null &&
               inventory.ToolName == "dotnet_sdk_inventory" &&
               JsonDocument.Parse(inventory.ToJson()).RootElement.GetProperty("fixedInvocation").GetProperty("argvTemplate")[0].GetString() == "--list-sdks",

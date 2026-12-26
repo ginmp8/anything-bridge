@@ -7,6 +7,7 @@ regenerate, install, or grant authority to an arbitrary CLI.
 ```text
 anything generate mcp gh
 anything generate mcp dotnet
+anything generate mcp git-metadata
 anything generate mcp git <absolute-schema-registry-file> <schema-id>
 ```
 
@@ -22,13 +23,25 @@ generated file and turn it into commands.
 | `gh` | `github_repository_metadata` | Fixed `gh repo view github.com/<owner>/<repo> --json name,description,url,visibility,isPrivate,defaultBranchRef`; the executable, account and repository are exact operator-selected pins. |
 | `dotnet` | `dotnet_sdk_inventory` | Fixed `dotnet --list-sdks`, from the pinned standard Windows or Debian/Linux host (`/usr/share/dotnet/dotnet` on Linux). |
 | `dotnet-version` | `dotnet_sdk_version` | Fixed `dotnet --version`, from the separately registered standard host, with the working directory fixed to its trusted system directory and `global.json` absent throughout that directory's ancestor chain. |
+| `git-metadata` | `git_recent_first_parent_metadata` | Separate typed operation runs fixed `git -C <pinned-root> --no-pager --no-optional-locks rev-list --timestamp --parents --first-parent --max-count=5 HEAD --` with the standard Git host. |
+
+Git's `--timestamp --parents` text record order is timestamp, commit object
+ID, then zero or more parent object IDs. The structured metadata operation
+labels these as `committerTimestamp`, `commitObjectId`, and
+`parentObjectIds`. It returns at most five records containing the timestamp
+in Unix seconds and the actual parent object IDs in Git's output order.
+`--first-parent` controls which
+commits are traversed; with `--parents`, merge records still contain every
+actual parent. It does not return author or message data, tree or file
+contents, diffs, status, or worktree information. Its catalog kind,
+generation, and client grant are separate from the ID-only operation.
 | `git` plus a reviewed registry record for `rev-list` | `git_recent_first_parent_commits` | Existing typed `GitHeadProbe` adapter runs fixed `git -C <pinned-root> --no-pager --no-optional-locks rev-list --first-parent --max-count=5 HEAD --` with the standard Git host. |
 
 The scoped generated .NET adapter accepts only the reviewed standard host for
 the current Windows or Debian/Linux platform. Unsupported platforms fail
 before process start. The `dotnet` operation remains the fixed `--list-sdks` inventory. `dotnet-version` is a distinct opt-in contract, catalog kind, generation, and grant. Its closed output contains `version`, `executableSha256`, and `sdkVersion`; it reports the SDK selected by the pinned host from the trusted system directory and does not claim project-effective resolution.
 
-All three operations take **no caller arguments**. Nested flags like `repo`
+All generated operations take **no caller arguments**. Nested flags like `repo`
 or `owner`, unexpected properties, arbitrary command names, unsupported
 CLIs, and resource/argv overrides are not part of the contract. Fixed
 nested CLI command and flags are wired into the typed adapter; no shell,
@@ -88,7 +101,7 @@ Configure the launcher to run this command (replace the placeholders, but
 never put the token on the command line):
 
 ```text
-anything serve-stdio-generated <gh|dotnet|dotnet-version|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
+anything serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm
 ```
 
 The launcher starts one local SDK stdio process. The CLI consumes its
@@ -166,3 +179,5 @@ not an atomic revocation/OS-start boundary. External client pairing, live
 authenticated gh, broader CLI coverage and clean Windows acceptance remain
 separate. No merge, release, or completion of #15/#10 is claimed by merely
 generating a schema.
+
+For the metadata operation, shallow repositories and local graft metadata are rejected before launch; this prevents known parent-list rewriting. The existing same-user filesystem replacement race remains.
