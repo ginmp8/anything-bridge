@@ -62,8 +62,8 @@ internal static class McpReferenceExecutionGrants
         {
             var manifestBytes = await OpenApiLocalFiles.ReadBoundedAsync(
                 canonicalManifest, McpReferenceImport.MaximumManifestBytes, cancellationToken);
-            if (!McpReferenceImport.TryParseManifest(manifestBytes, out var manifest) ||
-                manifest is not { Version: 2 } || !McpReferenceImport.HasConsistentSchemaDefinitions(manifest.Review))
+            if (!McpReferenceImport.TryParseManifest(manifestBytes, out var manifest) || manifest is null ||
+                !McpReferenceImport.IsEligibleForReviewedRuntime(manifest))
                 return false;
 
             var review = manifest.Review;
@@ -117,8 +117,8 @@ internal static class McpReferenceExecutionGrants
                 canonicalManifest, McpReferenceImport.MaximumManifestBytes, cancellationToken);
             grantBytes = await OpenApiLocalFiles.ReadBoundedAsync(
                 canonicalGrant, MaximumGrantBytes, cancellationToken);
-            if (!McpReferenceImport.TryParseManifest(manifestBytes, out var manifest) ||
-                manifest is not { Version: 2 } || !McpReferenceImport.HasConsistentSchemaDefinitions(manifest.Review) ||
+            if (!McpReferenceImport.TryParseManifest(manifestBytes, out var manifest) || manifest is null ||
+                !McpReferenceImport.IsEligibleForReviewedRuntime(manifest) ||
                 !TryParseGrant(grantBytes, out var grant) || grant is null ||
                 !StringComparer.Ordinal.Equals(grant.ManifestPath, canonicalManifest) ||
                 !StringComparer.Ordinal.Equals(grant.ToolName, manifest.Review.ToolName) ||

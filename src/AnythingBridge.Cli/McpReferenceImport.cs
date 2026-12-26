@@ -377,6 +377,9 @@ internal static class McpReferenceImport
                    HashSchemaPair(review.InputSchemaDefinition, review.OutputSchemaDefinition), review.SchemaSha256);
     }
 
+    internal static bool IsEligibleForReviewedRuntime(McpReferenceManifest manifest) =>
+        manifest.Version == 2 && HasConsistentSchemaDefinitions(manifest.Review);
+
     private static bool SameShape(McpReferenceShape left, McpReferenceShape right) =>
         left.Properties.SequenceEqual(right.Properties) &&
         left.Required.SequenceEqual(right.Required, StringComparer.Ordinal);

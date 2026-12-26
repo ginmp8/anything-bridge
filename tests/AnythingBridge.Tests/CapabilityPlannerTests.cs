@@ -147,6 +147,60 @@ internal static class CapabilityPlannerTests
               inventoryOnly.Required.Contains("independent_mcp_permission_grant") &&
               !JsonSerializer.Serialize(inventoryOnly).Contains("127.0.0.1", StringComparison.Ordinal),
             "exact imported MCP metadata is inventory-only, safely redacted, and cannot become executable authority");
+        var inputDefinition = JsonDocument.Parse("{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}").RootElement.Clone();
+        var outputDefinition = JsonDocument.Parse("{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\"}},\"required\":[],\"additionalProperties\":false}").RootElement.Clone();
+        var inputShape = new McpReferenceShape([], []);
+        var outputShape = new McpReferenceShape([new("value", "string")], []);
+        var v2Review = new McpReferenceReview("inventory-only", "http://127.0.0.1:43129/mcp", "fixture-server", "1.0",
+            "reference_tool", true, false, McpReferenceImport.HashSchemaPair(inputDefinition, outputDefinition),
+            McpReferenceImport.HashSchema(inputDefinition), McpReferenceImport.HashSchema(outputDefinition),
+            inputShape, outputShape, false) { InputSchemaDefinition = inputDefinition, OutputSchemaDefinition = outputDefinition };
+        await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(2, v2Review),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var v2Plan = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, mcpPath, null);
+        check(v2Plan.Decision == "candidate" && v2Plan.Selection is { Kind: "reviewed_mcp_reference", Adapter: "reviewed_mcp_reference_proxy" } &&
+              v2Plan.Selection.Generation == Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(mcpPath))).ToLowerInvariant() &&
+              v2Plan.Required.SequenceEqual(["independent_mcp_permission_grant", "explicit_operator_consent"]) &&
+              v2Plan.Diagnostics.Any(item => item.Code == "grant_not_checked") &&
+              v2Plan.Diagnostics.Any(item => item.Code == "consent_required") && v2Plan.Execution == "not_started" &&
+              !JsonSerializer.Serialize(v2Plan).Contains("127.0.0.1", StringComparison.Ordinal),
+            "exact strict v2 MCP reference produces a redacted inert candidate with separate grant and consent gates");
+        var v2OutputA = new StringWriter();
+        var v2OutputB = new StringWriter();
+        check(await BridgeCommand.RunAsync(["auto", "reference_tool", absentPath, contractPath, "--mcp-reference", mcpPath], v2OutputA, TextWriter.Null) == 0 &&
+              await BridgeCommand.RunAsync(["auto", "reference_tool", absentPath, contractPath, "--mcp-reference", mcpPath], v2OutputB, TextWriter.Null) == 0 &&
+              v2OutputA.ToString() == v2OutputB.ToString() &&
+              JsonDocument.Parse(v2OutputA.ToString()).RootElement.GetProperty("execution").GetString() == "not_started",
+            "actual auto CLI produces byte-stable v2 plans from inert local fixtures without dispatch");
+        var differentEndpoint = v2Review with { Uri = "http://127.0.0.1:43130/mcp" };
+        await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(2, differentEndpoint),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var distinctV2 = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, mcpPath, null);
+        check(distinctV2.Decision == "candidate" && distinctV2.Selection is not null &&
+              distinctV2.Selection.Generation != v2Plan.Selection!.Generation &&
+              distinctV2.Selection.Generation == Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(mcpPath))).ToLowerInvariant(),
+            "identical schemas at distinct reviewed endpoints have distinct exact manifest generations");
+        var invalidV2Review = v2Review with { SchemaSha256 = new string('0', 64) };
+        await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(2, invalidV2Review),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var invalidV2 = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, mcpPath, null);
+        check(invalidV2.Decision == "refused" && invalidV2.Selection is null && invalidV2.Diagnostics[0].Code == "mcp_reference_invalid_or_stale",
+            "strict v2 schema digest drift refuses instead of producing a planner candidate");
+        var catalogMatchingReview = v2Review with { ToolName = Kind };
+        await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(2, catalogMatchingReview),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var preferredV2 = await CapabilityPlanner.CreateAutoAsync(Kind, reusablePath, contractPath, mcpPath, null);
+        check(preferredV2.Decision == "candidate" && preferredV2.Selection?.IntegrationId == "reviewed-gh",
+            "enabled exact approved registry wins over an exact eligible v2 reference");
+        var blockedV2 = await CapabilityPlanner.CreateAutoAsync(Kind, disabledPath, contractPath, mcpPath, null);
+        check(blockedV2.Decision == "refused" && blockedV2.Diagnostics[0].Code == "denied_disabled" &&
+              blockedV2.Selection is null,
+            "a disabled exact catalog refusal remains final ahead of an exact eligible MCP reference");
+        var staleAuto = await CapabilityPlanner.CreateAutoAsync(Kind, stalePath, contractPath, mcpPath, null);
+        var ambiguousAuto = await CapabilityPlanner.CreateAutoAsync(Kind, ambiguousPath, contractPath, mcpPath, null);
+        check(staleAuto.Decision == "refused" && staleAuto.Diagnostics[0].Code == "stale_pin" && staleAuto.Selection is null &&
+              ambiguousAuto.Decision == "refused" && ambiguousAuto.Diagnostics[0].Code == "ambiguous" && ambiguousAuto.Selection is null,
+            "stale and ambiguous exact catalog refusals remain final ahead of eligible MCP fallback");
         var blockedInventory = await CapabilityPlanner.CreateAutoAsync("reference_tool", invalidPath, contractPath, mcpPath, null);
         check(blockedInventory.Decision == "refused" && blockedInventory.Selection is null &&
               blockedInventory.Diagnostics[0].Code == "catalog_invalid_or_unavailable",

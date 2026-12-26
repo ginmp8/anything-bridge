@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 
 namespace AnythingBridge;
 
@@ -71,7 +72,7 @@ internal static class CapabilityPlanner
 
         // Validate every explicitly supplied source that addresses this capability before selecting
         // a higher-priority candidate, so bad lower-priority state cannot be silently ignored.
-        McpReferenceManifest? suppliedReference = null;
+        ReviewedReferenceSnapshot? suppliedReference = null;
         if (mcpReferencePath is not null)
         {
             suppliedReference = await ReadMcpReferenceAsync(mcpReferencePath, cancellationToken);
@@ -99,9 +100,22 @@ internal static class CapabilityPlanner
 
         if (suppliedReference is not null)
         {
-            if (StringComparer.Ordinal.Equals(suppliedReference.Review.ToolName, capability))
-                return Refuse(capability, ["independent_mcp_permission_grant", "explicit_operator_consent"],
-                    "inventory_only_unsupported", "An exact MCP reference is inventory-only metadata; no compatible executable adapter is implemented.");
+            if (StringComparer.Ordinal.Equals(suppliedReference.Manifest.Review.ToolName, capability))
+            {
+                if (!McpReferenceImport.IsEligibleForReviewedRuntime(suppliedReference.Manifest))
+                    return Refuse(capability, ["independent_mcp_permission_grant", "explicit_operator_consent"],
+                        "inventory_only_unsupported", "The exact v1 MCP reference is inventory-only metadata; the reviewed proxy requires a strict v2 manifest.");
+
+                return new CapabilityPlan(1, capability, "candidate",
+                    new CapabilityPlanSelection("reviewed_mcp_reference", suppliedReference.ManifestSha256,
+                        "reviewed_mcp_reference", "reviewed_mcp_reference_proxy", "exact_current_v2_manifest_contract_match"),
+                    ["independent_mcp_permission_grant", "explicit_operator_consent"],
+                    [new("grant_not_checked", "The independent owner-private per-client MCP grant was not checked; no credential was requested or read."),
+                     new("consent_required", "Explicit operator consent and the independent client grant are required before separate dispatch."),
+                     new("remote_metadata_not_checked", "Planning validated only the local v2 manifest; it did not contact the endpoint or establish current remote metadata."),
+                     new("runtime_revalidation_required", "The separate runtime dispatch revalidates the endpoint identity and tool schema against the pinned manifest.")],
+                    "not_started");
+            }
         }
 
         if (notificationState == "valid")
@@ -157,13 +171,17 @@ internal static class CapabilityPlanner
         return true;
     }
 
-    private static async Task<McpReferenceManifest?> ReadMcpReferenceAsync(string path, CancellationToken cancellationToken)
+    private sealed record ReviewedReferenceSnapshot(McpReferenceManifest Manifest, string ManifestSha256);
+
+    private static async Task<ReviewedReferenceSnapshot?> ReadMcpReferenceAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
             if (!OpenApiLocalFiles.TryGetCanonicalPath(path, mustExist: true, out var canonical)) return null;
             var bytes = await OpenApiLocalFiles.ReadBoundedAsync(canonical, McpReferenceImport.MaximumManifestBytes, cancellationToken);
-            return McpReferenceImport.TryParseManifest(bytes, out var manifest) ? manifest : null;
+            return McpReferenceImport.TryParseManifest(bytes, out var manifest) && manifest is not null
+                ? new ReviewedReferenceSnapshot(manifest, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant())
+                : null;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) when (OpenApiLocalFiles.IsExpectedFailure(exception) || exception is JsonException) { return null; }

@@ -16,6 +16,14 @@ definitions alongside their scalar projection and verifies that they match.
 Existing version 1 inventory manifests remain readable and removable, but
 cannot receive a runtime grant; no automatic migration or promotion occurs.
 
+`anything auto` can plan an exact v2 manifest as a candidate for the fixed
+reviewed proxy. Planning validates only the local manifest and does not check a
+grant, read a client token, contact the endpoint, or assert that remote metadata
+is current. The plan requires a separate owner-private per-client grant and
+operator consent. Dispatch independently checks the grant and revalidates the
+server identity and selected tool schema before listing or calling it. Version
+1 manifests remain inventory-only and are refused by planning.
+
 ## Inspect and import
 
 Start the local reference server yourself. Inspect one selected tool:

@@ -181,7 +181,7 @@ entry points.
 ## Reviewed local MCP reference adapter
 
 Issue #25 also supports one explicitly imported, closed-scalar tool from a
-trusted local `127.0.0.1` MCP reference endpoint. Import stays inventory-only;
+trusted local `127.0.0.1` MCP reference endpoint. Import stays non-authorizing;
 a separate owner-private, expiring grant binds one client credential to the
 exact manifest bytes, tool and schema. The local stdio adapter rechecks the
 grant and the reference identity/schema before each call, returns only a
