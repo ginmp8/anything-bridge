@@ -1,0 +1,7 @@
+Show a repository value.
+
+USAGE
+  gh repo nested show [<name>] [flags]
+
+FLAGS
+  --format string  Output format

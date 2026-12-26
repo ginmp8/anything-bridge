@@ -1,0 +1,4 @@
+interface:
+  display_name: "Anything Bridge"
+  short_description: "Use the local Anything Bridge safely"
+  default_prompt: "Review the relevant Anything Bridge contract and perform an authorized supported workflow."

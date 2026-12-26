@@ -1,0 +1,9 @@
+# Offline runtime contract
+
+Check `anything --help` and the exact launch contract before suggesting syntax. Missing CLI, .NET 10 runtime/SDK, pin, catalog, grant, or supported host means stop and report. Do not install, auto-register, or use an arbitrary command fallback.
+
+Generated stdio uses `serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm` with a trusted local launcher and exact client credential in protected process environment. This is not remote authentication. GH requires a pinned executable, expected active GitHub.com account, exact-scope authorization, and working account access. .NET inventory uses the standard Windows or Debian/Linux host; unsupported platforms deny before process start. Git first-parent requires reviewed schema, pinned local repository, and enabled exact grant; Linux support is x64/arm64 with statx support, and Windows acceptance is separate.
+
+`serve-http-scoped` is IPv4 loopback only and requires explicit authorization to start. Reviewed OpenAPI stdio and MCP reference stdio are separate modes with their own exact review/import, grant, expiry, and loopback requirements. MCP reference identity is self-reported and does not authenticate its process. `--confirm` starts that adapter; it does not grant tool authority.
+
+Never claim native Windows pairing, external client compatibility, clean-machine installation, or production account success without evidence for that exact path. Report only transport and platform tested. Canonical details: [generated stdio](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/generated-mcp-stdio.md), [Windows quickstart](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/windows-quickstart.md), and [acceptance matrix](https://github.com/ginmp8/anything-bridge/blob/feat/anything-bridge-delivery/docs/acceptance-matrix.md).

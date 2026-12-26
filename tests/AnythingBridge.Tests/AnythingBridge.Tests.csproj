@@ -4,6 +4,17 @@
     <ProjectReference Include="..\..\src\AnythingBridge.Cli\AnythingBridge.Cli.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures\GhHelp\2.103.3\gh-root-help.txt"
+                      LogicalName="AnythingBridge.Tests.GhHelp.2.103.3.gh-root-help.txt" />
+    <EmbeddedResource Include="Fixtures\GhHelp\2.103.3\gh-repo-help.txt"
+                      LogicalName="AnythingBridge.Tests.GhHelp.2.103.3.gh-repo-help.txt" />
+    <EmbeddedResource Include="Fixtures\GhHelp\2.103.3\gh-repo-view-help.txt"
+                      LogicalName="AnythingBridge.Tests.GhHelp.2.103.3.gh-repo-view-help.txt" />
+    <EmbeddedResource Include="Fixtures\GhHelp\command-tree\*.txt"
+                      LogicalName="AnythingBridge.Tests.GhHelp.command-tree.%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>

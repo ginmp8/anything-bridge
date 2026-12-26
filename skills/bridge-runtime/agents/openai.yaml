@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bridge Runtime"
+  short_description: "Check local runtime prerequisites"
+  default_prompt: "Check the requested local transport and platform prerequisites without inferring compatibility."
