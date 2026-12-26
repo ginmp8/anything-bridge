@@ -101,3 +101,24 @@ jobs:
         env:
           BUILD_SHA: ${{ github.sha }}
         run: python3 .github/scripts/consume-linux-package.py packaged-artifact
+
+  packaged-macos-consumer:
+    name: packaged-macos-consumer
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: anything-bridge-macOS-${{ runner.arch }}-${{ github.sha }}
+          path: packaged-artifact
+      - name: Verify and smoke-test the downloaded native macOS package
+        env:
+          BUILD_SHA: ${{ github.sha }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: python3 .github/scripts/consume-macos-package.py packaged-artifact
