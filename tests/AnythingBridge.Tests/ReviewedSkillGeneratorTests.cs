@@ -1,4 +1,6 @@
 using System.Text;
+using System.Security.Cryptography;
+using System.Text.Json;
 using AnythingBridge;
 
 namespace AnythingBridge.Tests;
@@ -61,6 +63,75 @@ internal static class ReviewedSkillGeneratorTests
             "even a newly reviewed untrusted summary is excluded from generated policy");
         check((await GenerateAsync(Path.Combine(root, "missing-contract.json"))).Code != 0,
             "missing contract fails closed");
+
+        var referencePath = Path.GetFullPath(Path.Combine(root, "reviewed-reference.json"));
+        var referenceBytes = CreateReferenceManifest(uri: "http://127.0.0.1:45678/mcp");
+        await File.WriteAllBytesAsync(referencePath, referenceBytes);
+        var referenceFirst = await GenerateReferenceAsync(referencePath);
+        var referenceSecond = await GenerateReferenceAsync(referencePath);
+        var exactDigest = Convert.ToHexString(SHA256.HashData(referenceBytes)).ToLowerInvariant();
+        check(referenceFirst.Code == 0 && referenceFirst.Output == referenceSecond.Output &&
+              referenceFirst.Output.Contains("name: mcp-reference-reference-tool-" + exactDigest[..12] + "\n", StringComparison.Ordinal) &&
+              referenceFirst.Output.Contains("`query`: string (required).", StringComparison.Ordinal) &&
+              referenceFirst.Output.Contains("`count`: integer (optional).", StringComparison.Ordinal) &&
+              referenceFirst.Output.Contains("`result`: boolean (optional).", StringComparison.Ordinal) &&
+              referenceFirst.Output.Contains(exactDigest, StringComparison.Ordinal),
+            "v2 reference Skill is deterministic and contains only the exact tool, typed scalar allowlists, and exact manifest-byte digest");
+        check(!referenceFirst.Output.Contains("127.0.0.1", StringComparison.Ordinal) &&
+              !referenceFirst.Output.Contains("private-fixture-server", StringComparison.Ordinal) &&
+              !referenceFirst.Output.Contains("source-private", StringComparison.Ordinal) &&
+              !referenceFirst.Output.Contains("instructions-marker", StringComparison.Ordinal) &&
+              !referenceFirst.Output.Contains("server description", StringComparison.OrdinalIgnoreCase) &&
+              referenceFirst.Output.Contains("owner-private per-client", StringComparison.Ordinal) &&
+              referenceFirst.Output.Contains("revalidate", StringComparison.Ordinal),
+            "reference Skill excludes URI and untrusted/private metadata while stating independent grant and runtime revalidation requirements");
+        var unusualName = "__" + new string('A', 60) + "--";
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(toolName: unusualName));
+        var unusualSkill = await GenerateReferenceAsync(referencePath);
+        var unusualSlug = unusualSkill.Output.Split('\n').ElementAtOrDefault(1)?.Replace("name: ", "", StringComparison.Ordinal);
+        check(unusualSkill.Code == 0 && unusualSlug is { Length: <= 64 } && !unusualSlug.Contains("--", StringComparison.Ordinal) &&
+              !unusualSlug.EndsWith('-') && unusualSkill.Output.Contains("`" + unusualName + "`", StringComparison.Ordinal),
+            "maximum-length safe tool names receive portable stable slugs while retaining exact tool identity");
+        await File.WriteAllBytesAsync(referencePath, referenceBytes);
+        var referenceSkillPath = Path.GetFullPath(Path.Combine(root, "SKILL-reference.md"));
+        await File.WriteAllTextAsync(referenceSkillPath, referenceFirst.Output, new UTF8Encoding(false));
+        check((await CheckReferenceAsync(referencePath, referenceSkillPath)).Code == 0,
+            "exact generated reference Skill passes the bounded strict UTF-8 checker");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(uri: "http://127.0.0.1:45679/mcp"));
+        check((await CheckReferenceAsync(referencePath, referenceSkillPath)).Code != 0,
+            "same reviewed schema with a different exact manifest identity fails drift check");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(version: 1));
+        check((await GenerateReferenceAsync(referencePath)).Code != 0,
+            "v1 inventory-only MCP manifest cannot generate a Skill");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(tamperSchemaDigest: true));
+        check((await GenerateReferenceAsync(referencePath)).Code != 0,
+            "tampered v2 schema digest fails the strict manifest reader");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(unsupportedType: true));
+        check((await GenerateReferenceAsync(referencePath)).Code != 0,
+            "unsupported nested schema data cannot enter generated Skill output");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(credentialField: true));
+        check((await GenerateReferenceAsync(referencePath)).Code != 0,
+            "credential-like input field is refused by reviewed runtime eligibility");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(uri: "http://localhost:45678/mcp"));
+        check((await GenerateReferenceAsync(referencePath)).Code != 0,
+            "unsafe endpoint URI fails the strict v2 manifest reader without network access");
+        await File.WriteAllBytesAsync(referencePath, CreateReferenceManifest(permissionsGranted: true));
+        check((await GenerateReferenceAsync(referencePath)).Code != 0,
+            "manifest claiming an existing permission grant is denied by strict reviewed eligibility");
+        await File.WriteAllBytesAsync(referencePath, referenceBytes);
+        check((await GenerateReferenceAsync(root)).Code != 0,
+            "special directory manifest input is refused by the bounded regular-file reader");
+        if (OperatingSystem.IsLinux())
+        {
+            var specialManifestPath = Path.GetFullPath(Path.Combine(root, "special-reference.json"));
+            File.CreateSymbolicLink(specialManifestPath, referencePath);
+            check((await GenerateReferenceAsync(specialManifestPath)).Code != 0,
+                "special reparse-point manifest input is refused by the bounded regular-file reader");
+        }
+        var invalidUtf8Skill = Path.GetFullPath(Path.Combine(root, "invalid-utf8-SKILL.md"));
+        await File.WriteAllBytesAsync(invalidUtf8Skill, [0xC3, 0x28]);
+        check((await CheckReferenceAsync(referencePath, invalidUtf8Skill)).Code == 2,
+            "reference checker rejects invalid UTF-8 without normalizing drift");
 
         foreach (var cli in new[] { "gh", "dotnet" })
         {
@@ -133,6 +204,64 @@ internal static class ReviewedSkillGeneratorTests
         using var error = new StringWriter();
         var code = await BridgeCommand.RunAsync(["generate", "skill", "check-mcp", cli, skillPath], TextReader.Null, false, output, error);
         return (code, output.ToString());
+    }
+
+    private static async Task<(int Code, string Output)> GenerateReferenceAsync(string manifestPath)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await BridgeCommand.RunAsync(["generate", "skill", "mcp-reference", manifestPath],
+            TextReader.Null, false, output, error);
+        return (code, output.ToString());
+    }
+
+    private static async Task<(int Code, string Output)> CheckReferenceAsync(string manifestPath, string skillPath)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var code = await BridgeCommand.RunAsync(["generate", "skill", "check-mcp-reference", manifestPath, skillPath],
+            TextReader.Null, false, output, error);
+        return (code, output.ToString());
+    }
+
+    private static byte[] CreateReferenceManifest(string uri = "http://127.0.0.1:45678/mcp", int version = 2,
+        bool tamperSchemaDigest = false, bool unsupportedType = false, bool credentialField = false,
+        bool permissionsGranted = false, string toolName = "reference_tool")
+    {
+        var inputProperty = credentialField ? "api_key" : "query";
+        using var input = JsonDocument.Parse("{\"type\":\"object\",\"properties\":{\"" + inputProperty +
+            "\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}},\"required\":[\"" +
+            inputProperty + "\"],\"additionalProperties\":false}");
+        using var output = JsonDocument.Parse(unsupportedType
+            ? "{\"type\":\"object\",\"properties\":{\"result\":{\"type\":\"array\"}},\"additionalProperties\":false}"
+            : "{\"type\":\"object\",\"properties\":{\"result\":{\"type\":\"boolean\"}},\"additionalProperties\":false}");
+        var inDefinition = input.RootElement.Clone();
+        var outDefinition = output.RootElement.Clone();
+        var inShape = McpReferenceImport.TryReadShape(inDefinition, true, out var parsedInput) ? parsedInput :
+            new McpReferenceShape([new(inputProperty, "string"), new("count", "integer")], [inputProperty]);
+        var outShape = unsupportedType ? new McpReferenceShape([new("result", "array")], []) :
+            new McpReferenceShape([new("result", "boolean")], []);
+        var schemaHash = tamperSchemaDigest ? new string('0', 64) : McpReferenceImport.HashSchemaPair(inDefinition, outDefinition);
+        var review = new McpReferenceReview("inventory-only", uri, "private-fixture-server", "1.0",
+            toolName, true, false, schemaHash, McpReferenceImport.HashSchema(inDefinition),
+            McpReferenceImport.HashSchema(outDefinition), inShape, outShape, permissionsGranted)
+        {
+            InputSchemaDefinition = inDefinition,
+            OutputSchemaDefinition = outDefinition
+        };
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        if (version == 1)
+            return JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                version,
+                review = new
+                {
+                    review.Trust, review.Uri, review.ServerName, review.ServerVersion, review.ToolName,
+                    review.ReadOnlyHint, review.DestructiveHint, review.SchemaSha256, review.InputSchemaSha256,
+                    review.OutputSchemaSha256, review.InputSchema, review.OutputSchema, review.PermissionsGranted
+                }
+            }, options);
+        return JsonSerializer.SerializeToUtf8Bytes(new McpReferenceManifest(version, review), options);
     }
 
     private static bool HasValidMetadata(string skill)

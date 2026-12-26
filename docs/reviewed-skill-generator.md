@@ -24,6 +24,15 @@ anything generate skill check-mcp dotnet /absolute/SKILL.md
 anything generate skill check-mcp git /absolute/reviewed-schemas.json git-rev-list /absolute/SKILL.md
 ```
 
+`generate skill mcp-reference <absolute-reviewed-v2-manifest>` renders a deterministic Skill from a strict, bounded, regular local MCP reference manifest. Only an eligible v2 manifest is accepted; v1 remains inventory-only. The portable Skill name uses a normalized bounded tool slug and a prefix of the manifest digest; the body retains the exact tool name. The output includes the exact manifest-byte SHA-256 and only the closed typed scalar input and output allowlists validated by the runtime eligibility check. It excludes endpoint URIs, server descriptions and instructions, source paths, grants, credentials, and operator-specific values. The fixed English guidance requires a separate owner-private per-client grant and explicit consent, and requires runtime revalidation of pinned endpoint identity and tool schema. Generation performs no discovery, contact, execution, installation, registration, or grant operation.
+
+```sh
+anything generate skill mcp-reference /absolute/reviewed-reference-v2.json > SKILL.md
+anything generate skill check-mcp-reference /absolute/reviewed-reference-v2.json /absolute/SKILL.md
+```
+
+The checker re-reads the bounded manifest and Skill as regular local files, requires strict UTF-8, and compares exact rendered bytes. A changed manifest identity causes drift even when its schema is unchanged.
+
 The MCP Skill includes the exact declared tool name and input/output JSON schemas from the canonical generated contract. Git generation revalidates the registry record with `GeneratedMcpContract.TryCreateReviewedSchema` and includes only its safe schema identifier and schema digest. The Skill requires an operator-reviewed enabled scoped catalog entry, explicit consent, and a current grant. It does not launch or discover an adapter, mutate catalog or grants, expand permissions, install packages, or expose local paths or credentials. `check-mcp` performs an exact UTF-8 comparison against bounded local-file reads and rejects stale or edited output. Generation and checking have no adapter or credential side effects.
 
 The official MCP SDK fixture checks that generated Skill schemas match the schemas actually exposed by the generated stdio server for `gh` and `dotnet`. The reviewed Git conversion fixture checks its descriptor provenance and generated Skill drift behavior. The Linux focused suites and complete portable suite exercise these checks; the real Windows Git HEAD probe requires a Windows host with standard Git for Windows.
