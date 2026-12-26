@@ -19,6 +19,11 @@ internal static class ProcessTreeCancellationTests
 
     internal static async Task RunAsync(Action<bool, string> check)
     {
+        // The opt-in post-exit regression runs the file-receipt fixture instead of local-socket fixtures.
+        if (string.Equals(Environment.GetEnvironmentVariable(
+                "ABRIDGE_RUN_POST_EXIT_DESCENDANT_REGRESSION"), "1", StringComparison.Ordinal))
+            return;
+
         var pin = await ResolveRuntimeHostPinAsync();
         var assembly = typeof(ProcessTreeCancellationTests).Assembly.Location;
         if (!Path.IsPathFullyQualified(assembly) || !File.Exists(assembly))

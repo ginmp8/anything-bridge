@@ -36,6 +36,8 @@ internal static class ProcessTreeStopper
     {
         try
         {
+            // Process.Start exposes no durable descendant-ownership handle. After the
+            // root exits, PID discovery can cross into reused or unrelated processes.
             if (!process.HasExited)
                 process.Kill(entireProcessTree: true);
         }

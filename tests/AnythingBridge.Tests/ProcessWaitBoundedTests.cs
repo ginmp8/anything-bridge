@@ -34,7 +34,9 @@ internal static class ProcessWaitBoundedTests
             "the same process runner completes a harmless positive control after cancellation");
 
         await VerifyEnvironmentIsolationAsync(pin, runner, check);
-        await VerifyCancellationAsync(pin, runner, check, detachedLeader: true);
+        await VerifyCancellationAsync(pin, runner, check, detachedLeader: true,
+            requireDetachedDescendantStopped: string.Equals(Environment.GetEnvironmentVariable(
+                "ABRIDGE_RUN_POST_EXIT_DESCENDANT_REGRESSION"), "1", StringComparison.Ordinal));
     }
 
     private static async Task VerifyBoundedWaitAsync(Action<bool, string> check)
@@ -103,8 +105,22 @@ internal static class ProcessWaitBoundedTests
         Console.Out.Flush();
         Console.Error.WriteLine("tree-leaf-held-error");
         Console.Error.Flush();
-        await WaitForFileAsync(Path.Combine(scenarioDirectory, "release"), deadline.Token);
-        return 0;
+        var releasePath = Path.Combine(scenarioDirectory, "release");
+        var runnerReturnedPath = Path.Combine(scenarioDirectory, "runner.returned");
+        while (true)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            if (File.Exists(releasePath))
+                return 0;
+            if (File.Exists(runnerReturnedPath))
+            {
+                await WriteProcessIdAsync(Path.Combine(scenarioDirectory, "child.survived-after-return"));
+                await WaitForFileAsync(releasePath, deadline.Token);
+                return 0;
+            }
+
+            await Task.Delay(20, deadline.Token);
+        }
     }
 
     internal static int RunControlFixture(string nonce)
@@ -151,7 +167,8 @@ internal static class ProcessWaitBoundedTests
         DotnetSdkHostPin pin,
         DotnetSdkProcessRunner runner,
         Action<bool, string> check,
-        bool detachedLeader)
+        bool detachedLeader,
+        bool requireDetachedDescendantStopped = false)
     {
         var nonce = Guid.NewGuid().ToString("N");
         var scenarioDirectory = Path.Combine(Path.GetTempPath(), "ab-tree-" + nonce[..16]);
@@ -194,16 +211,52 @@ internal static class ProcessWaitBoundedTests
             }
 
             var leaderStopped = await WaitForProcessExitAsync(leaderPid, proof.Token);
-            var childStopped = !detachedLeader && await WaitForProcessExitAsync(childPid, proof.Token);
+            var childStopped = false;
+            var childTerminationReceipt = Path.Combine(scenarioDirectory, "child.terminated");
+            var childSurvivalReceipt = Path.Combine(scenarioDirectory, "child.survived-after-return");
+            if (!detachedLeader)
+            {
+                childStopped = await WaitForProcessExitAsync(childPid, proof.Token);
+            }
+            else if (requireDetachedDescendantStopped)
+            {
+                await WriteProcessIdAsync(Path.Combine(scenarioDirectory, "runner.returned"));
+                try
+                {
+                    childStopped = await WaitForProcessExitAsync(childPid, proof.Token);
+                }
+                catch (OperationCanceledException) when (proof.IsCancellationRequested)
+                {
+                    // The independent child receipt below distinguishes survival from a silent timeout.
+                }
+
+                if (childStopped)
+                    await File.WriteAllTextAsync(childTerminationReceipt,
+                        childPid.ToString(CultureInfo.InvariantCulture));
+            }
 
             check(boundedReturn && capture is { FailureCode: "cancelled", ExitCode: -1,
                     StandardOutput.Length: 0, StandardError.Length: 0 },
                 detachedLeader
                     ? "cancelling after leader exit returns bounded failure without captured output"
                     : "cancellation returns bounded failure without captured output");
-            check(leaderStopped && (detachedLeader || childStopped), detachedLeader
-                ? "after leader exit, the runner returns without asserting cross-platform descendant containment"
-                : "tree cancellation stops the live leader and descendant");
+            if (detachedLeader && requireDetachedDescendantStopped)
+            {
+                var childReportedTermination = File.Exists(childTerminationReceipt);
+                var childReportedSurvival = File.Exists(childSurvivalReceipt);
+                check(childStopped
+                        ? childReportedTermination && !childReportedSurvival
+                        : childReportedSurvival,
+                    "the detached child independently receipts survival or termination after runner return");
+                check(leaderStopped && childStopped && childReportedTermination && !childReportedSurvival,
+                    "after leader exit, cancellation stops the descendant with an independent termination receipt");
+            }
+            else
+            {
+                check(leaderStopped && (detachedLeader || childStopped), detachedLeader
+                    ? "after leader exit, the runner returns without asserting cross-platform descendant containment"
+                    : "tree cancellation stops the live leader and descendant");
+            }
             if (detachedLeader)
             {
                 if (IsProcessRunning(childPid))
