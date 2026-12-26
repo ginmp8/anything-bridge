@@ -305,6 +305,15 @@ internal static class ReviewedOpenApiTests
         check((await RunCommandAsync(["openapi", "review", specPath, "readItem", origin, "id,label", contractPath, "--confirm"])).ExitCode == 0 &&
               (await RunCommandAsync(["openapi", "grant", contractPath, grantPath, expiry, "--confirm"])).ExitCode == 0,
             "MCP fixture uses a separately reviewed and granted operation");
+        var generatedSkill = await RunCommandAsync(["generate", "skill", "openapi", contractPath]);
+        check(generatedSkill.ExitCode == 0 &&
+              generatedSkill.Output.Contains("- `openapi_readItem`", StringComparison.Ordinal) &&
+              generatedSkill.Output.Contains("- `itemId`: string", StringComparison.Ordinal) &&
+              generatedSkill.Output.Contains("- `id`: string", StringComparison.Ordinal) &&
+              generatedSkill.Output.Contains("- `label`: string", StringComparison.Ordinal) &&
+              !generatedSkill.Output.Contains("- `token`:", StringComparison.Ordinal),
+            "the same reviewed MCP fixture contract generates the declared tool and allowed fields");
+
 
         var launcherDenied = await RunCliProcessAsync(
             ["serve-stdio-openapi", contractPath, grantPath], "", root);

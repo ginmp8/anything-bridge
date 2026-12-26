@@ -214,6 +214,30 @@ if (args is ["--reviewed-openapi-tests-only"])
     }
 }
 
+if (args is ["--reviewed-skill-generator-tests-only"])
+{
+    var skillRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-reviewed-skill-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(skillRoot);
+    var skillChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.ReviewedSkillGeneratorTests.RunAsync(CheckSkill, skillRoot);
+        Console.WriteLine($"All {skillChecks} reviewed Skill generator checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(skillRoot, recursive: true);
+    }
+
+    void CheckSkill(bool condition, string description)
+    {
+        skillChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
 var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryTests.TryRunFixtureAsync(args);
 if (httpReceiptFixtureExitCode is not null)
     return httpReceiptFixtureExitCode.Value;
@@ -877,6 +901,7 @@ try
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.ReviewedSkillGeneratorTests.RunAsync(Check, Path.Combine(root, "reviewed-skill-generator"), runIntegration: false);
     checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
     using (var inventoryOutput = new StringWriter())
     {
