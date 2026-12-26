@@ -184,6 +184,9 @@ internal static class ScopedIntegrationHttpTests
         var grantC = new ClientGrant("client-c", tokenC, expiry, [Bind(repoB)]);
         await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
 
+        await VerifyCrashAfterEffectAsync(check, root, catalogPath, grantsPath,
+            tokenA, tokenB, repoA.Id, repoB.Id, token);
+
         await using var app = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
             dispatcher, clock);
         await app.StartAsync(token);
@@ -767,6 +770,195 @@ internal static class ScopedIntegrationHttpTests
         }
     }
 
+    internal static async Task<int?> TryRunCrashFixtureAsync(string[] args)
+    {
+        if (args is not ["--scoped-http-crash-fixture", var catalog, var grants,
+                var journalDirectory, var effectMarker, var readyPath])
+            return null;
+
+        using var journal = HttpReceiptStorage.Open(journalDirectory, scoped: true);
+        var dispatcher = new CrashAfterEffectDispatcher(effectMarker);
+        await using var app = ScopedIntegrationHttp.BuildApplication(0, catalog, grants, dispatcher,
+            receipts: journal);
+        await app.StartAsync();
+        var address = app.Services.GetRequiredService<IServer>().Features
+            .Get<IServerAddressesFeature>()?.Addresses.SingleOrDefault()
+            ?? throw new InvalidOperationException("The scoped crash fixture did not bind loopback.");
+        await RegistryRecoveryTests.WriteSignalAsync(readyPath, address, CancellationToken.None);
+        await dispatcher.Hold.Task;
+        return 81;
+    }
+
+    private static async Task VerifyCrashAfterEffectAsync(Action<bool, string> check, string root,
+        string catalogPath, string grantsPath, string tokenA, string tokenB, string repoA, string repoB,
+        CancellationToken parentToken)
+    {
+        var fixtureDirectory = CreatePrivateDirectory(Path.Combine(root, "scoped-crash-after-effect"));
+        var journalDirectory = Path.Combine(fixtureDirectory, "journal");
+        HttpReceiptStorage.Initialize(journalDirectory, scoped: true);
+        var markerPath = Path.Combine(fixtureDirectory, "effect.marker");
+        var readyPath = Path.Combine(fixtureDirectory, "endpoint.ready");
+        var operation = Guid.NewGuid();
+        var pin = await ResolveRuntimeHostPinAsync();
+        if (!await pin.MatchesCurrentAsync(parentToken))
+            throw new InvalidOperationException("The pinned dotnet host changed before scoped crash fixture start.");
+        var startInfo = DotnetSdkHostProbe.CreateStartInfo(pin);
+        startInfo.ArgumentList.Clear();
+        startInfo.ArgumentList.Add(typeof(ScopedIntegrationHttpTests).Assembly.Location);
+        startInfo.ArgumentList.Add("--scoped-http-crash-fixture");
+        foreach (var path in new[] { catalogPath, grantsPath, journalDirectory, markerPath, readyPath })
+            startInfo.ArgumentList.Add(path);
+        startInfo.RedirectStandardInput = false;
+        startInfo.RedirectStandardOutput = false;
+        startInfo.RedirectStandardError = false;
+        startInfo.StandardOutputEncoding = null;
+        startInfo.StandardErrorEncoding = null;
+        using var child = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+        var childStarted = false;
+        try
+        {
+            if (!(childStarted = child.Start()))
+                throw new InvalidOperationException("Could not start the scoped crash fixture child.");
+            using var readyDeadline = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+            readyDeadline.CancelAfter(TimeSpan.FromSeconds(15));
+            while (!File.Exists(readyPath) && !child.HasExited)
+                await Task.Delay(25, readyDeadline.Token);
+            if (!File.Exists(readyPath) || child.HasExited)
+                throw new InvalidOperationException("The scoped crash child exited before publishing its endpoint.");
+            var childAddress = new Uri((await File.ReadAllTextAsync(readyPath, readyDeadline.Token)).TrimEnd('/') + "/");
+            if (childAddress.Scheme != "http" || childAddress.Host != "127.0.0.1" || childAddress.IsDefaultPort ||
+                childAddress.UserInfo.Length != 0 || childAddress.AbsolutePath != "/")
+                throw new InvalidOperationException("Owned fixture did not publish a literal loopback endpoint.");
+            var endpoint = new Uri(childAddress, "mcp");
+
+            using var handlerA = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+            using var httpA = new HttpClient(handlerA) { Timeout = Timeout.InfiniteTimeSpan };
+            httpA.DefaultRequestHeaders.TryAddWithoutValidation("Anything-Bridge-Operation-Id", operation.ToString("N"));
+            await using var transportA = new HttpClientTransport(CreateTransportOptions(endpoint, tokenA), httpA);
+            await using var clientA = await McpClient.CreateAsync(transportA, cancellationToken: readyDeadline.Token);
+            using var callDeadline = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+            callDeadline.CancelAfter(TimeSpan.FromSeconds(20));
+            var call = CallAfterPostAdmissionAsync(clientA, repoA, callDeadline.Token, markerPath);
+            while (!File.Exists(markerPath) && !child.HasExited && !call.IsCompleted)
+                await Task.Delay(25, callDeadline.Token);
+            if (!File.Exists(markerPath) && call.IsCompleted)
+            {
+                var earlyResult = await call;
+                throw new InvalidOperationException("Scoped crash fixture returned before its effect marker: " +
+                    (IsGenericDenial(earlyResult) ? "generic denial" : earlyResult.IsError is true ? "other denial" : "unexpected success"));
+            }
+            check(File.Exists(markerPath) && !child.HasExited && !call.IsCompleted &&
+                  await File.ReadAllTextAsync(markerPath, callDeadline.Token) == "effect\n",
+                "scoped child remains alive after its admitted inert dispatcher durably records the side effect");
+            if (!File.Exists(markerPath) || child.HasExited || call.IsCompleted)
+                throw new InvalidOperationException("The scoped effect marker was not reached while the child was alive.");
+
+            child.Kill(entireProcessTree: false);
+            await child.WaitForExitAsync(callDeadline.Token);
+            var returnedSuccess = false;
+            try { returnedSuccess = (await call.WaitAsync(TimeSpan.FromSeconds(5))).IsError is not true; }
+            catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException or TimeoutException) { }
+            check(!returnedSuccess, "the scoped SDK request has no successful reply after child termination");
+
+            var journalPath = Path.Combine(journalDirectory, "scoped-execution-receipts.bin");
+            var pendingBytes = await File.ReadAllBytesAsync(journalPath, parentToken);
+            check(pendingBytes.Length == 40 + 80 && pendingBytes[40 + 5] == (byte)ExecutionReceiptState.Pending &&
+                  pendingBytes.AsSpan(40 + 32, 16).SequenceEqual(operation.ToByteArray()),
+                "abrupt child termination leaves exactly the intended pending key before any recovery");
+            using (var recovered = HttpReceiptStorage.Open(journalDirectory, scoped: true)) { }
+            var recoveredBytes = await File.ReadAllBytesAsync(journalPath, parentToken);
+            check(recoveredBytes.Length == 40 + 2 * 80 &&
+                  recoveredBytes[40 + 5] == (byte)ExecutionReceiptState.Pending &&
+                  recoveredBytes[40 + 80 + 5] == (byte)ExecutionReceiptState.Interrupted &&
+                  pendingBytes.SequenceEqual(recoveredBytes.AsSpan(0, pendingBytes.Length).ToArray()) &&
+                  recoveredBytes.AsSpan(40 + 80 + 32, 16).SequenceEqual(operation.ToByteArray()),
+                "reopening the same scoped journal recovers the admitted key as interrupted");
+
+            var recoveryDispatcher = new ReceiptFixtureDispatcher();
+            using (var recovered = HttpReceiptStorage.Open(journalDirectory, scoped: true))
+            await using (var app = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
+                recoveryDispatcher, receipts: recovered))
+            {
+                await app.StartAsync(parentToken);
+                var address = app.Services.GetRequiredService<IServer>().Features
+                    .Get<IServerAddressesFeature>()!.Addresses.Single();
+                var recoveryEndpoint = new Uri(new Uri(address.TrimEnd('/') + "/"), "mcp");
+                using var handlerA2 = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var httpA2 = new HttpClient(handlerA2) { Timeout = Timeout.InfiniteTimeSpan };
+                httpA2.DefaultRequestHeaders.TryAddWithoutValidation("Anything-Bridge-Operation-Id", operation.ToString("N"));
+                await using var transportA2 = new HttpClientTransport(CreateTransportOptions(recoveryEndpoint, tokenA), httpA2);
+                await using var clientA2 = await McpClient.CreateAsync(transportA2, cancellationToken: parentToken);
+                using var handlerB = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var httpB = new HttpClient(handlerB) { Timeout = Timeout.InfiniteTimeSpan };
+                httpB.DefaultRequestHeaders.TryAddWithoutValidation("Anything-Bridge-Operation-Id", operation.ToString("N"));
+                await using var transportB = new HttpClientTransport(CreateTransportOptions(recoveryEndpoint, tokenB), httpB);
+                await using var clientB = await McpClient.CreateAsync(transportB, cancellationToken: parentToken);
+                check(IsGenericDenial(await CallAfterPostAdmissionAsync(clientA2, repoA, parentToken)) &&
+                      IsGenericDenial(await CallAfterPostAdmissionAsync(clientB, repoB, parentToken)) && recoveryDispatcher.Calls == 0,
+                    "both authorized clients receive generic denial for the interrupted key without redispatch");
+            }
+            var duplicateBytes = await File.ReadAllBytesAsync(journalPath, parentToken);
+            check(recoveredBytes.SequenceEqual(duplicateBytes),
+                "duplicate denials from both clients leave the recovered journal byte-for-byte unchanged");
+            var freshOperation = Guid.NewGuid();
+            using (var recovered = HttpReceiptStorage.Open(journalDirectory, scoped: true))
+            await using (var app = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
+                recoveryDispatcher, receipts: recovered))
+            {
+                await app.StartAsync(parentToken);
+                var positiveAddress = app.Services.GetRequiredService<IServer>().Features
+                    .Get<IServerAddressesFeature>()!.Addresses.Single();
+                var endpointB = new Uri(new Uri(positiveAddress.TrimEnd('/') + "/"), "mcp");
+                using var handlerB = new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
+                using var httpB = new HttpClient(handlerB) { Timeout = Timeout.InfiniteTimeSpan };
+                httpB.DefaultRequestHeaders.TryAddWithoutValidation("Anything-Bridge-Operation-Id", freshOperation.ToString("N"));
+                await using var transportB = new HttpClientTransport(CreateTransportOptions(endpointB, tokenB), httpB);
+                await using var clientB = await McpClient.CreateAsync(transportB, cancellationToken: parentToken);
+                check(IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientB, repoB, parentToken),
+                          GhHttpBackendTests.MarkerB) && recoveryDispatcher.Calls == 1,
+                    "a distinct authorized key succeeds through another reopened scoped endpoint");
+            }
+            var afterFreshKey = await File.ReadAllBytesAsync(journalPath, parentToken);
+            check(afterFreshKey.Length == recoveredBytes.Length + 2 * 80 &&
+                  recoveredBytes.SequenceEqual(afterFreshKey.AsSpan(0, recoveredBytes.Length).ToArray()) &&
+                  afterFreshKey.AsSpan(recoveredBytes.Length + 32, 16).SequenceEqual(freshOperation.ToByteArray()) &&
+                  afterFreshKey.AsSpan(recoveredBytes.Length + 80 + 32, 16).SequenceEqual(freshOperation.ToByteArray()) &&
+                  afterFreshKey[recoveredBytes.Length + 5] == (byte)ExecutionReceiptState.Pending &&
+                  afterFreshKey[recoveredBytes.Length + 80 + 5] == (byte)ExecutionReceiptState.Completed &&
+                  File.ReadAllText(markerPath) == "effect\n",
+                "the positive control appends only its own receipt and leaves the original effect marker unchanged");
+        }
+        finally
+        {
+            if (childStarted && !child.HasExited)
+            {
+                child.Kill(entireProcessTree: false);
+                using var cleanupDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await child.WaitForExitAsync(cleanupDeadline.Token);
+            }
+            if (Directory.Exists(fixtureDirectory))
+                Directory.Delete(fixtureDirectory, recursive: true);
+        }
+    }
+
+    // SDK initialization may return before Kestrel releases its POST admission slot.
+    // Only explicit HTTP 429 is a known pre-dispatch rejection. Keep the same operation
+    // ID, never retry any ambiguous response, and bound the admission wait.
+    private static async Task<CallToolResult> CallAfterPostAdmissionAsync(McpClient client,
+        string tool, CancellationToken token, string? effectMarker = null)
+    {
+        var wait = Stopwatch.StartNew();
+        while (true)
+        {
+            try { return await client.CallToolAsync(tool, cancellationToken: token); }
+            catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests &&
+                wait.Elapsed < TimeSpan.FromSeconds(3) && (effectMarker is null || !File.Exists(effectMarker)))
+            {
+                await Task.Delay(25, token);
+            }
+        }
+    }
+
     private static HttpClientTransportOptions CreateTransportOptions(Uri endpoint, string token) => new()
     {
         Endpoint = endpoint,
@@ -983,6 +1175,18 @@ internal static class ScopedIntegrationHttpTests
                 StructuredContent = value,
                 Content = [new TextContentBlock { Text = value.GetRawText() }]
             });
+        }
+    }
+
+    private sealed class CrashAfterEffectDispatcher(string markerPath) : IScopedIntegrationDispatcher
+    {
+        internal TaskCompletionSource Hold { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<CallToolResult> DispatchAsync(ScopedIntegration integration, CancellationToken cancellationToken)
+        {
+            await RegistryRecoveryTests.WriteSignalAsync(markerPath, "effect\n", cancellationToken);
+            await Hold.Task.WaitAsync(cancellationToken);
+            return new CallToolResult();
         }
     }
 

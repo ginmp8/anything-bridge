@@ -328,6 +328,10 @@ var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryT
 if (httpReceiptFixtureExitCode is not null)
     return httpReceiptFixtureExitCode.Value;
 
+var scopedHttpCrashFixtureExitCode = await AnythingBridge.Tests.ScopedIntegrationHttpTests.TryRunCrashFixtureAsync(args);
+if (scopedHttpCrashFixtureExitCode is not null)
+    return scopedHttpCrashFixtureExitCode.Value;
+
 var receiptFixtureExitCode = AnythingBridge.Tests.ExecutionReceiptJournalTests.TryRunFixture(args);
 if (receiptFixtureExitCode is not null)
     return receiptFixtureExitCode.Value;

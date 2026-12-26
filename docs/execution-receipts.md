@@ -105,6 +105,11 @@ complete-record prefix, or malicious modification by an administrator or process
 with authorized access to the directory. File flushing and process-restart
 recovery do not prove storage persistence across power loss. This is
 at-most-once *admission for an operation ID*, not end-to-end exactly-once effects.
+
+Issue #27 scoped crash-after-effect fixture is implemented in the candidate
+revision described above. It has not been compiled or executed in this work
+session; treat the fixture description as intended coverage until the root runs
+the test suite and records the observed result.
 If an external side effect succeeds just before process loss, its receipt may
 be interrupted and the result unknown; no automatic replay is attempted.
 
@@ -123,11 +128,15 @@ loopback HTTP dispatch path. Scoped saturation is exercised through its own
 initialized scoped journal, two independently authorized synthetic clients,
 and the production scoped endpoint with an inert dispatcher; it checks all 64
 admissions, exact persisted record count and states, pre-admission denial,
-duplicate denial, and denial at capacity after reopen. The scoped gateway's
-current tests do not yet kill an independently launched scoped endpoint child
-after its dispatcher side effect and before response settlement. Therefore,
-the scoped crash-after-effect boundary has no process-level test evidence; the
-legacy child-process fixtures do not establish it. The grant-rotation fixture uses a synthetic grant
+duplicate denial, and denial at capacity after reopen. The scoped integration
+fixture also launches an independently owned child using the production scoped
+endpoint on a port-zero loopback listener. Its inert dispatcher writes a
+`CreateNew` durable effect marker after receipt admission, then holds before
+returning. The parent makes one official SDK call with an explicit operation ID,
+waits for the marker, kills only that retained child handle, reopens the same
+scoped journal, checks pending-to-interrupted recovery, and verifies denial for
+both authorized synthetic clients without redispatch. A fresh authorized key is
+the positive control. The grant-rotation fixture uses a synthetic grant
 file with the same logical client ID and replaced credential, verifying old-key
 rejection, distinct persisted principals, bounded receipt consumption and legacy
 compatibility. A separate cancellation fixture runs the production repository
