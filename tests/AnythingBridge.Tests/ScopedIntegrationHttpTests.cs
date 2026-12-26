@@ -187,13 +187,14 @@ internal static class ScopedIntegrationHttpTests
 
         var tokenA = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var tokenB = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        var expiry = DateTimeOffset.UtcNow.AddMinutes(10);
+        var clock = new LifecycleClock(DateTimeOffset.UtcNow);
+        var expiry = clock.GetUtcNow().AddMinutes(10);
         var grantA = new ClientGrant("client-a", tokenA, expiry, [Bind(repoA)]);
         var grantB = new ClientGrant("client-b", tokenB, expiry, [Bind(repoB), Bind(sdkB)]);
         await WriteGrantsAsync(grantsPath, token, grantA, grantB);
 
         await using var app = ScopedIntegrationHttp.BuildApplication(0, catalogPath, grantsPath,
-            dispatcher, TimeProvider.System);
+            dispatcher, clock);
         await app.StartAsync(token);
         var boundAddress = app.Services.GetRequiredService<IServer>().Features
             .Get<IServerAddressesFeature>()?.Addresses.SingleOrDefault()
@@ -307,6 +308,36 @@ internal static class ScopedIntegrationHttpTests
             check(IsMetadataSuccess(await clientA.CallToolAsync(repoA.Id, cancellationToken: token),
                       GhHttpBackendTests.MarkerA) && Volatile.Read(ref ghStarts) == 5,
                 "fresh exact grant restores only A's current generation and scope");
+
+            var revokeAfterAuthorizationPath = grantsPath + ".revoked";
+            await WriteGrantsAsync(revokeAfterAuthorizationPath, token,
+                grantA with { Scopes = Array.Empty<ScopedIntegrationBinding>() }, grantB);
+            var revocationReachedDispatchCheck = 0;
+            clock.Arm(2, () =>
+            {
+                File.Move(revokeAfterAuthorizationPath, grantsPath, overwrite: true);
+                Interlocked.Exchange(ref revocationReachedDispatchCheck, 1);
+            });
+            var revokedAfterAuthorization = await clientA.CallToolAsync(repoA.Id, cancellationToken: token);
+            clock.Disarm();
+            check(Volatile.Read(ref revocationReachedDispatchCheck) == 1 &&
+                  IsGenericDenial(revokedAfterAuthorization) && Volatile.Read(ref ghStarts) == 5,
+                "revocation after scoped authorization but before final reauthorization prevents dispatch");
+            await WriteGrantsAsync(grantsPath, token, grantA, grantB);
+
+            var expiryReachedDispatchCheck = 0;
+            clock.SetUtcNow(expiry.AddMinutes(-1));
+            clock.Arm(3, () =>
+            {
+                clock.SetUtcNow(expiry);
+                Interlocked.Exchange(ref expiryReachedDispatchCheck, 1);
+            });
+            var expiredAfterAuthorization = await clientA.CallToolAsync(repoA.Id, cancellationToken: token);
+            clock.Disarm();
+            clock.SetUtcNow(expiry.AddMinutes(-1));
+            check(Volatile.Read(ref expiryReachedDispatchCheck) == 1 &&
+                  IsGenericDenial(expiredAfterAuthorization) && Volatile.Read(ref ghStarts) == 5,
+                "expiry at final scoped reauthorization prevents dispatch after initial authorization");
 
             check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, repoA.Id, false, token) &&
                   (await clientA.ListToolsAsync(cancellationToken: token)).Count == 0 &&
@@ -534,6 +565,57 @@ internal static class ScopedIntegrationHttpTests
     {
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    private sealed class LifecycleClock(DateTimeOffset now) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private DateTimeOffset _now = now;
+        private Action? _callback;
+        private int _callbackCall;
+        private int _calls;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Action? callback = null;
+            lock (_gate)
+            {
+                if (++_calls == _callbackCall)
+                {
+                    callback = _callback;
+                    _callback = null;
+                }
+            }
+
+            callback?.Invoke();
+            lock (_gate)
+                return _now;
+        }
+
+        internal void Arm(int call, Action callback)
+        {
+            lock (_gate)
+            {
+                _calls = 0;
+                _callbackCall = call;
+                _callback = callback;
+            }
+        }
+
+        internal void Disarm()
+        {
+            lock (_gate)
+            {
+                _callbackCall = 0;
+                _callback = null;
+            }
+        }
+
+        internal void SetUtcNow(DateTimeOffset value)
+        {
+            lock (_gate)
+                _now = value;
+        }
     }
 
     private sealed record ClientGrant(
