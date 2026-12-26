@@ -247,13 +247,13 @@ internal static class ScopedIntegrationHttpTests
                     "receipt operation IDs are rejected with HTTP 400 and never reach a backend");
             }
 
-            var receiptDirectory = CreatePrivateDirectory(Path.Combine(root, "scoped-receipts"));
+            var receiptDirectory = Path.Combine(root, "scoped-receipts");
             HttpReceiptStorage.Initialize(receiptDirectory, scoped: true);
             var legacyRejected = false;
             try { using var unexpected = HttpReceiptStorage.Open(receiptDirectory); }
             catch (InvalidDataException) { legacyRejected = true; }
             check(legacyRejected, "legacy endpoint cannot open a scoped receipt directory");
-            var legacyDirectory = CreatePrivateDirectory(Path.Combine(root, "legacy-receipts"));
+            var legacyDirectory = Path.Combine(root, "legacy-receipts");
             HttpReceiptStorage.Initialize(legacyDirectory);
             var scopedRejected = false;
             try { using var unexpected = HttpReceiptStorage.Open(legacyDirectory, scoped: true); }
