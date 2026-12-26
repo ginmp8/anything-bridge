@@ -20,6 +20,8 @@ Do not claim Windows native pairing, external MCP client compatibility, clean-ma
 - Generated Git first-parent reads use the standard Git host, a reviewed `git rev-list` schema, a pinned local repository, and an enabled exact scoped grant. Linux support is limited to x64/arm64 with statx support; Windows acceptance is separate.
 - `serve-http-scoped` is a loopback endpoint with explicit scoped grants. Use only when the user authorized starting that listener and the local client path is in scope.
 
+The reviewed local OpenAPI stdio server is a separate launch mode; use [its explicit review, grant, expiry and local IPv4 requirements](../../docs/reviewed-openapi.md). The server rejects non-loopback and authenticated API declarations.
+
 See the [generated stdio workflow](../../docs/generated-mcp-stdio.md), [Windows quickstart and boundaries](../../docs/windows-quickstart.md), and [host evidence](../../docs/acceptance-matrix.md). Missing runtime is a denial; no package install or arbitrary shell fallback is supported by this skill.
 
 ## Versions and limits

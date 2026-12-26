@@ -37,6 +37,28 @@ if (args.Length > 0 && args[0] == "serve-stdio-generated")
     }
 }
 
+if (args.Length > 0 && args[0] == "serve-stdio-openapi")
+{
+    if (args is not ["serve-stdio-openapi", var contractPath, var grantPath, "--confirm"] ||
+        !ReviewedOpenApiMcp.IsValidConfiguration(contractPath, grantPath, out _, out _))
+    {
+        Console.Error.WriteLine("Usage: anything serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
+        return 2;
+    }
+
+    try
+    {
+        await ReviewedOpenApiMcp.RunAsync(contractPath, grantPath);
+        return 0;
+    }
+    catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or
+        JsonException or InvalidOperationException or NotSupportedException or System.Security.SecurityException)
+    {
+        Console.Error.WriteLine("The reviewed OpenAPI stdio server could not run.");
+        return 1;
+    }
+}
+
 if (args.Length > 0 && args[0] == "serve-stdio")
 {
     if (args is not ["serve-stdio", var sha, var account, var owner, var repository, "--confirm"] ||
@@ -358,7 +380,7 @@ namespace AnythingBridge
             if (args.Length == 1 && args[0] is "--help" or "-h")
             {
                 await output.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
                 return 0;
             }
 
@@ -376,6 +398,10 @@ namespace AnythingBridge
                 if (args.Length > 0 && args[0] == "http-client")
                     return await HttpClientGrantCommands.RunAsync(
                         args, input, inputIsRedirected, HttpClientGrantStore.DefaultDirectory, TimeProvider.System, output, error);
+
+                if (args.Length > 0 && args[0] == "openapi")
+                    return await ReviewedOpenApiCommands.RunAsync(
+                        args[1..], input, inputIsRedirected, output, error);
 
                 if (args is ["discover", "gh"] or ["register", "gh"])
                 {
@@ -483,7 +509,7 @@ namespace AnythingBridge
                 }
 
                 await error.WriteLineAsync(
-                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm");
+                    "Usage: anything discover gh | register gh | list | unregister gh --confirm | manifest export | manifest import <file> --confirm | manifest restore --confirm | manifest restore-exact --confirm | " + PortableInventoryManifestCommands.Usage + " | " + CommandSchemaCommands.Usage + " | " + RepositoryMetadataUsage + " | " + GhInspectionUsage + " | " + HttpClientGrantUsage + " | " + InventoryUsage + " | " + ReviewedOpenApiCommands.Usage + " | " + DotnetSdkUsage + " | " + GitHeadUsage + " | init-http-receipts <absolute-directory> --confirm | " + ScopedIntegrationCatalogCommands.Usage + " | serve-http-scoped <port> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | generate mcp <gh|dotnet> | generate mcp git <absolute-schema-registry-file> <schema-id> | serve-stdio-generated <gh|dotnet|git> <integration-id> <absolute-catalog-file> <absolute-scoped-grants-file> --confirm | serve-stdio-openapi <absolute-reviewed-contract-file> <absolute-openapi-grant-file> --confirm");
                 return 2;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException or System.Security.SecurityException)

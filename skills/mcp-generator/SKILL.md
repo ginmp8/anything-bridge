@@ -17,7 +17,9 @@ Use only for the generator contracts visible in current `anything --help`. Read 
 - Treat each output as version 1 inventory-only JSON with a closed, empty caller input schema. It is not an executable manifest, grant, or client configuration.
 - For service operation, separately register the exact typed integration, explicitly enable it, and configure a distinct scoped grant for the intended local client. Follow [catalog and grants](../../docs/scoped-gateway-catalog.md); never broaden a binding to make a test pass.
 
-The generated server reconstructs known descriptors from code. It does not interpret a generated file as arbitrary commands. There is no shell fallback, dynamic argv, remote pairing, or generated HTTP Git tool. See [contract source](../../src/AnythingBridge.Cli/GeneratedMcpContract.cs) and [CLI syntax](../../src/AnythingBridge.Cli/Program.cs).
+For a reviewed local OpenAPI GET, follow the separate [review and grant workflow](../../docs/reviewed-openapi.md). The operator chooses one operation, literal IPv4 loopback origin, allowed fields, and expiry; typed caller arguments cannot select the request target or grant. This is not arbitrary CLI generation, and unsupported schemas or authentication are rejected.
+
+The fixed generated server reconstructs known descriptors from code. It does not interpret a generated file as arbitrary commands. There is no shell fallback, dynamic argv, remote pairing, or generated HTTP Git tool. See [contract source](../../src/AnythingBridge.Cli/GeneratedMcpContract.cs) and [CLI syntax](../../src/AnythingBridge.Cli/Program.cs).
 
 ## Versions and limits
 

@@ -273,7 +273,7 @@ not interactive pairing.
 Command discovery is bounded, review-only, and skips aliases and extensions.
 There is no execution of discovered commands, per-resource grants, or
 interactive HTTP pairing.
-Arbitrary command execution, generated adapters and application-specific
+Arbitrary command execution, general-purpose generated adapters and application-specific
 Skill generation are unsupported. See [parked features](docs/roadmap.md#parked-capabilities).
 The GitHub transports expose only the fixed repository metadata operation.
 The separate local Windows SDK inventory tool is also read-only. Project
@@ -297,6 +297,14 @@ anything inventory dotnet-sdks < captured-sdk-list.txt
 The OpenAPI inventory includes only supported GET metadata and always requires
 review. The SDK inventory accepts a bounded capture of fixed
 `dotnet --list-sdks` output; that inventory command never starts .NET.
+
+### Reviewed loopback OpenAPI GET
+
+Roadmap #19 now supports one strict, operator-reviewed OpenAPI GET at a pinned
+literal loopback origin. Review writes a source-hash-bound contract and an
+explicit response-field allowlist. A separate expiring grant is required by
+both the CLI and official MCP SDK stdio tool. See the [supported subset,
+commands, and auth limits](docs/reviewed-openapi.md).
 
 ### Live .NET SDK inventory over local stdio (Windows)
 

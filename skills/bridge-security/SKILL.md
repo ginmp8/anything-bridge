@@ -22,4 +22,4 @@ Inventory hashes and local grant files are not publisher trust, tamper-proof aud
 
 ## Versions and supported surface
 
-Portable inventory manifest is version 3; scoped catalog and scoped grants are version 1; generated descriptors are version 1. Only the typed GH metadata, Windows .NET SDK inventory, and reviewed Git first-parent adapter are supported by generated mode in this snapshot. These versions describe formats, not production readiness.
+Portable inventory manifest is version 3; scoped catalog and scoped grants are version 1; generated descriptors are version 1. Fixed generated mode supports typed GH metadata, Windows .NET SDK inventory, and reviewed Git first-parent history. For the separate [reviewed OpenAPI GET](../../docs/reviewed-openapi.md), review and grant must be separate; validate a literal IPv4 loopback origin, source hash, expiry, response allowlist and no auth/redirect/proxy. Its protected files do not provide atomic OS authorization or remote client authentication. These versions describe formats, not production readiness.

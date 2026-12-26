@@ -49,6 +49,7 @@ identified as a document or source inspection.
 | #15 | CLI to MCP | Reviewed `git rev-list` schema maps to the existing typed Git probe; real Debian CLI + official SDK stdio test covers exact scope, pin/resource checks, invalid inputs, unsupported commands, no grant and revoke | Hosted Windows and macOS execution receipts; external client pairing |
 | #17 | English documentation | [Architecture](architecture.md), [threat model](threat-model.md), quickstart and [license](../LICENSE) | Contributor and security policies, support, authoring, attribution and release notes |
 | #18 | Gateway | HTTP credentials share a single launch scope | Multi-integration routing and isolation |
+| #19 | [Reviewed local OpenAPI GET](reviewed-openapi.md) | Strict OpenAPI 3.0/3.1 subset, source-hash-bound versioned contract, explicit response-field allowlist, separate expiring/revocable grant, and local TCP fixture coverage for CLI plus official MCP SDK stdio | No TLS, external origins, auth, headers, references, arrays, or nested schemas; hosted Windows and macOS execution receipts |
 | #20 | Application Skill generation | No generator or generated artifact in this tree | Versioned contract, deterministic generation, diff review, validation and authorized agent interaction |
 | #21 | Local Git MCP | Pinned local HEAD, staged-index boolean, and up to five first-parent commit IDs in one operator-approved repository | Full status, detailed history, and client-specific scopes |
 | #22 | .NET CLI | Bounded offline SDK manifest from supplied output | Execute a fixed operation through an authorized adapter and validate MCP acceptance |
@@ -64,7 +65,6 @@ tests for these items. Do not advertise or attempt them through the Skill.
 | Issue | Deferred feature | Evidence needed before activation |
 | --- | --- | --- |
 | #16 | Generate a CLI for software without one | Working adapter against an authorized application |
-| #19 | OpenAPI adapter generation | The offline GET metadata inventory runs without network access and may report an aggregate count of recognized non-GET method keys omitted from inventory; this count does not validate those operations. Scoped CLI generation and MCP dispatch remain unimplemented and out of scope |
 | #23 | Docker and Azure CLI | Separate opt-in adapters with tested side-effect controls |
 | #25 | Existing MCP server import | Permission checks for each proxied tool |
 | #26 | Automatic integration selection | Tested selection and refusal when no safe route exists |

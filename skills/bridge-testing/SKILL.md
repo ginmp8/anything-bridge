@@ -31,6 +31,8 @@ The full suite exercises generated .NET denial before process start on non-Windo
 
 The broader credential-free suite also starts its own `fixture/approved` stdio fixture, rejects a repository override, checks that an empty call dispatches once, verifies a redacted backend denial, and covers expired/revoked HTTP clients. Never replace these fixtures with a live account.
 
+For the separate [reviewed OpenAPI GET](../../docs/reviewed-openapi.md), run `dotnet run --project tests/AnythingBridge.Tests --configuration Release -- --reviewed-openapi-tests-only`. It uses an inert local HTTP fixture and production SDK stdio; verify denied and permitted requests, expiry/revocation, schema drift, closed input, no redirect and bounded output. No external API or credential is required.
+
 Run `python3 tests/skills/validate.py` for deterministic skill metadata, local-reference, package-content, and declared-workflow checks. It uses only Python's standard library and reads the checked-in source contracts; it does not install the skills or dependencies.
 
 ## Evidence and versions

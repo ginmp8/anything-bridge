@@ -163,6 +163,30 @@ if (args is ["--reviewed-mcp-tests-only"])
     }
 }
 
+if (args is ["--reviewed-openapi-tests-only"])
+{
+    var reviewedOpenApiRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-reviewed-openapi-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(reviewedOpenApiRoot);
+    var reviewedOpenApiChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(CheckOnly, reviewedOpenApiRoot);
+        Console.WriteLine($"All {reviewedOpenApiChecks} reviewed OpenAPI checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(reviewedOpenApiRoot, recursive: true);
+    }
+
+    void CheckOnly(bool condition, string description)
+    {
+        reviewedOpenApiChecks++;
+        if (!condition)
+            throw new Exception("Failed: " + description);
+    }
+}
+
 var httpReceiptFixtureExitCode = await AnythingBridge.Tests.HttpReceiptRecoveryTests.TryRunFixtureAsync(args);
 if (httpReceiptFixtureExitCode is not null)
     return httpReceiptFixtureExitCode.Value;
@@ -824,6 +848,7 @@ try
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
+    await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(Check, root);
     checks += AnythingBridge.Tests.OpenApiReadOnlyCatalogTests.Run();
     using (var inventoryOutput = new StringWriter())
     {
