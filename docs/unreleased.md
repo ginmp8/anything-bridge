@@ -10,6 +10,7 @@ These are source checkpoints for [PR #29](https://github.com/ginmp8/anything-bri
 - [Reviewed OpenAPI](reviewed-openapi.md), [local MCP reference](reviewed-mcp-reference.md), and [notification metadata](notification-adapter.md): distinct constrained operation contracts.
 - [Runtime receipts](execution-receipts.md): optional keyed dispatch and interruption handling, no automatic replay or inferred external outcome.
 - [Package verification](../.github/packaging.md): native self-contained artifacts, checksums and unsigned SBOM subset with independent consumers.
+- [Package verification](../.github/packaging.md): explicit passive Linux x64 recheck of an existing private stage against its original bounded artifact inputs.
 
 ## Outstanding release boundaries
 

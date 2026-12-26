@@ -23,7 +23,7 @@ from package_evidence import (
 )
 from package_checksum import verify_checksum
 from package_file_inventory import FILE_INVENTORY_NAME, write_file_inventory
-from linux_package_staging import stage_package
+from linux_package_staging import recheck_staged_package, stage_package
 
 COMMIT = "a" * 40
 
@@ -203,6 +203,94 @@ def run_linux_package_fixtures() -> None:
         staged = stage_package(artifacts, COMMIT, private / "first")
         if (staged / "AnythingBridge.Cli").read_bytes() != b"inert executable bytes":
             raise SystemExit("Local staging changed inert package bytes")
+        artifact_before_recheck = {path.name: hashlib.sha256(path.read_bytes()).digest() for path in artifacts.iterdir()}
+        stage_before_recheck = {path.relative_to(staged).as_posix(): hashlib.sha256(path.read_bytes()).digest()
+                                for path in staged.rglob("*") if path.is_file()}
+        recheck_staged_package(artifacts, COMMIT, staged)
+        if artifact_before_recheck != {path.name: hashlib.sha256(path.read_bytes()).digest() for path in artifacts.iterdir()}:
+            raise SystemExit("Positive package recheck modified original artifact inputs")
+        if stage_before_recheck != {path.relative_to(staged).as_posix(): hashlib.sha256(path.read_bytes()).digest()
+                                    for path in staged.rglob("*") if path.is_file()}:
+            raise SystemExit("Positive package recheck modified the stage")
+        executable = staged / "AnythingBridge.Cli"
+        original_executable = executable.read_bytes()
+        original_mode = executable.stat().st_mode & 0o777
+        executable.write_bytes(bytes([original_executable[0] ^ 1]) + original_executable[1:])
+        try:
+            recheck_staged_package(artifacts, COMMIT, staged)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Same-length changed stage file passed package recheck")
+        # An altered inventory is not authority: even matching staged bytes must
+        # still match the unchanged archive and its existing package evidence.
+        inventory_path = artifacts / FILE_INVENTORY_NAME
+        original_inventory = inventory_path.read_bytes()
+        executable.write_bytes(bytes([original_executable[0] ^ 1]) + original_executable[1:])
+        try:
+            write_file_inventory(staged, inventory_path)
+            try:
+                recheck_staged_package(artifacts, COMMIT, staged)
+            except ValueError:
+                pass
+            else:
+                raise SystemExit("Changed stage and matching substituted inventory passed recheck against unchanged archive")
+        finally:
+            executable.write_bytes(original_executable)
+            inventory_path.write_bytes(original_inventory)
+        (staged / "extra-fixture-file").write_bytes(b"extra")
+        try:
+            recheck_staged_package(artifacts, COMMIT, staged)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Extra staged file passed package recheck")
+        (staged / "extra-fixture-file").unlink()
+        executable.unlink()
+        try:
+            recheck_staged_package(artifacts, COMMIT, staged)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Missing staged file passed package recheck")
+        executable.write_bytes(original_executable)
+        executable.chmod(original_mode)
+        recheck_staged_package(artifacts, COMMIT, staged)
+        executable.chmod(original_mode ^ 0o100)
+        try:
+            recheck_staged_package(artifacts, COMMIT, staged)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Changed executable mode passed recheck")
+        executable.chmod(original_mode)
+        unexpected_directory = staged / "unexpected-empty-directory"
+        unexpected_directory.mkdir()
+        try:
+            recheck_staged_package(artifacts, COMMIT, staged)
+        except ValueError:
+            pass
+        else:
+            raise SystemExit("Unexpected empty stage directory passed recheck")
+        unexpected_directory.rmdir()
+        recheck_staged_package(artifacts, COMMIT, staged)
+        for label in ("symlink", "fifo"):
+            special = staged / f"{label}-fixture"
+            if label == "symlink":
+                special.symlink_to(executable.name)
+            else:
+                os.mkfifo(special)
+            try:
+                recheck_staged_package(artifacts, COMMIT, staged)
+            except (OSError, ValueError):
+                pass
+            else:
+                raise SystemExit(f"{label} in stage passed package recheck")
+            special.unlink()
+            recheck_staged_package(artifacts, COMMIT, staged)
+        if artifact_before_recheck != {path.name: hashlib.sha256(path.read_bytes()).digest() for path in artifacts.iterdir()}:
+            raise SystemExit("Negative package rechecks modified original artifact inputs")
+        print("Offline passive private-stage recheck positive, tampering, special-file, and preservation fixtures passed")
         # Causal test: changing the original archive after snapshot validation
         # must not change the bytes extracted or published from the private copy.
         mutable = root / "mutable-artifacts"

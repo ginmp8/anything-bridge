@@ -14,7 +14,7 @@ import tempfile
 from linux_package_archive import MAX_UNCOMPRESSED_BYTES, extract_bounded
 from package_checksum import verify_checksum
 from package_evidence import verify_artifact_binding, verify_artifact_evidence, verify_embedded_evidence
-from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory
+from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory, verify_private_stage_inventory
 from package_runtime_config import verify_runtime_config
 
 _ARTIFACT_EVIDENCE = "package-evidence.json"
@@ -126,3 +126,25 @@ def stage_package(artifact_directory: Path, build_sha: str, target: Path) -> Pat
                 shutil.rmtree(stage)
             raise
     return target
+
+
+def recheck_staged_package(artifact_directory: Path, build_sha: str, stage: Path) -> None:
+    """Passively compare an existing private stage with its original four inputs."""
+    if (os.name != "posix" or not hasattr(os, "uname") or os.uname().sysname != "Linux"
+            or os.uname().machine not in {"x86_64", "amd64"}):
+        raise ValueError("Local package recheck is supported only on Linux x64")
+    with tempfile.TemporaryDirectory(prefix=".anything-bridge-recheck-") as temporary:
+        snapshot = Path(temporary)
+        _snapshot_artifacts(Path(artifact_directory), build_sha, snapshot)
+        archive, evidence = _validate_artifacts(snapshot, build_sha)
+        # The unsigned external inventory does not independently bind the tarball.
+        # Verify it against a private bounded extraction before trusting its paths.
+        extracted = snapshot / "verified-package"
+        extracted.mkdir(mode=0o700)
+        extract_bounded(archive, extracted)
+        embedded = verify_embedded_evidence(extracted, build_sha, "linux-x64")
+        verify_artifact_binding(evidence, embedded)
+        verify_runtime_config(extracted)
+        inventory = snapshot / FILE_INVENTORY_NAME
+        verify_file_inventory(inventory, extracted)
+        verify_private_stage_inventory(inventory, Path(stage), extracted)
