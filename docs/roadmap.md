@@ -1,18 +1,17 @@
 # Roadmap and evidence
 
 [Roadmap #2](https://github.com/ginmp8/anything-bridge/issues/2) tracks issues #3–#28.
-This work starts from [PR #29](https://github.com/ginmp8/anything-bridge/pull/29)
-at `b4329bf32498de3cf2a73546ea085d4dd72ac4eb`, based on
-`e4fc5a602f4abdc6cecdcbab8a3c9ef27dde6c9b`. Every row has outstanding work.
-No row certifies a release or closes an issue.
+Current pinned results and their limits are in the
+[acceptance evidence matrix](acceptance-matrix.md). Every roadmap row has
+outstanding work; no row certifies a release or closes an issue.
 
 ## Reproduce the checks
 
-The [PR Build #22](https://github.com/ginmp8/anything-bridge/actions/runs/49782782583)
-and [push Build #21](https://github.com/ginmp8/anything-bridge/actions/runs/49782765934)
-refer to earlier source and do not validate this issue #25 runtime slice. The
-[workflow](../.github/workflows/build.yml) runs
-the [test program](../tests/AnythingBridge.Tests/Program.cs) on windows-latest,
+The [acceptance evidence matrix](acceptance-matrix.md) links current pinned
+receipts and distinguishes hosted source checks, downloaded package consumers,
+local runs, fixtures and real runtime probes. The
+[workflow](../.github/workflows/build.yml) runs the
+[test program](../tests/AnythingBridge.Tests/Program.cs) on windows-latest,
 ubuntu-latest and macos-latest. Run these commands from the root with .NET 10.
 
 ```sh

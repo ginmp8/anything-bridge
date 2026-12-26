@@ -6,9 +6,11 @@ This repository is an early prototype, **not a production-ready bridge**.
 ## What works today
 
 Start with the [credential-free fixture checks](docs/roadmap.md#reproduce-the-checks).
-The [issue matrix](docs/roadmap.md#issue-matrix) records CI results and remaining
-acceptance work. The [portable Skill](skills/anything-bridge/SKILL.md) covers
-one fixed GitHub operation. For an authorized live read, follow the
+The [roadmap issue matrix](docs/roadmap.md#issue-matrix) tracks feature work;
+the [acceptance evidence matrix](docs/acceptance-matrix.md) records pinned
+hosted, local, fixture and runtime results. The
+[portable Skill](skills/anything-bridge/SKILL.md) covers one fixed GitHub
+operation. For an authorized live read, follow the
 [Windows quickstart](docs/windows-quickstart.md). Its development smoke report
 does not establish clean-machine acceptance.
 

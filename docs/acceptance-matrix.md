@@ -1,6 +1,29 @@
 # Acceptance evidence
 
-This snapshot records individually pinned results for [PR #29](https://github.com/ginmp8/anything-bridge/pull/29), stacked on base `89d325a75f7d08f5f054af489ab6cd787d41093b`. Evidence is scoped to the revision and environment shown below. A passing check does not close roadmap issues or establish a release.
+This matrix records evidence available at [PR #29](https://github.com/ginmp8/anything-bridge/pull/29) source head `ff9339cdd70ba79df5cf3393d5f4c4f216fa8177`. Hosted receipts identify their tested PR head separately from the workflow artifact/merge SHA. A passing source or fixture check does not establish a real client, a clean-machine install, a release, or roadmap completion.
+
+| Evidence class | Pinned evidence | Establishes | Gap or limit |
+| --- | --- | --- | --- |
+| Hosted source and package workflow | [PR run](https://github.com/ginmp8/anything-bridge/actions/runs/51923097519) and [push run](https://github.com/ginmp8/anything-bridge/actions/runs/51923091845), tested source head `a9ac0ae39e862d20c1472fc37db851460acd7c7a`; each reports five jobs passed. | Hosted build/test and package workflow passed, including separate downloaded Linux and Windows package consumers. | Workflow artifacts are named with the run's merge/workflow SHA, not necessarily the PR branch head. A runner consumer is not a personal clean-machine install or interactive pairing. |
+| Downloaded Linux and Windows packages | Same two hosted runs above; separate package consumer jobs downloaded their respective artifacts and ran the package checks. | Both platform archives survived download, verification/extraction and CLI `--help` smoke on separate hosted consumer jobs. | Does not prove MCP operation, installation/removal, signatures, or native macOS package consumption. |
+| Local Linux package consumer | Actual local standard Debian Linux self-contained tar consumer run with `--help` at `a9ac0ae39e862d20c1472fc37db851460acd7c7a`. | Local package startup on standard Debian Linux. | Not a hosted receipt or a clean-machine install/removal record. |
+| Hosted source CI plus local real runtime and official SDK stdio | [PR run](https://github.com/ginmp8/anything-bridge/actions/runs/51922370442) and [push run](https://github.com/ginmp8/anything-bridge/actions/runs/51922365253), source head `73938a2a4302e3deea3d1d80a93db1cad840b9a5`; both successful. Separately, the local Debian Linux host used the real pinned `/usr/share/dotnet/dotnet` SDK `10.0.405` through scoped HTTP and generated stdio with the official SDK. | Real standard Linux SDK inventory was exercised through both transport paths; 981 default checks and 134 Skill checks were reported. | The real Windows Git probe was skipped. This is SDK inventory, not arbitrary project build/test execution or isolation. |
+| Local proxy/revocation and causal metadata | Local recorded results at `1ceea7fc012cbf49c814c7a453d071434ef7a8de`: 49 focused checks, 972 default checks and 133 Skill cases. | A reviewed literal loopback MCP proxy exposed one tool; separate client grants covered revocation/expiry, and a causal barrier verified that revocation during upstream metadata review denies dispatch while the other client remains authorized. | Downstream tool-client identity is self-reported, not authenticated; the credential is an access capability. This evidence is local; do not treat it as hosted or external-client acceptance. |
+| Descendant process behavior | At `f2424be92dbaa3d47867ac371bafdf663df49713`, the opt-in descendant-leader-exits scenario reproduced RED; normal suite's 17 tests passed. | The failure mode is reproducible and the default tests pass. | No product containment fix is present; descendant cleanup after leader exit remains open. |
+| Linux manifest special files | At `7866df66cf610b74d1ac6fe5981db1dda9dd1945`, regular-file metadata checks protect against symlinks/FIFOs; 975 default local checks passed. The baseline FIFO case timed out; the fix rejects quickly. | Linux special-file rejection and regression behavior on the local host. | This does not establish equivalent native Windows/macOS behavior. |
+| Hosted native macOS package consumer | [PR run](https://github.com/ginmp8/anything-bridge/actions/runs/51924321768) and [push run](https://github.com/ginmp8/anything-bridge/actions/runs/51924317337), source head `ff9339cdd70ba79df5cf3393d5f4c4f216fa8177`, both six jobs passed, including [macOS independent consumer](https://github.com/ginmp8/anything-bridge/actions/runs/51924321768/job/160539431123). Local Linux package regression and inert foreign-host/RID controls also passed. | Separate hosted Windows, Linux, and macOS package consumer jobs verified archives and ran offline startup help. | No clean personal installation, signing, or complete MCP acceptance. |
+
+## Acceptance gaps
+
+- No clean native Windows interactive pairing or installation/removal evidence.
+- No authenticated downstream client identity for the local MCP reference proxy; matching self-reported identities can be impersonated.
+- No project build/test isolation, generic arbitrary command execution, or package signatures.
+- Descendant containment after a process leader exits has a reproduced failure and no product fix.
+- The evidence above does not close the full roadmap or establish a release.
+
+## Historical rows
+
+The earlier pinned records below are preserved as historical evidence, not fresh proof for `ff9339c`.
 
 | Check | Evidence | What it establishes | What remains unverified |
 | --- | --- | --- | --- |
@@ -12,4 +35,4 @@ This snapshot records individually pinned results for [PR #29](https://github.co
 | Real .NET SDK read through the production Windows stdio entry point | [Windows source tests](https://github.com/ginmp8/anything-bridge/actions/runs/50661063303/job/156323716533) completed 186 checks, including the non-skipped installed .NET SDK probe, at PR head `3bb0310772b618dbaee3ddc1ac4853940d9db8b8`. | The approved pinned host lists SDKs through one MCP tool; an incorrect pin prevents server startup. The preceding `e3ab92b` [matrix](https://github.com/ginmp8/anything-bridge/actions/runs/50659699991) also passed its package consumer. | This does not prove project execution, a paired HTTP client, or clean Windows acceptance. |
 | Interactive pairing and clean Windows acceptance | Interactive pairing is not implemented. A clean Windows install and removal run is not evidenced in this snapshot. | No acceptance claim. | Interactive credential provisioning, a clean Windows install and removal run, and documented results from that environment. |
 
-The current workflow runs the source tests and package smoke on its hosted runners. Most automated tests use synthetic data and local transports. The Windows source suite also checks the real installed .NET host when present; other platforms report that case as skipped. The package smoke checks startup help only. Review the exact workflow and source before applying this matrix to another revision.
+The workflow definition is in [`.github/workflows/build.yml`](../.github/workflows/build.yml); source, hosted, local, fixture and real-runtime evidence are distinct classes and should retain their stated scope when cited elsewhere.
