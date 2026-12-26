@@ -10,13 +10,16 @@ internal static class HttpReceiptCapacityInspectionTests
 {
     internal static async Task RunAsync(Action<bool, string> check, string root)
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows() &&
+            !(OperatingSystem.IsMacOS() && MacOsRegularFile.IsSupportedArchitecture))
         {
             check(Throws(() => HttpReceiptStorage.InspectCapacity(Path.Combine(root, "unsupported-capacity"))),
                 "Capacity inspection fails closed on unsupported platforms.");
             return;
         }
 
+        // Resolve OS-managed fixture aliases only; production still refuses symlink ancestry.
+        root = HttpReceiptRecoveryTests.ResolvePhysicalPath(root);
         var directory = Path.Combine(root, "receipt-capacity-inspection");
         HttpReceiptStorage.Initialize(directory);
         var client = Guid.NewGuid();
@@ -79,6 +82,14 @@ internal static class HttpReceiptCapacityInspectionTests
         check(malformed.ExitCode == 2 && malformed.Output.Length == 0 &&
               malformed.Error.Trim() == "HTTP receipt capacity inspection failed.", "Malformed CLI inspection fails generically without data.");
 
+        var wrongSizeDirectory = Path.Combine(root, "receipt-capacity-wrong-size");
+        HttpReceiptStorage.Initialize(wrongSizeDirectory);
+        var wrongSizePath = Path.Combine(wrongSizeDirectory, ExecutionReceiptJournal.FileName(false));
+        using (var file = new FileStream(wrongSizePath, FileMode.Append, FileAccess.Write, FileShare.None))
+            file.WriteByte(0x42);
+        check(Throws(() => HttpReceiptStorage.InspectCapacity(wrongSizeDirectory)),
+            "Inspection refuses a journal with a corrupt record size.");
+
         var fullDirectory = Path.Combine(root, "receipt-capacity-full");
         HttpReceiptStorage.Initialize(fullDirectory);
         using (var journal = HttpReceiptStorage.Open(fullDirectory))
@@ -119,7 +130,7 @@ internal static class HttpReceiptCapacityInspectionTests
         check(Throws(() => HttpReceiptStorage.InspectCapacity(mixedDirectory)), "Inspection refuses a mixed-mode directory.");
 
         string specialPath;
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
             var specialDirectory = Path.Combine(root, "receipt-capacity-special");
             HttpReceiptStorage.Initialize(specialDirectory);

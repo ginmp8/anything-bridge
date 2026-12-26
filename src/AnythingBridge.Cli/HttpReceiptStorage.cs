@@ -10,8 +10,9 @@ internal static class HttpReceiptStorage
 
     internal static ReceiptCapacitySnapshot InspectCapacity(string directory, bool scoped = false)
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Read-only receipt inspection is supported only on Linux and Windows.");
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsWindows() &&
+            !(OperatingSystem.IsMacOS() && MacOsRegularFile.IsSupportedArchitecture))
+            throw new PlatformNotSupportedException("Read-only receipt inspection is supported only on Linux, Windows, and supported macOS architectures.");
         var fullDirectory = ValidateLocalAbsoluteDirectory(directory);
         ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
         ValidateProtectedDirectory(fullDirectory);
@@ -36,20 +37,40 @@ internal static class HttpReceiptStorage
             return windowsSnapshot;
         }
 
-        if (!LinuxRegularFile.TryGetIdentity(path, out var identity) ||
-            (identity.Mode & 0xfff) != (ushort)PrivateFileMode)
+        if (OperatingSystem.IsLinux())
+        {
+            if (!LinuxRegularFile.TryGetIdentity(path, out var identity) ||
+                (identity.Mode & 0xfff) != (ushort)PrivateFileMode)
+                throw new UnauthorizedAccessException("Receipt journal is not a private regular file.");
+
+            using var stream = LinuxRegularFile.OpenReadExclusiveNonBlocking(path, identity);
+            if (!LinuxRegularFile.MatchesPath(path, identity))
+                throw new IOException("Receipt journal identity changed during inspection.");
+            var snapshot = ExecutionReceiptJournal.InspectReadOnly(stream, scoped);
+            ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
+            ValidateProtectedDirectory(fullDirectory);
+            EnsureSeparateJournal(fullDirectory, scoped);
+            if (!LinuxRegularFile.MatchesPath(path, identity))
+                throw new IOException("Receipt journal identity changed during inspection.");
+            return snapshot;
+        }
+
+        if (!MacOsRegularFile.TryGetIdentity(path, out var macIdentity) ||
+            (macIdentity.Mode & 0x0fff) != (ushort)PrivateFileMode)
             throw new UnauthorizedAccessException("Receipt journal is not a private regular file.");
 
-        using var stream = LinuxRegularFile.OpenReadExclusiveNonBlocking(path, identity);
-        if (!LinuxRegularFile.MatchesPath(path, identity))
+        using var macStream = MacOsRegularFile.OpenReadExclusiveNonBlocking(path, macIdentity);
+        if (!MacOsRegularFile.TryGetHandleIdentity(macStream, macIdentity) ||
+            !MacOsRegularFile.MatchesPath(path, macIdentity))
             throw new IOException("Receipt journal identity changed during inspection.");
-        var snapshot = ExecutionReceiptJournal.InspectReadOnly(stream, scoped);
+        var macSnapshot = ExecutionReceiptJournal.InspectReadOnly(macStream, scoped);
         ValidateParentAndLeaf(fullDirectory, allowLeafMissing: false);
         ValidateProtectedDirectory(fullDirectory);
         EnsureSeparateJournal(fullDirectory, scoped);
-        if (!LinuxRegularFile.MatchesPath(path, identity))
+        if (!MacOsRegularFile.TryGetHandleIdentity(macStream, macIdentity) ||
+            !MacOsRegularFile.MatchesPath(path, macIdentity))
             throw new IOException("Receipt journal identity changed during inspection.");
-        return snapshot;
+        return macSnapshot;
     }
 
     /// <summary>Explicit initialization: only the final directory and a new journal.</summary>

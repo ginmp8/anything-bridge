@@ -191,6 +191,9 @@ internal static class MacOsRegularFile
     private const int OpenCloseOnExec = 0x01000000;
     private const ushort FileTypeMask = 0xF000;
     private const ushort RegularFile = 0x8000;
+    // Darwin <sys/file.h>: LOCK_EX (2) | LOCK_NB (4). Hosted tests verify
+    // contention against the existing FileShare.None writer.
+    private const int LockExclusiveNonBlocking = 2 | 4;
 
     // Apple LP64 struct stat: dev/mode/nlink/inode/uid/gid/rdev at 0..28,
     // four 16-byte timespecs at 32..96, size at 96, and reserved tail to 144.
@@ -284,6 +287,40 @@ internal static class MacOsRegularFile
         }
     }
 
+    /// <summary>Opens the journal and takes the same nonblocking exclusive flock as its writer.</summary>
+    internal static FileStream OpenReadExclusiveNonBlocking(string path, Identity expected)
+    {
+        if (!OperatingSystem.IsMacOS() || !IsSupportedArchitecture)
+            throw new IOException("macOS regular-file identity is unavailable on this architecture.");
+
+        SafeFileHandle? handle = null;
+        try
+        {
+            var descriptor = OpenNative(path, OpenReadOnly | OpenNonBlocking | OpenNoFollow | OpenCloseOnExec);
+            if (descriptor < 0)
+                throw new IOException("Cannot open receipt as a regular file.");
+
+            handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+            if (!TryGetHandleIdentity(descriptor, out var actual) || actual != expected ||
+                FlockNative(descriptor, LockExclusiveNonBlocking) != 0)
+                throw new IOException("Receipt is locked or its identity changed.");
+
+            var stream = new FileStream(handle, FileAccess.Read);
+            handle = null;
+            return stream;
+        }
+        catch (Exception exception) when (IsNativeApiUnavailable(exception))
+        {
+            handle?.Dispose();
+            throw new IOException("macOS receipt inspection APIs are unavailable.", exception);
+        }
+        catch
+        {
+            handle?.Dispose();
+            throw;
+        }
+    }
+
     internal static bool MatchesPath(string path, Identity expected) =>
         TryGetIdentity(path, out var actual) && actual == expected;
 
@@ -347,4 +384,7 @@ internal static class MacOsRegularFile
     private static extern int OpenNative(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         int flags);
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "flock", SetLastError = true)]
+    private static extern int FlockNative(int descriptor, int operation);
 }

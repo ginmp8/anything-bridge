@@ -22,7 +22,7 @@ state exclusively, checks storage and permissions, and durably marks surviving
 pending operations interrupted. Missing, invalid, inaccessible or locked state
 must fail closed; starting the service must not recreate it.
 
-On Linux and Windows, an operator can inspect aggregate capacity without opening the recovery
+On Linux, Windows, and supported macOS X64/ARM64 hosts, an operator can inspect aggregate capacity without opening the recovery
 path:
 
 ```text
@@ -35,8 +35,7 @@ validates the existing protected journal, and returns schema-versioned JSON coun
 only (`mode`, `capacity`, `occupied`, `remaining`, `pending`, `completed`, and
 `interrupted`). It does not mark pending receipts interrupted. A missing journal,
 wrong mode, malformed journal, active writer, or unsupported platform fails closed.
-Inspection is supported on Linux and Windows; other platforms return an explicit
-unsupported-platform error. Windows requires a local fixed drive, the existing
+Inspection is supported on Linux, Windows, and macOS X64/ARM64; other platforms and macOS architectures return an explicit unsupported-platform error. Unix inspection requires exact 0700 directory and 0600 journal modes. Those mode bits do not prove every ACL property, and inspection does not relax or rewrite existing permissions. The macOS reader uses the existing no-follow regular-file identity helper and a nonblocking exclusive `flock` (`LOCK_EX | LOCK_NB`, Darwin values 2 | 4) on the same descriptor it parses; if the native API is unavailable, it fails closed. `flock` uses an integer descriptor and operation argument. This Debian worktree has no Darwin SDK headers, so hosted macOS execution is the native ABI and writer-compatibility check. Windows requires a local fixed drive, the existing
 owner-only directory and file ACLs, and a regular disk file opened without sharing; the file ACL and identity are also checked on the locked handle.
 Counts do not establish whether an external
 effect occurred. No receipt identifiers, client identifiers, paths, contents, or
