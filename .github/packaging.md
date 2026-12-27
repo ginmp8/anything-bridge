@@ -113,6 +113,28 @@ python3 .github/scripts/accept-linux-dotnet-mcp.py "artifacts" "<40-character-bu
 
 This acceptance command does not build, restore, download, install, or modify a global runtime. Do not use it to run an arbitrary archive: the expected SHA must identify the exact existing workflow artifact directory. A successful run establishes only a local Debian isolated archive consumer on the recorded revision. Local acceptance of the product archive built from `2e8c90e254aa1407b58c732807e7bc41b17670db` (SHA-256 `ed57750898063d18b4ed14908918308345486e7d8c15d07f99370ea4fe758afe`) passed the existing consumer and this independent client on Debian on 2026-12-27. The acceptance client itself is not bundled in that archive. It does not establish a clean physical machine, Windows, hosted CI, native Codex/API compatibility, or broader #10/#22/#28 completion.
 
+# Optional independent Linux Streamable HTTP package acceptance (#11/#18)
+
+`python3 .github/scripts/accept-linux-dotnet-http.py <artifact-directory> <40-character-build-sha>` is an opt-in Python standard-library HTTP client for one already existing, trusted Linux x64 workflow artifact directory. It reuses the package stager, exact apphost build identity check, and fixed standard-host inventory comparison. After staging, it creates a private temporary catalog and scoped grants, registers and enables only `dotnet_sdk_inventory` against the exact SHA-256 of `/usr/share/dotnet/dotnet`, and starts one packaged `serve-http-scoped` child on literal loopback. Before sending any request, it confirms through Linux `/proc` socket ownership that the selected listener belongs to that child; readiness timeout or a different owner fails closed. No package is built, downloaded, or installed.
+
+The acceptance exercises the 2025-11-25 lifecycle through two independent exact-scope clients (`initialize`, `notifications/initialized`, `tools/list`, and one fixed no-argument `tools/call` each), plus a missing-token HTTP 401, a third authenticated client with no scope whose list is empty and call is denied, and a fourth exact-scope client whose sole call checks the production invalid-arguments tool denial. Tokens are random, ephemeral, held only in memory, and only their digests enter the private temporary grant file. Calls are sent once with no automatic retry. The client accepts bounded JSON or SSE response bodies according to the actual response `Content-Type`, rejects redirects, unexpected session headers and non-loopback destinations, disables proxy use through a literal socket connection, and applies an absolute monotonic deadline to each exchange and every read. Notification HTTP 202 must have an empty explicitly framed body. Linux `/proc` listener ownership is rechecked before each connection and before each authenticated request. The output inventory must equal an independently invoked standard `dotnet --list-sdks` result. It cleans up the owned child and its private temporary tree.
+
+Run only against the exact artifact directory and SHA you selected as trusted:
+
+```sh
+python3 .github/scripts/accept-linux-dotnet-http.py "artifacts" "<40-character-build-sha>"
+```
+
+The inert decoder, fake slow-drip reader, streaming SSE reader, notification-body, listener-owner, session-header, and protocol-control fixtures can be run without package execution or real sockets. They distinguish a tool-denial envelope from a synthetic JSON-RPC error. The unknown-tool error example is a parser fixture, not an observed HTTP product result:
+
+```sh
+python3 .github/scripts/accept-linux-dotnet-http.py --fixtures-only
+```
+
+Local execution on Debian x64, 2026-12-27: push workflow [52110303939](https://github.com/ginmp8/anything-bridge/actions/runs/52110303939), exact build `b908c38dd2ecb01d16a9b31b9903238a8ce23448`, artifact [17976179536](https://github.com/ginmp8/anything-bridge/actions/runs/52110303939/artifacts/17976179536). The downloaded wrapper SHA-256 `e57c33bbce6fede0edd671b39fa589a35c50933b71f53d6649d326f304718f3b` matched the Actions digest; the inner Linux archive SHA-256 was `2b2a21c772efdf8742bfe4b5edbe38a328f61ccdc0d78b2aab42879348f81828`. The original consumer verified checksum, embedded evidence, exact build identity, file inventory and startup. The independent HTTP consumer initially failed on an initialized-notification response (the exact status was not logged; cause unconfirmed); after adding status diagnostics, two separate fresh isolated acceptance runs completed successfully at 10:11:02 and 10:12:34 BRT. No uncertain call was replayed within a session. This is not proof that the intermittent failure cause was eliminated. No real account or external connection was used by the acceptance client.
+
+This establishes only local Linux x64 package HTTP acceptance on the recorded revision. It makes no native Windows, clean physical install, hosted CI, publisher authentication, or broad #11/#18 completion claim. The HTTP process deliberately uses the existing read-only inventory integration and its exact temporary scope; it adds no product authority or product code.
+
 # Portable skill archive
 
 `tests/skills/package.py <skill-name> <new-output.zip>` exports one skill to a caller-selected path and opens it exclusively, so an existing destination is never overwritten. The deterministic ZIP contains that skill directory as its sole root, including `SKILL.md`, `agents/openai.yaml`, and its local `references/contract.md`. No installation or registration occurs.
