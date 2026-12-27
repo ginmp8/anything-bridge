@@ -88,6 +88,22 @@ internal static class CapabilityPlanner
             return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
                 "catalog_invalid_or_unavailable", "The explicitly supplied reviewed catalog is missing, stale, malformed, or unavailable.");
 
+        const string openApiPrefix = "openapi_";
+        var isOpenApiCapability = capability.StartsWith(openApiPrefix, StringComparison.Ordinal) &&
+                                  ReviewedOpenApiContractStore.IsValidOperationId(capability[openApiPrefix.Length..]);
+        OpenApiReviewedContract? suppliedOpenApiContract = null;
+        if (isOpenApiCapability && reviewedOpenApiContractPath is not null)
+        {
+            suppliedOpenApiContract = await ReviewedOpenApiContractStore.ReadCurrentAsync(
+                reviewedOpenApiContractPath, cancellationToken);
+            if (suppliedOpenApiContract is null)
+                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                    "reviewed_contract_invalid_or_stale", "The explicitly supplied reviewed OpenAPI contract is missing, stale, malformed, or unavailable.");
+            if (!StringComparer.Ordinal.Equals(suppliedOpenApiContract.ToolName, capability))
+                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                    "absent", "No exact operation exists in the explicitly supplied reviewed OpenAPI contract.");
+        }
+
         // Validate every explicitly supplied source that addresses this capability before selecting
         // a higher-priority candidate, so bad lower-priority state cannot be silently ignored.
         ReviewedReferenceSnapshot? suppliedReference = null;
@@ -190,20 +206,12 @@ internal static class CapabilityPlanner
                 "not_started");
         }
 
-        const string prefix = "openapi_";
-        if (capability.StartsWith(prefix, StringComparison.Ordinal) &&
-            ReviewedOpenApiContractStore.IsValidOperationId(capability[prefix.Length..]))
+        if (isOpenApiCapability)
         {
             if (reviewedOpenApiContractPath is null)
                 return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
                     "openapi_source_missing", "No reviewed OpenAPI contract source was supplied for this capability.");
-            var contract = await ReviewedOpenApiContractStore.ReadCurrentAsync(reviewedOpenApiContractPath, cancellationToken);
-            if (contract is null)
-                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
-                    "reviewed_contract_invalid_or_stale", "The explicitly supplied reviewed OpenAPI contract is missing, stale, malformed, or unavailable.");
-            if (!StringComparer.Ordinal.Equals(contract.ToolName, capability))
-                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
-                    "absent", "No exact operation exists in the explicitly supplied reviewed OpenAPI contract.");
+            var contract = suppliedOpenApiContract!;
             return new CapabilityPlan(1, capability, "candidate",
                 new CapabilityPlanSelection(ReviewedOpenApiContractStore.Digest(contract),
                     contract.SpecSha256, "reviewed_openapi_get", "reviewed_openapi_api",

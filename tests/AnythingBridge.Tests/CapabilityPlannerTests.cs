@@ -269,6 +269,48 @@ internal static class CapabilityPlannerTests
             "reference_tool", true, false, McpReferenceImport.HashSchemaPair(inputDefinition, outputDefinition),
             McpReferenceImport.HashSchema(inputDefinition), McpReferenceImport.HashSchema(outputDefinition),
             inputShape, outputShape, false) { InputSchemaDefinition = inputDefinition, OutputSchemaDefinition = outputDefinition };
+        var matchingOpenApiMcp = v2Review with { ToolName = "openapi_readItem" };
+        await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(2, matchingOpenApiMcp),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var missingExplicitContract = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath,
+            Path.Combine(root, "missing-contract.json"), mcpPath, null);
+        await File.AppendAllTextAsync(specPath, " ");
+        var staleExplicitContract = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath, contractPath, mcpPath, null);
+        await File.WriteAllTextAsync(specPath, ReviewedOpenApiTests.ValidSpec());
+        var refreshedReviewExit = await BridgeCommand.RunAsync(
+            ["openapi", "review", specPath, "readItem", "http://127.0.0.1:43129/api", "id,label", contractPath, "--confirm"],
+            TextReader.Null, false, TextWriter.Null, TextWriter.Null);
+        var mismatchedMcpPath = Path.Combine(root, "mismatched-reference.json");
+        await File.WriteAllTextAsync(mismatchedMcpPath, JsonSerializer.Serialize(
+            new McpReferenceManifest(2, matchingOpenApiMcp with { ToolName = "openapi_otherOperation" }),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        var mismatchContractPath = Path.Combine(root, "mismatched-openapi-contract.json");
+        var mismatchReviewExit = await BridgeCommand.RunAsync(
+            ["openapi", "review", specPath, "readItem", "http://127.0.0.1:43129/api", "id,label", mismatchContractPath, "--confirm"],
+            TextReader.Null, false, TextWriter.Null, TextWriter.Null);
+        var mismatchedExplicitContract = await CapabilityPlanner.CreateAutoAsync("openapi_otherOperation", absentPath,
+            mismatchContractPath, mismatchedMcpPath, null);
+        var validExplicitContract = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath, contractPath, mcpPath, null);
+        var omittedContractOutput = new StringWriter();
+        var omittedContractExit = await BridgeCommand.RunAsync(
+            ["auto", "openapi_readItem", absentPath, "--mcp-reference", mcpPath],
+            omittedContractOutput, TextWriter.Null);
+        using var omittedContractJson = JsonDocument.Parse(omittedContractOutput.ToString());
+        var legacyUnrelatedContract = await CapabilityPlanner.CreateAutoAsync(Kind, absentPath, contractPath);
+        check(missingExplicitContract.Decision == "refused" &&
+              missingExplicitContract.Diagnostics[0].Code == "reviewed_contract_invalid_or_stale",
+            "missing relevant explicit OpenAPI contract refuses ahead of same-name MCP");
+        check(staleExplicitContract.Decision == "refused" &&
+              staleExplicitContract.Diagnostics[0].Code == "reviewed_contract_invalid_or_stale",
+            "stale relevant explicit OpenAPI contract refuses ahead of same-name MCP");
+        check(refreshedReviewExit == 0 && mismatchReviewExit == 0 && mismatchedExplicitContract.Decision == "refused" &&
+              mismatchedExplicitContract.Diagnostics[0].Code == "absent",
+            "mismatched relevant explicit OpenAPI contract refuses ahead of same-name MCP");
+        check(validExplicitContract.Selection?.Adapter == "reviewed_mcp_reference_proxy" &&
+              omittedContractExit == 0 && omittedContractJson.RootElement.GetProperty("selection")
+                  .GetProperty("adapter").GetString() == "reviewed_mcp_reference_proxy" &&
+              legacyUnrelatedContract.Diagnostics[0].Code == "absent",
+            "valid contract preserves MCP precedence and omitted or unrelated legacy contract inputs remain compatible");
         await File.WriteAllTextAsync(mcpPath, JsonSerializer.Serialize(new McpReferenceManifest(2, v2Review),
             new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         var v2Plan = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath, mcpPath, null);
