@@ -410,12 +410,15 @@ internal static class McpReferenceProxy
                 }
             };
 
-            await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
+            await using var boundedInput = new BoundedMcpStdioInputStream(
+                Console.OpenStandardInput(), rejectInvalidJson: true);
             await using var server = McpServer.Create(
                 new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "reviewed-mcp-reference"), options);
             await server.RunAsync(cancellationToken);
             if (boundedInput.RejectedOversizedFrame)
                 throw new IOException("MCP stdio frame exceeds 64 KiB.");
+            if (boundedInput.RejectedInvalidJsonFrame)
+                throw new IOException("MCP stdio frame is invalid JSON.");
         }
         finally
         {
@@ -712,7 +715,7 @@ internal static class McpReferenceProxy
 }
 
 /// <summary>Caps each LF-delimited UTF-8 JSON-RPC frame before the SDK transport can parse it.</summary>
-internal sealed class BoundedMcpStdioInputStream(Stream input) : Stream
+internal sealed class BoundedMcpStdioInputStream(Stream input, bool rejectInvalidJson = false) : Stream
 {
     internal const int MaximumFrameBytes = 64 * 1024;
     private readonly byte[] _frameBuffer = new byte[MaximumFrameBytes + 1];
@@ -724,6 +727,7 @@ internal sealed class BoundedMcpStdioInputStream(Stream input) : Stream
     private bool _frameReady;
     private bool _endOfInput;
     internal bool RejectedOversizedFrame { get; private set; }
+    internal bool RejectedInvalidJsonFrame { get; private set; }
 
     public override bool CanRead => true;
     public override bool CanSeek => false;
@@ -790,12 +794,14 @@ internal sealed class BoundedMcpStdioInputStream(Stream input) : Stream
             _frameBuffer[_frameLength++] = value;
             if (value == (byte)'\n')
             {
+                if (!ValidateCompletedFrame()) return false;
                 _frameReady = true;
                 return true;
             }
         }
 
         _frameReady = _frameLength > 0;
+        if (_frameReady && !ValidateCompletedFrame()) return false;
         return _frameReady;
     }
 
@@ -822,13 +828,36 @@ internal sealed class BoundedMcpStdioInputStream(Stream input) : Stream
             _frameBuffer[_frameLength++] = value;
             if (value == (byte)'\n')
             {
+                if (!ValidateCompletedFrame()) return false;
                 _frameReady = true;
                 return true;
             }
         }
 
         _frameReady = _frameLength > 0;
+        if (_frameReady && !ValidateCompletedFrame()) return false;
         return _frameReady;
+    }
+
+    private bool ValidateCompletedFrame()
+    {
+        if (!rejectInvalidJson) return true;
+        try
+        {
+            using var document = JsonDocument.Parse(
+                _frameBuffer.AsMemory(0, _frameLength),
+                new JsonDocumentOptions { AllowDuplicateProperties = false });
+            return true;
+        }
+        catch (JsonException)
+        {
+            RejectedInvalidJsonFrame = true;
+            _frameLength = 0;
+            _frameOffset = 0;
+            _frameReady = false;
+            _endOfInput = true;
+            return false;
+        }
     }
 
     private void ResetFrame()

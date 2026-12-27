@@ -58,12 +58,54 @@ internal static class McpReferenceImportTests
         var exactFrame = prefix + new string('a', BoundedMcpStdioInputStream.MaximumFrameBytes - prefix.Length - suffix.Length) + suffix + "\n";
         var adjacent = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\r\n";
         await using var exactInput = new ChunkedInputStream(Encoding.UTF8.GetBytes(exactFrame + adjacent), 3);
-        await using var bounded = new BoundedMcpStdioInputStream(exactInput);
+        await using var bounded = new BoundedMcpStdioInputStream(exactInput, rejectInvalidJson: true);
         using var accepted = new MemoryStream();
         await bounded.CopyToAsync(accepted, cancellationToken);
         check(accepted.Length == Encoding.UTF8.GetByteCount(exactFrame + adjacent) &&
               Encoding.UTF8.GetString(accepted.ToArray()) == exactFrame + adjacent,
             "64 KiB exact-boundary and adjacent fragmented CRLF frames pass with newline counter reset");
+
+        foreach (var invalid in new[]
+                 {
+                     "{\"outer\":{\"recordId\":1,\"recordId\":2}}\n",
+                     "{\"outer\":{\"recordId\":1,\"record\\u0049d\":2}}\n",
+                     "{\"outer\": [true, {\"x\":1,\"x\":2}]}\n",
+                     "{not-json}\n"
+                 })
+        {
+            await using var strictInput = new ChunkedInputStream(Encoding.UTF8.GetBytes(invalid), 2);
+            await using var strict = new BoundedMcpStdioInputStream(strictInput, rejectInvalidJson: true);
+            using var strictForwarded = new MemoryStream();
+            await strict.CopyToAsync(strictForwarded, cancellationToken);
+            check(strict.RejectedInvalidJsonFrame && strictForwarded.Length == 0,
+                "fragmented strict JSON reader rejects malformed or nested duplicate-name frame before forwarding");
+        }
+
+        await using (var finalFrameInput = new ChunkedInputStream(Encoding.UTF8.GetBytes("{\"ok\":true}"), 2))
+        await using (var strictFinalFrame = new BoundedMcpStdioInputStream(finalFrameInput, rejectInvalidJson: true))
+        using (var finalForwarded = new MemoryStream())
+        {
+            await strictFinalFrame.CopyToAsync(finalForwarded, cancellationToken);
+            check(!strictFinalFrame.RejectedInvalidJsonFrame && Encoding.UTF8.GetString(finalForwarded.ToArray()) == "{\"ok\":true}",
+                "strict JSON reader preserves valid final frame without LF");
+        }
+
+        using (var syncInput = new BoundedMcpStdioInputStream(new ChunkedInputStream(
+            Encoding.UTF8.GetBytes("{\"x\":1,\"x\":2}"), 2), rejectInvalidJson: true))
+        using (var syncForwarded = new MemoryStream())
+        {
+            syncInput.CopyTo(syncForwarded);
+            check(syncInput.RejectedInvalidJsonFrame && syncForwarded.Length == 0,
+                "synchronous strict reader rejects duplicate-name final frame without LF");
+        }
+        using (var syncInput = new BoundedMcpStdioInputStream(new ChunkedInputStream(
+            Encoding.UTF8.GetBytes("{\"x\":1,\"x\":2}"), 2)))
+        using (var syncForwarded = new MemoryStream())
+        {
+            syncInput.CopyTo(syncForwarded);
+            check(!syncInput.RejectedInvalidJsonFrame && syncForwarded.Length > 0,
+                "default frame reader retains its legacy byte behavior for other adapters");
+        }
 
         var oversized = Encoding.UTF8.GetBytes(new string('a', BoundedMcpStdioInputStream.MaximumFrameBytes + 1) + "\n");
         await using var oversizedInput = new ChunkedInputStream(oversized, 2);
@@ -610,6 +652,20 @@ internal static class McpReferenceImportTests
         check(toolsB.Count == 1 && successB.IsError is not true && fixture.CallCount == callsBeforeDrift + 3,
             "client B retains its independent grant while client A has a separate local credential");
 
+        var callsBeforeRawProbe = fixture.CallCount;
+        var requestsBeforeRawProbe = fixture.RequestCount;
+        var rawDuplicateProbe = await RunRawDuplicateArgumentProbeAsync(
+            manifestPath, grantAPath, tokenA, fixture, callsBeforeRawProbe, cancellationToken);
+        check(rawDuplicateProbe.PositiveResponse.Contains("\"id\":3", StringComparison.Ordinal) &&
+              rawDuplicateProbe.PositiveResponse.Contains("\"result\"", StringComparison.Ordinal) &&
+              rawDuplicateProbe.PositiveCallCount == callsBeforeRawProbe + 1 && fixture.SawNoCredentials &&
+              rawDuplicateProbe.PositiveRequestCount > requestsBeforeRawProbe,
+            "raw stdio positive control returns a successful result through the credential-free inert fixture");
+        check(rawDuplicateProbe.ExitCode != 0 && rawDuplicateProbe.DuplicateResponse.Length == 0 &&
+              rawDuplicateProbe.DuplicateCallCount == rawDuplicateProbe.PositiveCallCount &&
+              rawDuplicateProbe.DuplicateRequestCount == rawDuplicateProbe.PositiveRequestCount,
+            $"raw duplicate argument is rejected before response or upstream (exit {rawDuplicateProbe.ExitCode}, requests {rawDuplicateProbe.PositiveRequestCount}->{rawDuplicateProbe.DuplicateRequestCount}, calls {rawDuplicateProbe.PositiveCallCount}->{rawDuplicateProbe.DuplicateCallCount})");
+
         var pause = fixture.PauseNextList();
         var callsBeforeInFlightRevoke = fixture.CallCount;
         var awaitingMetadata = clientA.CallToolAsync(ToolName,
@@ -816,6 +872,73 @@ internal static class McpReferenceImportTests
         await process.WaitForExitAsync(cancellationToken);
         var error = await errorTask;
         return (process.ExitCode, initializeResponse, controlResponse, oversizedResponse, await tailTask, error);
+    }
+
+    private static async Task<(int ExitCode, string PositiveResponse, string DuplicateResponse, int PositiveCallCount, int DuplicateCallCount, int PositiveRequestCount, int DuplicateRequestCount)> RunRawDuplicateArgumentProbeAsync(
+        string manifestPath,
+        string grantPath,
+        string token,
+        ReferenceFixture fixture,
+        int callsBeforeRawProbe,
+        CancellationToken cancellationToken)
+    {
+        var cliAssembly = Path.GetFullPath(typeof(BridgeCommand).Assembly.Location);
+        var testAssembly = Path.GetFullPath(typeof(McpReferenceImportTests).Assembly.Location);
+        using var process = new Process();
+        var info = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, CreateNoWindow = true
+        };
+        foreach (var key in info.Environment.Keys.ToArray()) info.Environment.Remove(key);
+        AddIfPresent(info.Environment, "PATH", Environment.GetEnvironmentVariable("PATH"));
+        AddIfPresent(info.Environment, "DOTNET_ROOT", Environment.GetEnvironmentVariable("DOTNET_ROOT"));
+        foreach (var key in new[] { "SystemRoot", "TEMP", "TMP" }) AddIfPresent(info.Environment, key, Environment.GetEnvironmentVariable(key));
+        info.Environment["DOTNET_NOLOGO"] = "1";
+        info.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        info.Environment["ANYTHING_BRIDGE_STDIO_TOKEN"] = token;
+        foreach (var argument in new[]
+                 {
+                     "exec", "--runtimeconfig", Path.ChangeExtension(testAssembly, ".runtimeconfig.json"),
+                     "--depsfile", Path.ChangeExtension(testAssembly, ".deps.json"), cliAssembly,
+                     "serve-stdio-mcp-reference", manifestPath, grantPath, "--confirm"
+                 }) info.ArgumentList.Add(argument);
+        process.StartInfo = info;
+        if (!process.Start()) throw new InvalidOperationException("The raw MCP frame probe did not start.");
+        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        await process.StandardInput.WriteAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"inert-duplicate-probe\",\"version\":\"1\"}}}\n");
+        await process.StandardInput.FlushAsync(cancellationToken);
+        var initializeResponse = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? string.Empty;
+        if (!initializeResponse.Contains("\"id\":1", StringComparison.Ordinal)) throw new InvalidOperationException("Raw initialize failed.");
+        await process.StandardInput.WriteAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+        await process.StandardInput.WriteAsync($"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"{ToolName}\",\"arguments\":{{\"recordId\":\"single\"}}}}}}\n");
+        await process.StandardInput.FlushAsync(cancellationToken);
+        var positiveResponse = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? string.Empty;
+        await WaitForFixtureCallCountAsync(cancellationToken);
+        var positiveCallCount = fixture.CallCount;
+        var positiveRequestCount = fixture.RequestCount;
+        await process.StandardInput.WriteAsync($"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"{ToolName}\",\"arguments\":{{\"recordId\":\"first\",\"recordId\":\"second\"}}}}}}\n");
+        await process.StandardInput.FlushAsync(cancellationToken);
+        process.StandardInput.Close();
+        var remainingOutput = await process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var duplicateResponse = remainingOutput;
+        await process.WaitForExitAsync(cancellationToken);
+        var duplicateCallCount = fixture.CallCount;
+        var duplicateRequestCount = fixture.RequestCount;
+        _ = await errorTask;
+        return (process.ExitCode, positiveResponse, duplicateResponse, positiveCallCount, duplicateCallCount,
+            positiveRequestCount, duplicateRequestCount);
+
+        async Task WaitForFixtureCallCountAsync(CancellationToken ct)
+        {
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (fixture.CallCount > callsBeforeRawProbe) return;
+                await Task.Delay(10, ct);
+            }
+            throw new InvalidOperationException("The inert upstream positive control did not execute.");
+        }
     }
 
     private static StdioClientTransport CreateProxyTransport(
