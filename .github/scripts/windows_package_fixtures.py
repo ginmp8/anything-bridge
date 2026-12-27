@@ -89,7 +89,6 @@ def run_windows_package_fixtures() -> None:
 
         bad = [
             ("absolute", [("/outside", b"x", None)]),
-            ("backslash", [(r"dir\file", b"x", None)]),
             ("drive", [("C:/outside", b"x", None)]),
             ("stream", [("file.txt:payload", b"x", None)]),
             ("reserved", [("nested/CON.txt", b"x", None)]),
@@ -107,6 +106,32 @@ def run_windows_package_fixtures() -> None:
         ]
         for label, entries in bad:
             _reject(root, label, entries)
+
+        # On Windows, the ZIP writer normalizes backslash to slash. Patch both raw
+        # filename records after writing so the negative is identical on all hosts.
+        backslash = root / "backslash.zip"
+        safe_name = b"dir/file"
+        raw_name = b"dir\\file"
+        _zip(backslash, [(safe_name.decode("ascii"), b"x", None)])
+        encoded = backslash.read_bytes()
+        if encoded.count(safe_name) != 2 or len(safe_name) != len(raw_name):
+            raise SystemExit("Backslash fixture must patch exactly two equal-length filename records")
+        backslash.write_bytes(encoded.replace(safe_name, raw_name))
+        with zipfile.ZipFile(backslash) as archive:
+            members = archive.infolist()
+            if len(members) != 1 or members[0].orig_filename != raw_name.decode("ascii"):
+                raise SystemExit("Backslash fixture did not preserve the raw archive name")
+        destination = root / "out-backslash"
+        destination.mkdir()
+        try:
+            extract_bounded(backslash, destination)
+        except ValueError as error:
+            if str(error) != f"Unsafe Windows archive member path: {raw_name.decode('ascii')!r}":
+                raise SystemExit(f"Backslash fixture reached wrong rejection: {error}") from error
+            if any(destination.iterdir()):
+                raise SystemExit("Raw backslash rejection wrote before validation")
+        else:
+            raise SystemExit("Unsafe backslash ZIP was accepted")
 
         # ZipInfo.filename truncates raw NULs; validate the original central-directory name.
         nul = root / "nul.zip"
