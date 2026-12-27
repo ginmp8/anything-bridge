@@ -17,7 +17,9 @@ internal static class ScopedStdio
             ServerInfo = new Implementation { Name = "Anything Bridge", Version = "0.1.0" },
             ToolCollection = new() { CreateTool(read, dispatchSlot) }
         };
-        await using var server = McpServer.Create(new StdioServerTransport(options), options);
+        await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
+        await using var server = McpServer.Create(
+            new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "scoped-stdio"), options);
         await server.RunAsync(cancellationToken);
     }
 

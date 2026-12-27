@@ -140,7 +140,9 @@ internal static class GitHeadProbeMcp
                 CreateRecentFirstParentMetadataTool(pin, repositoryRoot, probe, dispatchSlot)
             }
         };
-        await using var server = McpServer.Create(new StdioServerTransport(options), options);
+        await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
+        await using var server = McpServer.Create(
+            new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "git-head-probe"), options);
         await server.RunAsync(cancellationToken);
     }
 

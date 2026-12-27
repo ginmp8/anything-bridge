@@ -135,6 +135,10 @@ if (args is ["--generated-mcp-stdio-fixture", var generatedCli, var generatedId,
     return await AnythingBridge.Tests.GeneratedMcpStdioTests.RunChildAsync(
         generatedCli, generatedId, generatedCatalog, generatedGrants, generatedFixtureRoot);
 
+if (args is ["--legacy-mcp-stdio-fixture", var legacyMode, var legacyValue, var legacyHash, var legacyFixtureRoot])
+    return await AnythingBridge.Tests.LegacyMcpStdioFrameTests.RunChildAsync(
+        legacyMode, legacyValue, legacyHash, legacyFixtureRoot);
+
 if (args is ["--gh-http-metadata-fixture", var ghMarker])
     return AnythingBridge.Tests.GhHttpBackendTests.RunMetadataFixture(ghMarker);
 
@@ -340,6 +344,24 @@ if (args is ["--generated-mcp-stdio-tests-only"])
     {
         Directory.Delete(generatedRoot, recursive: true);
     }
+}
+
+if (args is ["--legacy-mcp-stdio-tests-only"])
+{
+    var legacyRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-legacy-mcp-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(legacyRoot);
+    var legacyChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.LegacyMcpStdioFrameTests.RunAsync((condition, description) =>
+        {
+            legacyChecks++;
+            if (!condition) throw new Exception("Failed: " + description);
+        }, legacyRoot);
+        Console.WriteLine($"All {legacyChecks} legacy MCP stdio checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(legacyRoot, recursive: true); }
 }
 
 if (args is ["--reviewed-openapi-tests-only"])
@@ -1184,6 +1206,7 @@ try
     await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GeneratedMcpContractTests.RunAsync(Check);
     await AnythingBridge.Tests.GeneratedMcpStdioTests.RunAsync(Check, root);
+    await AnythingBridge.Tests.LegacyMcpStdioFrameTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedMcpConversionTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpDeadlineTests.RunAsync(Check, root);
     await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);

@@ -59,7 +59,9 @@ internal static class DotnetSdkProbeMcp
             ServerInfo = new Implementation { Name = "Anything Bridge .NET SDK inventory", Version = "0.1.0" },
             ToolCollection = new() { CreateTool(pin) }
         };
-        await using var server = McpServer.Create(new StdioServerTransport(options), options);
+        await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
+        await using var server = McpServer.Create(
+            new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "dotnet-sdk-probe"), options);
         await server.RunAsync(cancellationToken);
     }
 
