@@ -3,6 +3,18 @@ using System.Text;
 using AnythingBridge;
 using ModelContextProtocol.Client;
 
+if (args is ["--dotnet-runtime-inventory-tests-only"])
+{
+    var runtimeChecks = 0;
+    await AnythingBridge.Tests.DotnetRuntimeInventoryTests.RunAsync((condition, description) =>
+    {
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+        runtimeChecks++;
+    });
+    Console.WriteLine($"All {runtimeChecks} .NET runtime inventory checks passed.");
+    return 0;
+}
+
 if (args is ["--help"])
 {
     Console.WriteLine("Temporary home: " + Environment.GetEnvironmentVariable("HOME"));
@@ -1226,6 +1238,7 @@ try
     await AnythingBridge.Tests.GhHttpOutputLimitTests.RunAsync(Check, root);
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
+    await AnythingBridge.Tests.DotnetRuntimeInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(Check, root);

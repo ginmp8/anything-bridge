@@ -356,11 +356,17 @@ executable, contact an API, publish an MCP tool, or grant authority:
 ```sh
 anything inventory openapi < reviewed-openapi.json
 anything inventory dotnet-sdks < captured-sdk-list.txt
+anything inventory dotnet-runtimes < captured-runtime-list.txt
 ```
 
 The OpenAPI inventory includes only supported GET metadata and always requires
 review. The SDK inventory accepts a bounded capture of fixed
 `dotnet --list-sdks` output; that inventory command never starts .NET.
+The runtime inventory accepts bounded `dotnet --list-runtimes` output with
+framework, semantic version, and absolute shared-runtime directory fields; it
+also never starts .NET or changes stored state. The capture reflects the invoked
+`dotnet` architecture (or its requested architecture on supported versions), not
+a machine-wide inventory. See the [official .NET CLI documentation](https://learn.microsoft.com/dotnet/core/tools/dotnet).
 
 ### Reviewed loopback OpenAPI GET
 

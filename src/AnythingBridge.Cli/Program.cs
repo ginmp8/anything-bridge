@@ -348,15 +348,9 @@ if (args.Length > 0 && args[0] == "serve-git-head")
     return 0;
 }
 
-if (args is ["inventory", "openapi" or "dotnet-sdks"])
+if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes"])
 {
-    if (!Console.IsInputRedirected)
-    {
-        await Console.Error.WriteLineAsync("Supply inventory data on standard input.");
-        return 2;
-    }
-
-    return await BridgeCommand.RunOfflineInventoryAsync(args[1], Console.In, Console.Out, Console.Error);
+    return await BridgeCommand.RunAsync(args, Console.In, Console.IsInputRedirected, Console.Out, Console.Error);
 }
 
 return await BridgeCommand.RunAsync(args, Console.Out, Console.Error);
@@ -378,11 +372,11 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks < input | inventory github-metadata-descriptor";
+        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes < input | inventory github-metadata-descriptor";
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
         {
-            if (kind is not ("openapi" or "dotnet-sdks"))
+            if (kind is not ("openapi" or "dotnet-sdks" or "dotnet-runtimes"))
             {
                 await error.WriteLineAsync(InventoryUsage);
                 return 2;
@@ -391,7 +385,12 @@ namespace AnythingBridge
             try
             {
                 // Do not use ReadToEnd: the caller controls the stream length.
-                var limit = kind == "openapi" ? OpenApiReadOnlyCatalog.MaximumDocumentBytes : DotnetSdkInventory.MaximumOutputLength;
+                var limit = kind switch
+                {
+                    "openapi" => OpenApiReadOnlyCatalog.MaximumDocumentBytes,
+                    "dotnet-runtimes" => DotnetRuntimeInventory.MaximumOutputLength,
+                    _ => DotnetSdkInventory.MaximumOutputLength
+                };
                 var buffer = new char[limit + 1];
                 var count = await input.ReadBlockAsync(buffer.AsMemory());
                 if (count > limit)
@@ -404,6 +403,12 @@ namespace AnythingBridge
                 if (kind == "dotnet-sdks")
                 {
                     await output.WriteLineAsync(DotnetSdkInventory.ParseListSdks(text).ToJson());
+                    return 0;
+                }
+
+                if (kind == "dotnet-runtimes")
+                {
+                    await output.WriteLineAsync(DotnetRuntimeInventory.ParseListRuntimes(text).ToJson());
                     return 0;
                 }
 
@@ -420,7 +425,9 @@ namespace AnythingBridge
             }
             catch (FormatException)
             {
-                await error.WriteLineAsync("Invalid SDK inventory input.");
+                await error.WriteLineAsync(kind == "dotnet-runtimes"
+                    ? "Invalid runtime inventory input."
+                    : "Invalid SDK inventory input.");
                 return 2;
             }
             catch (IOException)
@@ -484,6 +491,17 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
+            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes"])
+            {
+                if (!inputIsRedirected)
+                {
+                    await error.WriteLineAsync("Supply inventory data on standard input.");
+                    return 2;
+                }
+
+                return await RunOfflineInventoryAsync(args[1], input, output, error);
+            }
+
             if (args.Length > 0 && args[0] == "mcp-reference")
                 return await McpReferenceImport.RunAsync(args, output, error,
                     input: input, inputIsRedirected: inputIsRedirected);
