@@ -157,6 +157,51 @@ internal static class CapabilityPlannerTests
                   schemaPlan.Diagnostics.Any(item => item.Code == "grant_not_checked") && schemaPlan.Execution == "not_started" &&
                   !JsonSerializer.Serialize(schemaPlan).Contains(gitPath, StringComparison.Ordinal),
                 "exact current reviewed Git rev-list schema yields a redacted inert review candidate with no grant claim");
+            var schemaDigest = SuppliedSchemaDigest(reviewedSchema!);
+            var gitCatalogPath = Path.Combine(root, "git-schema-catalog.json");
+            await WriteGitCatalogFixtureAsync(gitCatalogPath, gitPath, gitHash, "git-rev-list", schemaDigest);
+            var matchingGitCatalog = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, gitCatalogPath, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            var wrongIdCatalog = Path.Combine(root, "git-schema-wrong-id.json");
+            await WriteGitCatalogFixtureAsync(wrongIdCatalog, gitPath, gitHash, "other-reviewed-id", schemaDigest);
+            var wrongIdPlan = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, wrongIdCatalog, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            var wrongDigestCatalog = Path.Combine(root, "git-schema-wrong-digest.json");
+            await WriteGitCatalogFixtureAsync(wrongDigestCatalog, gitPath, gitHash, "git-rev-list", new string('0', 64));
+            var wrongDigestPlan = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, wrongDigestCatalog, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            var catalogOnlyGit = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, gitCatalogPath);
+            check(matchingGitCatalog.Decision == "candidate" && matchingGitCatalog.Selection is { Kind: ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, Adapter: "generated_mcp" } &&
+                  wrongIdPlan.Decision == "refused" && wrongIdPlan.Diagnostics[0].Code == "command_schema_catalog_mismatch" &&
+                  wrongDigestPlan.Decision == "refused" && wrongDigestPlan.Diagnostics[0].Code == "command_schema_catalog_mismatch" &&
+                  wrongIdPlan.Selection is null && wrongDigestPlan.Selection is null &&
+                  wrongIdPlan.Execution == "not_started" && wrongDigestPlan.Execution == "not_started" &&
+                  catalogOnlyGit.Decision == "candidate" && catalogOnlyGit.Selection is { Kind: ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, Adapter: "generated_mcp" },
+                "explicit Git schema must match the unique current catalog schema ID and digest; matching and catalog-only plans retain catalog priority");
+            var disabledGitPath = Path.Combine(root, "git-schema-disabled.json");
+            await WriteGitCatalogFixtureAsync(disabledGitPath, gitPath, gitHash, "other-reviewed-id", schemaDigest, enabled: false);
+            var disabledGit = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, disabledGitPath, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            var staleGitPath = Path.Combine(root, "git-schema-stale.json");
+            await WriteGitCatalogFixtureAsync(staleGitPath, gitPath, new string('0', 64), "git-rev-list", schemaDigest);
+            var staleGit = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, staleGitPath, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            var ambiguousGitPath = Path.Combine(root, "git-schema-ambiguous.json");
+            await WriteGitCatalogFixtureAsync(ambiguousGitPath, gitPath, gitHash, "git-rev-list", schemaDigest, count: 2);
+            var ambiguousGit = await CapabilityPlanner.CreateAutoAsync(
+                ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, ambiguousGitPath, contractPath,
+                null, commandSchemaPath, "git-rev-list", null);
+            check(disabledGit.Diagnostics[0].Code == "denied_disabled" && disabledGit.Selection is null &&
+                  staleGit.Diagnostics[0].Code == "stale_pin" && staleGit.Selection is null &&
+                  ambiguousGit.Diagnostics[0].Code == "ambiguous" && ambiguousGit.Selection is null &&
+                  new[] { disabledGit, staleGit, ambiguousGit }.All(p => p.Decision == "refused" && p.Execution == "not_started"),
+                "explicit valid schema cannot override disabled, stale, or ambiguous Git catalog entries");
             var missingId = await CapabilityPlanner.CreateAutoAsync(
                 ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, absentPath, contractPath,
                 null, commandSchemaPath, "missing-schema", null);
@@ -437,5 +482,26 @@ internal static class CapabilityPlannerTests
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return path;
+    }
+
+    private static string SuppliedSchemaDigest(CommandSchemaDocument schema) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(CommandSchemaInventory.ToJson(schema))))
+            .ToLowerInvariant();
+
+    private static async Task WriteGitCatalogFixtureAsync(string path, string executablePath, string executableSha256,
+        string schemaId, string schemaSha256, bool enabled = true, int count = 1)
+    {
+        var fixture = new
+        {
+            version = 1,
+            integrations = Enumerable.Range(1, count).Select(index => new
+            {
+                id = "inert-git-fixture-" + index, generation = Guid.NewGuid().ToString("N"),
+                kind = ScopedIntegrationCatalog.GitRecentFirstParentCommitsKind, enabled,
+                executablePath, sha256 = executableSha256, repositoryRoot = "/inert/fixture",
+                schemaId, schemaSha256
+            }).ToArray()
+        };
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(fixture));
     }
 }

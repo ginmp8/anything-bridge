@@ -84,7 +84,8 @@ internal static class CapabilityPlanner
     {
         // The mandatory catalog is the first authority boundary even for capabilities
         // that are not supported by the current fixed runtime catalog kinds.
-        if (await ReadCatalogOrNullAsync(catalogPath, cancellationToken) is null)
+        var observedCatalog = await ReadCatalogOrNullAsync(catalogPath, cancellationToken);
+        if (observedCatalog is null)
             return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
                 "catalog_invalid_or_unavailable", "The explicitly supplied reviewed catalog is missing, stale, malformed, or unavailable.");
 
@@ -157,8 +158,16 @@ internal static class CapabilityPlanner
         CapabilityPlan? absentRegistryPlan = null;
         if (TryMap(capability, out _, out _))
         {
-            var registry = await CreateAsync(capability, catalogPath, cancellationToken);
-            if (registry.Diagnostics.FirstOrDefault()?.Code != "absent") return registry;
+            var registry = await CreateFromCatalogAsync(capability, () => Task.FromResult<IReadOnlyList<ScopedIntegration>?>(observedCatalog), cancellationToken);
+            if (registry.Diagnostics.FirstOrDefault()?.Code != "absent")
+            {
+                if (suppliedGitSchema is not null && registry.Selection is not null &&
+                    !GitCatalogMatchesSchema(observedCatalog, capability, suppliedGitSchema))
+                    return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                        "command_schema_catalog_mismatch",
+                        "The current catalog entry does not match the explicitly supplied reviewed command schema.");
+                return registry;
+            }
             absentRegistryPlan = registry;
         }
 
@@ -229,6 +238,17 @@ internal static class CapabilityPlanner
             "No explicitly supplied reviewed executable source supports this exact capability.");
     }
 
+    private static bool GitCatalogMatchesSchema(IReadOnlyList<ScopedIntegration> catalog, string capability,
+        GeneratedMcpContract schema)
+    {
+        var matching = catalog.Where(item => StringComparer.Ordinal.Equals(item.Kind, capability)).ToArray();
+        return matching.Length == 1 && schema.ReviewedSchema is { } reviewed &&
+               StringComparer.Ordinal.Equals(matching[0].SchemaId, reviewed.Id) &&
+               StringComparer.Ordinal.Equals(matching[0].SchemaSha256, schema.SchemaSha256) &&
+               StringComparer.Ordinal.Equals(matching[0].ExecutablePath, reviewed.Schema.Executable.ExecutablePath) &&
+               StringComparer.Ordinal.Equals(matching[0].Sha256, reviewed.Schema.Executable.Sha256);
+    }
+
     private static bool TryReadSourceOptions(string[] args, out string? reviewedOpenApiPath, out string? mcpPath,
         out string? commandSchemaRegistryPath, out string? schemaId, out string? notificationPath)
     {
@@ -296,6 +316,11 @@ internal static class CapabilityPlanner
 
     internal static async Task<CapabilityPlan> CreateAsync(string capability, string catalogPath,
         CancellationToken cancellationToken = default)
+        => await CreateFromCatalogAsync(capability, () => ReadCatalogOrNullAsync(catalogPath, cancellationToken),
+            cancellationToken);
+
+    private static async Task<CapabilityPlan> CreateFromCatalogAsync(string capability,
+        Func<Task<IReadOnlyList<ScopedIntegration>?>> readCatalog, CancellationToken cancellationToken)
     {
         var required = new[] { "explicit_client_grant", "explicit_operator_consent" };
         if (!TryMap(capability, out var kind, out var cli))
@@ -304,8 +329,7 @@ internal static class CapabilityPlanner
         if (!GeneratedMcpContract.TryCreate(cli, out var contract) || contract is null)
             return Refuse(capability, required, "no_backend", "The reviewed MCP adapter is unavailable in this runtime.");
 
-        var catalog = await ReadCatalogOrNullAsync(catalogPath, cancellationToken);
-
+        var catalog = await readCatalog();
         if (catalog is null)
             return Refuse(capability, required, "catalog_invalid_or_unavailable",
                 "The explicitly supplied reviewed catalog is missing, stale, malformed, or unavailable.");
