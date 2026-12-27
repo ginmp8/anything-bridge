@@ -67,7 +67,9 @@ closed. The existing atomic writer for a new destination is unchanged. These
 controls do not provide atomic path-to-file binding for every parent-directory
 race or an atomic check-to-call guarantee.
 
-The CLI reads a bounded JSON object from stdin. MCP exposes one closed tool
+The CLI reads a bounded JSON object from stdin. The MCP stdio server rejects
+raw JSON-RPC frames above 64 KiB before the SDK parser and does not dispatch
+the rejected frame or subsequent buffered frames. MCP exposes one closed tool
 whose input and output schemas come from the contract. Neither can choose an
 HTTP method, host, port, path, header, or grant.
 

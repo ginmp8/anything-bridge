@@ -358,6 +358,13 @@ internal static class ReviewedOpenApiTests
               !generatedSkill.Output.Contains("- `token`:", StringComparison.Ordinal),
             "the same reviewed MCP fixture contract generates the declared tool and allowed fields");
 
+        var oversizedPing = "{\"jsonrpc\":\"2.0\",\"id\":91,\"method\":\"ping\",\"params\":{\"padding\":\"" +
+                            new string('x', BoundedMcpStdioInputStream.MaximumFrameBytes) + "\"}}\n";
+        var trailingPing = "{\"jsonrpc\":\"2.0\",\"id\":92,\"method\":\"ping\"}\n";
+        var rejected = await RunCliProcessAsync(
+            ["serve-stdio-openapi", contractPath, grantPath, "--confirm"], oversizedPing + trailingPing, root);
+        check(rejected.ExitCode == 1 && rejected.Output.Length == 0 && api.RequestCount == 0,
+            "reviewed OpenAPI stdio rejects an oversized JSON-RPC frame before SDK parsing and emits no reply");
 
         var launcherDenied = await RunCliProcessAsync(
             ["serve-stdio-openapi", contractPath, grantPath], "", root);

@@ -96,8 +96,12 @@ internal static class ReviewedOpenApiMcp
             }
         };
 
-        await using var server = McpServer.Create(new StdioServerTransport(options), options);
+        await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
+        await using var server = McpServer.Create(
+            new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "reviewed-openapi"), options);
         await server.RunAsync(cancellationToken);
+        if (boundedInput.RejectedOversizedFrame)
+            throw new IOException("MCP stdio frame exceeds 64 KiB.");
     }
 
     private static Tool CreateTool(OpenApiReviewedContract contract) => new()
