@@ -21,10 +21,64 @@ internal static class ScopedIntegrationHttpTests
 {
     private const string GenericDenied = "The requested integration is unavailable or failed.";
 
+    internal static async Task RunPostAdmissionRetryChecksAsync(Action<bool, string> check,
+        CancellationToken token)
+    {
+        var admissionAttempts = 0;
+        var admissionDispatches = 0;
+        var admittedResult = await AfterPostAdmissionAsync<string>(() =>
+        {
+            if (Interlocked.Increment(ref admissionAttempts) == 1)
+                throw new HttpRequestException("fixture admission is still releasing", null,
+                    HttpStatusCode.TooManyRequests);
+            Interlocked.Increment(ref admissionDispatches);
+            return Task.FromResult("completed");
+        }, token);
+        check(admittedResult == "completed" && admissionAttempts == 2 && admissionDispatches == 1,
+            "a known pre-dispatch 429 is retried once after admission releases without duplicating dispatch");
+        var nonAdmissionAttempts = 0;
+        var nonAdmissionStatus = HttpStatusCode.OK;
+        try
+        {
+            _ = await AfterPostAdmissionAsync<string>(() =>
+            {
+                Interlocked.Increment(ref nonAdmissionAttempts);
+                throw new HttpRequestException("fixture non-admission failure", null,
+                    HttpStatusCode.ServiceUnavailable);
+            }, token);
+        }
+        catch (HttpRequestException error)
+        {
+            nonAdmissionStatus = error.StatusCode ?? HttpStatusCode.OK;
+        }
+        check(nonAdmissionStatus == HttpStatusCode.ServiceUnavailable && nonAdmissionAttempts == 1,
+            "the sequential admission retry propagates a non-429 response without retrying");
+
+        var unsafeAttempts = 0;
+        try
+        {
+            _ = await AfterPostAdmissionAsync<string>(() =>
+            {
+                Interlocked.Increment(ref unsafeAttempts);
+                throw new HttpRequestException("fixture marker already exists", null,
+                    HttpStatusCode.TooManyRequests);
+            }, token, () => false);
+            check(false, "a pre-dispatch retry refused by the effect marker must propagate");
+        }
+        catch (HttpRequestException error)
+        {
+            check(error.StatusCode == HttpStatusCode.TooManyRequests && unsafeAttempts == 1,
+                "a pre-dispatch retry refused by the effect marker must propagate exactly once");
+        }
+
+    }
+
     internal static async Task RunAsync(Action<bool, string> check, string testRoot)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = deadline.Token;
+        await RunPostAdmissionRetryChecksAsync(check, token);
+
         var root = ResolvePhysicalPath(CreatePrivateDirectory(
             Path.Combine(testRoot, "scoped-integration-http-" + Guid.NewGuid().ToString("N"))));
         var catalogPath = Path.GetFullPath(Path.Combine(root, "integrations.json"));
@@ -213,30 +267,30 @@ internal static class ScopedIntegrationHttpTests
             check(clientA.ServerInfo is { Name: "Anything Bridge", Version: "0.1.0" } &&
                   clientB.ServerInfo is { Name: "Anything Bridge", Version: "0.1.0" },
                 "two independently authenticated official SDK clients negotiate the real endpoint");
-            var toolsA = await clientA.ListToolsAsync(cancellationToken: token);
-            var toolsB = await clientB.ListToolsAsync(cancellationToken: token);
+            var toolsA = await ListToolsAfterPostAdmissionAsync(clientA, token);
+            var toolsB = await ListToolsAfterPostAdmissionAsync(clientB, token);
             check(HasOnlyTools(toolsA, "repo-a") && HasOnlyTools(toolsB, "repo-b", "sdk-b", "sdk-version-b"),
                 "each live SDK list contains only its separately granted typed integration IDs");
 
-            var aFirst = await clientA.CallToolAsync("repo-a", cancellationToken: token);
+            var aFirst = await CallAfterPostAdmissionAsync(clientA, "repo-a", token);
             check(IsMetadataSuccess(aFirst, GhHttpBackendTests.MarkerA) && Volatile.Read(ref ghStarts) == 1,
                 "client A reaches the real pinned GitHub metadata backend via an inert local process fixture");
-            var bGh = await clientB.CallToolAsync("repo-b", cancellationToken: token);
+            var bGh = await CallAfterPostAdmissionAsync(clientB, "repo-b", token);
             check(IsMetadataSuccess(bGh, GhHttpBackendTests.MarkerB) && Volatile.Read(ref ghStarts) == 2,
                 "independent client B also reaches the real typed GitHub adapter");
 
-            var guessed = await clientA.CallToolAsync("repo-b", cancellationToken: token);
+            var guessed = await CallAfterPostAdmissionAsync(clientA, "repo-b", token);
             check(IsGenericDenial(guessed) && Volatile.Read(ref ghStarts) == 2,
                 "A cannot guess and dispatch B's ID even when both scopes target a fixed repository");
-            var wrongArgs = await clientA.CallToolAsync("repo-a",
+            var wrongArgs = await AfterPostAdmissionAsync(async () => await clientA.CallToolAsync("repo-a",
                 new Dictionary<string, object?> { ["repository"] = "another-repository" },
-                cancellationToken: token);
+                cancellationToken: token), token);
             check(IsGenericDenial(wrongArgs) && Volatile.Read(ref ghStarts) == 2,
                 "request-time arguments cannot broaden the typed fixed repository scope");
-            var guessedDotnet = await clientA.CallToolAsync("sdk-b", cancellationToken: token);
+            var guessedDotnet = await CallAfterPostAdmissionAsync(clientA, "sdk-b", token);
             check(IsGenericDenial(guessedDotnet) && Volatile.Read(ref ghStarts) == 2 && dotnetRunner.Calls == 0,
                 "A cannot guess B's .NET integration ID or invoke its adapter");
-            var guessedVersion = await clientA.CallToolAsync("sdk-version-b", cancellationToken: token);
+            var guessedVersion = await CallAfterPostAdmissionAsync(clientA, "sdk-version-b", token);
             check(IsGenericDenial(guessedVersion) && dotnetRunner.Calls == 0,
                 "the separately registered version scope is invisible and denied without its exact client grant");
 
@@ -491,29 +545,29 @@ internal static class ScopedIntegrationHttpTests
 
             if (hasSupportedDotnetHost)
             {
-                var sdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
+                var sdk = await CallAfterPostAdmissionAsync(clientB, "sdk-b", token);
                 check(IsDotnetSuccess(sdk, dotnetSha) && dotnetRunner.HasOnlyFixedRealInvocation,
                     "B executes only the pinned standard platform dotnet --list-sdks host and returns its hashed inventory");
-                var version = await clientB.CallToolAsync("sdk-version-b", cancellationToken: token);
+                var version = await CallAfterPostAdmissionAsync(clientB, "sdk-version-b", token);
                 check(IsDotnetVersionSuccess(version, dotnetSha) && dotnetRunner.HasExactVersionInvocation,
                     "the separately granted version operation uses the real pinned host through official HTTP MCP and reports one semantic SDK version");
-                var versionArgs = await clientB.CallToolAsync("sdk-version-b",
+                var versionArgs = await AfterPostAdmissionAsync(async () => await clientB.CallToolAsync("sdk-version-b",
                     new Dictionary<string, object?> { ["workingDirectory"] = "/project", ["args"] = new[] { "build" } },
-                    cancellationToken: token);
+                    cancellationToken: token), token);
                 check(IsGenericDenial(versionArgs) && dotnetRunner.Calls == 2,
                     "caller-supplied path and argument fields are rejected before another version process starts");
                 grantB = grantB with { Scopes = [Bind(repoB), Bind(sdkB)] };
                 await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
-                var revokedVersion = await clientB.CallToolAsync("sdk-version-b", cancellationToken: token);
+                var revokedVersion = await CallAfterPostAdmissionAsync(clientB, "sdk-version-b", token);
                 check(IsGenericDenial(revokedVersion) && dotnetRunner.Calls == 2,
                     "revoking only the version scope blocks its later dispatch");
             }
             else
             {
-                var deniedSdk = await clientB.CallToolAsync("sdk-b", cancellationToken: token);
+                var deniedSdk = await CallAfterPostAdmissionAsync(clientB, "sdk-b", token);
                 check(IsGenericDenial(deniedSdk) && dotnetRunner.Calls == 0,
                     "unsupported-host dotnet descriptor is denied before any process launch");
-                check(IsGenericDenial(await clientB.CallToolAsync("sdk-version-b", cancellationToken: token)) && dotnetRunner.Calls == 0,
+                check(IsGenericDenial(await CallAfterPostAdmissionAsync(clientB, "sdk-version-b", token)) && dotnetRunner.Calls == 0,
                     "unsupported-host .NET version descriptor is denied without launching");
                 grantB = grantB with { Scopes = [Bind(repoB), Bind(sdkB)] };
                 await WriteGrantsAsync(grantsPath, token, grantA, grantB, grantC);
@@ -521,7 +575,7 @@ internal static class ScopedIntegrationHttpTests
 
             // Same ID and same generation, but the catalog changes the pinned
             // executable path. The previous grant must no longer authorize it.
-            var listedA = await clientA.ListToolsAsync(cancellationToken: token);
+            var listedA = await ListToolsAfterPostAdmissionAsync(clientA, token);
             var changedJson = JsonNode.Parse(await File.ReadAllTextAsync(catalogPath, token))!.AsObject();
             var changedRow = changedJson["integrations"]!.AsArray().Single(
                 row => row?["id"]?.GetValue<string>() == repoA.Id)!.AsObject();
@@ -529,9 +583,9 @@ internal static class ScopedIntegrationHttpTests
             await AtomicWriteAsync(catalogPath, changedJson.ToJsonString(), token);
             var changedA = (await ScopedIntegrationCatalog.ReadAsync(catalogPath, token))!
                 .Single(item => item.Id == repoA.Id);
-            var changedToolsA = await clientA.ListToolsAsync(cancellationToken: token);
-            var staleCall = await clientA.CallToolAsync(repoA.Id, cancellationToken: token);
-            var stillToolsB = await clientB.ListToolsAsync(cancellationToken: token);
+            var changedToolsA = await ListToolsAfterPostAdmissionAsync(clientA, token);
+            var staleCall = await CallAfterPostAdmissionAsync(clientA, repoA.Id, token);
+            var stillToolsB = await ListToolsAfterPostAdmissionAsync(clientB, token);
             check(HasOnlyTools(listedA, repoA.Id) && changedA.Generation == repoA.Generation &&
                   changedA.ScopeFingerprint != repoA.ScopeFingerprint && changedToolsA.Count == 0 &&
                   IsGenericDenial(staleCall) && HasOnlyTools(stillToolsB, repoB.Id, sdkB.Id) &&
@@ -540,28 +594,28 @@ internal static class ScopedIntegrationHttpTests
 
             grantA = grantA with { Scopes = [Bind(changedA)] };
             await WriteGrantsAsync(grantsPath, token, grantA, grantB);
-            check(HasOnlyTools(await clientA.ListToolsAsync(cancellationToken: token), repoA.Id) &&
-                  IsMetadataSuccess(await clientA.CallToolAsync(repoA.Id, cancellationToken: token),
+            check(HasOnlyTools(await ListToolsAfterPostAdmissionAsync(clientA, token), repoA.Id) &&
+                  IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token),
                       GhHttpBackendTests.MarkerA) && Volatile.Read(ref ghStarts) == 3,
                 "a separate exact grant for the changed configuration re-enables its production adapter call");
 
             // Revoke after discovery but before the next call while preserving
             // token authentication with an empty scope array.
-            _ = await clientA.ListToolsAsync(cancellationToken: token);
+            _ = await ListToolsAfterPostAdmissionAsync(clientA, token);
             grantA = grantA with { Scopes = Array.Empty<ScopedIntegrationBinding>() };
             await WriteGrantsAsync(grantsPath, token, grantA, grantB);
-            var revokedCall = await clientA.CallToolAsync(repoA.Id, cancellationToken: token);
+            var revokedCall = await CallAfterPostAdmissionAsync(clientA, repoA.Id, token);
             check(IsGenericDenial(revokedCall) &&
-                  (await clientA.ListToolsAsync(cancellationToken: token)).Count == 0 &&
-                  HasOnlyTools(await clientB.ListToolsAsync(cancellationToken: token), repoB.Id, sdkB.Id) &&
-                  IsMetadataSuccess(await clientB.CallToolAsync(repoB.Id, cancellationToken: token),
+                  (await ListToolsAfterPostAdmissionAsync(clientA, token)).Count == 0 &&
+                  HasOnlyTools(await ListToolsAfterPostAdmissionAsync(clientB, token), repoB.Id, sdkB.Id) &&
+                  IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientB, repoB.Id, token),
                       GhHttpBackendTests.MarkerB) &&
                   Volatile.Read(ref ghStarts) == 4,
                 "revocation between list and call denies A at dispatch while B keeps its independent positive control");
 
             grantA = grantA with { Scopes = [Bind(changedA)] };
             await WriteGrantsAsync(grantsPath, token, grantA, grantB);
-            check(IsMetadataSuccess(await clientA.CallToolAsync(repoA.Id, cancellationToken: token),
+            check(IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token),
                       GhHttpBackendTests.MarkerA) && Volatile.Read(ref ghStarts) == 5,
                 "fresh exact grant restores only A's current generation and scope");
 
@@ -601,22 +655,22 @@ internal static class ScopedIntegrationHttpTests
                 "expiry at final scoped reauthorization prevents dispatch after initial authorization");
 
             check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, repoA.Id, false, token) &&
-                  (await clientA.ListToolsAsync(cancellationToken: token)).Count == 0 &&
-                  IsGenericDenial(await clientA.CallToolAsync(repoA.Id, cancellationToken: token)) &&
+                  (await ListToolsAfterPostAdmissionAsync(clientA, token)).Count == 0 &&
+                  IsGenericDenial(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token)) &&
                   Volatile.Read(ref ghStarts) == 5 &&
-                  IsMetadataSuccess(await clientB.CallToolAsync(repoB.Id, cancellationToken: token),
+                  IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientB, repoB.Id, token),
                       GhHttpBackendTests.MarkerB) &&
                   Volatile.Read(ref ghStarts) == 6,
                 "disable immediately removes A's discovery and dispatch while B still executes");
             check(await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, repoA.Id, true, token) &&
-                  HasOnlyTools(await clientA.ListToolsAsync(cancellationToken: token), repoA.Id) &&
-                  IsMetadataSuccess(await clientA.CallToolAsync(repoA.Id, cancellationToken: token),
+                  HasOnlyTools(await ListToolsAfterPostAdmissionAsync(clientA, token), repoA.Id) &&
+                  IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token),
                       GhHttpBackendTests.MarkerA) && Volatile.Read(ref ghStarts) == 7,
                 "explicit re-enable preserves the exact grant and returns only A's tool");
 
             check(await ScopedIntegrationCatalog.RemoveAsync(catalogPath, repoA.Id, token) &&
-                  (await clientA.ListToolsAsync(cancellationToken: token)).Count == 0 &&
-                  IsGenericDenial(await clientA.CallToolAsync(repoA.Id, cancellationToken: token)) &&
+                  (await ListToolsAfterPostAdmissionAsync(clientA, token)).Count == 0 &&
+                  IsGenericDenial(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token)) &&
                   Volatile.Read(ref ghStarts) == 7,
                 "removal withdraws the live SDK tool and denies stale calls");
             var recreated = await ScopedIntegrationCatalog.RegisterAsync(catalogPath, repoA.Id,
@@ -625,14 +679,14 @@ internal static class ScopedIntegrationHttpTests
                 ?? throw new InvalidOperationException("Could not re-register the removed integration.");
             check(recreated.Generation != changedA.Generation &&
                   await ScopedIntegrationCatalog.SetEnabledAsync(catalogPath, repoA.Id, true, token) &&
-                  (await clientA.ListToolsAsync(cancellationToken: token)).Count == 0 &&
-                  IsGenericDenial(await clientA.CallToolAsync(repoA.Id, cancellationToken: token)) &&
+                  (await ListToolsAfterPostAdmissionAsync(clientA, token)).Count == 0 &&
+                  IsGenericDenial(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token)) &&
                   Volatile.Read(ref ghStarts) == 7,
                 "remove/re-register creates a fresh generation that the old grant cannot cross");
             grantA = grantA with { Scopes = [Bind(recreated)] };
             await WriteGrantsAsync(grantsPath, token, grantA, grantB);
-            check(HasOnlyTools(await clientA.ListToolsAsync(cancellationToken: token), repoA.Id) &&
-                  IsMetadataSuccess(await clientA.CallToolAsync(repoA.Id, cancellationToken: token),
+            check(HasOnlyTools(await ListToolsAfterPostAdmissionAsync(clientA, token), repoA.Id) &&
+                  IsMetadataSuccess(await CallAfterPostAdmissionAsync(clientA, repoA.Id, token),
                       GhHttpBackendTests.MarkerA) &&
                   Volatile.Read(ref ghStarts) == 8 && invalidGhStartInfo == 0,
                 "new generation requires its own grant and still reaches the real validated adapter");
@@ -941,18 +995,28 @@ internal static class ScopedIntegrationHttpTests
         }
     }
 
-    // SDK initialization may return before Kestrel releases its POST admission slot.
+    // A completed SDK POST (including initialization/list) may return before Kestrel releases its admission slot.
+    // The sequential fixtures allow only this explicit pre-dispatch rejection; held-concurrency and clock-armed tests remain direct.
     // Only explicit HTTP 429 is a known pre-dispatch rejection. Keep the same operation
     // ID, never retry any ambiguous response, and bound the admission wait.
     private static async Task<CallToolResult> CallAfterPostAdmissionAsync(McpClient client,
         string tool, CancellationToken token, string? effectMarker = null)
+        => await AfterPostAdmissionAsync(async () => await client.CallToolAsync(tool, cancellationToken: token), token,
+            () => effectMarker is null || !File.Exists(effectMarker));
+
+    private static Task<IList<McpClientTool>> ListToolsAfterPostAdmissionAsync(McpClient client,
+        CancellationToken token) => AfterPostAdmissionAsync(
+        async () => await client.ListToolsAsync(cancellationToken: token), token);
+
+    private static async Task<T> AfterPostAdmissionAsync<T>(Func<Task<T>> request,
+        CancellationToken token, Func<bool>? retrySafe = null)
     {
         var wait = Stopwatch.StartNew();
         while (true)
         {
-            try { return await client.CallToolAsync(tool, cancellationToken: token); }
+            try { return await request(); }
             catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests &&
-                wait.Elapsed < TimeSpan.FromSeconds(3) && (effectMarker is null || !File.Exists(effectMarker)))
+                wait.Elapsed < TimeSpan.FromSeconds(3) && (retrySafe?.Invoke() ?? true))
             {
                 await Task.Delay(25, token);
             }

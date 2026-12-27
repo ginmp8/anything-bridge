@@ -247,6 +247,20 @@ if (args is ["--receipt-capacity-inspection-tests-only"])
     finally { Directory.Delete(capacityRoot, recursive: true); }
 }
 
+if (args is ["--scoped-post-admission-retry-tests-only"])
+{
+    var postAdmissionChecks = 0;
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    await AnythingBridge.Tests.ScopedIntegrationHttpTests.RunPostAdmissionRetryChecksAsync(
+        (condition, description) =>
+        {
+            if (!condition) throw new InvalidOperationException("Failed: " + description);
+            postAdmissionChecks++;
+        }, timeout.Token);
+    Console.WriteLine($"All {postAdmissionChecks} scoped post-admission retry checks passed.");
+    return 0;
+}
+
 if (args is ["--scoped-integration-http-tests-only"])
 {
     var scopeRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-scoped-http-" + Guid.NewGuid().ToString("N"));
