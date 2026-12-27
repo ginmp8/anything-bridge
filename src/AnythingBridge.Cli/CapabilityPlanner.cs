@@ -20,7 +20,7 @@ internal static class CapabilityPlanner
         WriteIndented = true
     };
 
-    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits|git_recent_first_parent_metadata> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--command-schema-registry <absolute-file> --schema-id <id>] [--notification-manifest <absolute-file>]";
+    internal const string Usage = "plan <github_repository_metadata|dotnet_sdk_inventory|dotnet_sdk_version|git_recent_first_parent_commits|git_recent_first_parent_metadata> <absolute-scoped-catalog-file> | auto <capability> <absolute-scoped-catalog-file> [<absolute-reviewed-openapi-contract-file> | --openapi-contract <absolute-file>] [--mcp-reference <absolute-file>] [--command-schema-registry <absolute-file> --schema-id <id>] [--notification-manifest <absolute-file>]";
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error,
         CancellationToken cancellationToken = default)
@@ -33,15 +33,15 @@ internal static class CapabilityPlanner
 
         if (args is ["auto", "--help"] or ["auto", "-h"])
         {
-            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> <absolute-reviewed-openapi-contract-file> [--mcp-reference <absolute-file>] [--command-schema-registry <absolute-file> --schema-id <id>] [--notification-manifest <absolute-file>]");
+            await output.WriteLineAsync("Usage: anything auto <capability> <absolute-scoped-catalog-file> [<absolute-reviewed-openapi-contract-file> | --openapi-contract <absolute-file>] [--mcp-reference <absolute-file>] [--command-schema-registry <absolute-file> --schema-id <id>] [--notification-manifest <absolute-file>]");
             return 0;
         }
 
-        if (args.Length >= 4 && args[0] == "auto" && Path.IsPathFullyQualified(args[2]) &&
-            Path.IsPathFullyQualified(args[3]) && TryReadSourceOptions(args, out var mcpPath,
+        if (args.Length >= 3 && args[0] == "auto" && Path.IsPathFullyQualified(args[2]) &&
+            TryReadSourceOptions(args, out var reviewedOpenApiPath, out var mcpPath,
                 out var commandSchemaRegistryPath, out var schemaId, out var notificationPath))
         {
-            var autoResult = await CreateAutoAsync(args[1], args[2], args[3], mcpPath,
+            var autoResult = await CreateAutoCoreAsync(args[1], args[2], reviewedOpenApiPath, mcpPath,
                 commandSchemaRegistryPath, schemaId, notificationPath, cancellationToken);
             await output.WriteLineAsync(JsonSerializer.Serialize(autoResult, JsonOptions));
             return 0;
@@ -63,6 +63,10 @@ internal static class CapabilityPlanner
         => await CreateAutoAsync(capability, catalogPath, reviewedOpenApiContractPath, null, null, cancellationToken);
 
     internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
+        CancellationToken cancellationToken = default)
+        => await CreateAutoCoreAsync(capability, catalogPath, null, null, null, null, null, cancellationToken);
+
+    internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
         string reviewedOpenApiContractPath, string? mcpReferencePath, string? notificationManifestPath,
         CancellationToken cancellationToken = default)
         => await CreateAutoAsync(capability, catalogPath, reviewedOpenApiContractPath, mcpReferencePath,
@@ -71,6 +75,12 @@ internal static class CapabilityPlanner
     internal static async Task<CapabilityPlan> CreateAutoAsync(string capability, string catalogPath,
         string reviewedOpenApiContractPath, string? mcpReferencePath, string? commandSchemaRegistryPath,
         string? schemaId, string? notificationManifestPath, CancellationToken cancellationToken = default)
+        => await CreateAutoCoreAsync(capability, catalogPath, reviewedOpenApiContractPath, mcpReferencePath,
+            commandSchemaRegistryPath, schemaId, notificationManifestPath, cancellationToken);
+
+    private static async Task<CapabilityPlan> CreateAutoCoreAsync(string capability, string catalogPath,
+        string? reviewedOpenApiContractPath, string? mcpReferencePath, string? commandSchemaRegistryPath,
+        string? schemaId, string? notificationManifestPath, CancellationToken cancellationToken)
     {
         // The mandatory catalog is the first authority boundary even for capabilities
         // that are not supported by the current fixed runtime catalog kinds.
@@ -184,6 +194,9 @@ internal static class CapabilityPlanner
         if (capability.StartsWith(prefix, StringComparison.Ordinal) &&
             ReviewedOpenApiContractStore.IsValidOperationId(capability[prefix.Length..]))
         {
+            if (reviewedOpenApiContractPath is null)
+                return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
+                    "openapi_source_missing", "No reviewed OpenAPI contract source was supplied for this capability.");
             var contract = await ReviewedOpenApiContractStore.ReadCurrentAsync(reviewedOpenApiContractPath, cancellationToken);
             if (contract is null)
                 return Refuse(capability, ["explicit_client_grant", "explicit_operator_consent"],
@@ -208,17 +221,26 @@ internal static class CapabilityPlanner
             "No explicitly supplied reviewed executable source supports this exact capability.");
     }
 
-    private static bool TryReadSourceOptions(string[] args, out string? mcpPath,
+    private static bool TryReadSourceOptions(string[] args, out string? reviewedOpenApiPath, out string? mcpPath,
         out string? commandSchemaRegistryPath, out string? schemaId, out string? notificationPath)
     {
+        reviewedOpenApiPath = null;
         mcpPath = null;
         commandSchemaRegistryPath = null;
         schemaId = null;
         notificationPath = null;
-        for (var index = 4; index < args.Length;)
+        var index = 3;
+        if (index < args.Length && !args[index].StartsWith("--", StringComparison.Ordinal))
+        {
+            if (!Path.IsPathFullyQualified(args[index])) return false;
+            reviewedOpenApiPath = args[index++];
+        }
+        for (; index < args.Length;)
         {
             if (index + 1 >= args.Length) return false;
-            if (args[index] == "--mcp-reference" && mcpPath is null && Path.IsPathFullyQualified(args[index + 1]))
+            if (args[index] == "--openapi-contract" && reviewedOpenApiPath is null && Path.IsPathFullyQualified(args[index + 1]))
+                reviewedOpenApiPath = args[index + 1];
+            else if (args[index] == "--mcp-reference" && mcpPath is null && Path.IsPathFullyQualified(args[index + 1]))
                 mcpPath = args[index + 1];
             else if (args[index] == "--notification-manifest" && notificationPath is null && Path.IsPathFullyQualified(args[index + 1]))
                 notificationPath = args[index + 1];

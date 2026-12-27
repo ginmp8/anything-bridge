@@ -110,6 +110,29 @@ internal static class CapabilityPlannerTests
         check(registryFirst.Selection?.IntegrationId == "reviewed-gh" && registryFirst.Selection.Adapter == "generated_mcp",
             "auto deterministically prefers an existing approved registry integration over other sources");
 
+        var catalogOnlyOutput = new StringWriter();
+        var explicitContractOutput = new StringWriter();
+        var missingOpenApiOutput = new StringWriter();
+        check(await BridgeCommand.RunAsync(["auto", Kind, reusablePath], catalogOnlyOutput, TextWriter.Null) == 0 &&
+              JsonDocument.Parse(catalogOnlyOutput.ToString()).RootElement.GetProperty("selection")
+                  .GetProperty("integrationId").GetString() == "reviewed-gh" &&
+              await BridgeCommand.RunAsync(["auto", "openapi_readItem", absentPath, "--openapi-contract", contractPath],
+                  explicitContractOutput, TextWriter.Null) == 0 &&
+              JsonDocument.Parse(explicitContractOutput.ToString()).RootElement.GetProperty("decision").GetString() == "candidate" &&
+              await BridgeCommand.RunAsync(["auto", "openapi_missing", absentPath], missingOpenApiOutput, TextWriter.Null) == 0 &&
+              JsonDocument.Parse(missingOpenApiOutput.ToString()).RootElement.GetProperty("diagnostics")[0]
+                  .GetProperty("code").GetString() == "openapi_source_missing",
+            "catalog-only and explicit OpenAPI flag forms plan correctly, with a specific missing-source refusal");
+        check(await CapabilityPlanner.RunAsync(["auto", Kind, reusablePath, "--openapi-contract"],
+                  TextWriter.Null, TextWriter.Null) == 2 &&
+              await CapabilityPlanner.RunAsync(["auto", Kind, reusablePath, "--openapi-contract", "relative.json"],
+                  TextWriter.Null, TextWriter.Null) == 2 &&
+              await CapabilityPlanner.RunAsync(["auto", Kind, reusablePath, "--openapi-contract", contractPath,
+                  "--openapi-contract", contractPath], TextWriter.Null, TextWriter.Null) == 2 &&
+              await CapabilityPlanner.RunAsync(["auto", Kind, reusablePath, contractPath, "--openapi-contract", contractPath],
+                  TextWriter.Null, TextWriter.Null) == 2,
+            "auto rejects malformed, relative, duplicate, and mixed positional/flag OpenAPI source forms");
+
         if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/git"))
         {
             var gitPath = "/usr/bin/git";
@@ -199,23 +222,31 @@ internal static class CapabilityPlannerTests
 
         var openApiMissing = await CapabilityPlanner.CreateAutoAsync("openapi_missing", absentPath, contractPath);
         var openApiUnsupported = await CapabilityPlanner.CreateAutoAsync("shell_command", absentPath, contractPath);
+        var crossSource = await CapabilityPlanner.CreateAutoAsync("reference_tool", absentPath, contractPath);
         check(openApiMissing.Decision == "refused" && openApiMissing.Diagnostics[0].Code == "absent" &&
-              openApiUnsupported.Decision == "refused" && openApiUnsupported.Diagnostics[0].Code == "no_backend",
-            "auto refuses absent operations and unsupported commands with explicit diagnostics");
+              openApiUnsupported.Decision == "refused" && openApiUnsupported.Diagnostics[0].Code == "no_backend" &&
+              crossSource.Decision == "refused" && crossSource.Diagnostics[0].Code == "no_backend",
+            "auto refuses absent operations, unsupported commands, and OpenAPI contracts crossed to another capability");
 
         var autoOutput = new StringWriter();
         var autoHelp = new StringWriter();
         check(await BridgeCommand.RunAsync(["auto", "--help"], autoOutput, TextWriter.Null) == 0 &&
-              autoOutput.ToString().Contains("absolute-reviewed-openapi-contract-file", StringComparison.Ordinal) &&
+              autoOutput.ToString().Contains("--openapi-contract", StringComparison.Ordinal) &&
               await BridgeCommand.RunAsync(["auto", "openapi_readItem", absentPath, contractPath], autoHelp, TextWriter.Null) == 0 &&
               autoHelp.ToString().Contains("not_started", StringComparison.Ordinal),
-            "auto help and CLI entry point expose a read-only plan without launch side effects");
+            "auto help exposes the optional source and the legacy positional invocation remains read-only");
 
         await File.AppendAllTextAsync(specPath, " ");
         var staleOpenApi = await CapabilityPlanner.CreateAutoAsync("openapi_readItem", absentPath, contractPath);
         check(staleOpenApi.Decision == "refused" && staleOpenApi.Diagnostics[0].Code == "reviewed_contract_invalid_or_stale" &&
               staleOpenApi.Selection is null && staleOpenApi.Execution == "not_started",
             "auto refuses an OpenAPI contract whose reviewed source pin is stale");
+        var staleOpenApiFlagOutput = new StringWriter();
+        check(await BridgeCommand.RunAsync(["auto", "openapi_readItem", absentPath, "--openapi-contract", contractPath],
+                  staleOpenApiFlagOutput, TextWriter.Null) == 0 &&
+              JsonDocument.Parse(staleOpenApiFlagOutput.ToString()).RootElement.GetProperty("diagnostics")[0]
+                  .GetProperty("code").GetString() == "reviewed_contract_invalid_or_stale",
+            "explicit OpenAPI flag preserves stale reviewed-source refusal");
 
         var mcpPath = Path.Combine(root, "reference.json");
         const string digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
