@@ -15,6 +15,18 @@ if (args is ["--dotnet-runtime-inventory-tests-only"])
     return 0;
 }
 
+if (args is ["--git-status-inventory-tests-only"])
+{
+    var gitStatusChecks = 0;
+    await AnythingBridge.Tests.GitStatusInventoryTests.RunAsync((condition, description) =>
+    {
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+        gitStatusChecks++;
+    });
+    Console.WriteLine($"All {gitStatusChecks} Git status inventory checks passed.");
+    return 0;
+}
+
 if (args is ["--help"])
 {
     Console.WriteLine("Temporary home: " + Environment.GetEnvironmentVariable("HOME"));
@@ -1259,6 +1271,7 @@ try
     await AnythingBridge.Tests.DotnetRuntimeInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
+    await AnythingBridge.Tests.GitStatusInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(Check, root);
     await AnythingBridge.Tests.McpReferenceImportTests.RunAsync(Check, root);

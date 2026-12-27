@@ -348,11 +348,6 @@ if (args.Length > 0 && args[0] == "serve-git-head")
     return 0;
 }
 
-if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes"])
-{
-    return await BridgeCommand.RunAsync(args, Console.In, Console.IsInputRedirected, Console.Out, Console.Error);
-}
-
 return await BridgeCommand.RunAsync(args, Console.Out, Console.Error);
 
 namespace AnythingBridge
@@ -372,10 +367,65 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes < input | inventory github-metadata-descriptor";
+        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes|git-status < input | inventory github-metadata-descriptor";
+
+        internal static async Task<int> RunOfflineGitStatusAsync(Stream input, TextWriter output, TextWriter error)
+        {
+            var buffer = new byte[GitStatusInventory.MaximumInputBytes + 1];
+            var count = 0;
+            try
+            {
+                while (count < buffer.Length)
+                {
+                    var read = await input.ReadAsync(buffer.AsMemory(count, buffer.Length - count));
+                    if (read == 0) break;
+                    count += read;
+                }
+            }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Git status inventory input could not be read.");
+                return 1;
+            }
+
+            if (count > GitStatusInventory.MaximumInputBytes)
+            {
+                await error.WriteLineAsync("Git status inventory input exceeds the size limit.");
+                return 2;
+            }
+
+            string json;
+            try
+            {
+                json = GitStatusInventory.ParsePorcelainV1Z(buffer.AsSpan(0, count)).ToJson();
+            }
+            catch (FormatException)
+            {
+                await error.WriteLineAsync("Invalid Git status inventory input.");
+                return 2;
+            }
+
+            try
+            {
+                await output.WriteLineAsync(json);
+            }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Git status inventory output could not be written.");
+                return 1;
+            }
+
+            return 0;
+        }
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
         {
+            if (kind == "git-status")
+            {
+                await error.WriteLineAsync("Git status inventory requires raw byte input; text input is not accepted.");
+                return 2;
+            }
+
             if (kind is not ("openapi" or "dotnet-sdks" or "dotnet-runtimes"))
             {
                 await error.WriteLineAsync(InventoryUsage);
@@ -482,21 +532,63 @@ namespace AnythingBridge
             PortableInventoryManifestCommands.RunAsync(args, output, error);
 
         public static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error) =>
-            RunAsync(args, Console.In, Console.IsInputRedirected, output, error);
+            args is ["inventory", "git-status"]
+                ? RunAsync(args, Console.OpenStandardInput(), Console.IsInputRedirected, output, error)
+                : RunAsync(args, Console.In, Console.IsInputRedirected, output, error);
 
-        internal static async Task<int> RunAsync(
+        // Text-only offline inventory dispatch. git-status requires raw bytes and
+        // is rejected here instead of decoding/re-encoding input lossily.
+        internal static Task<int> RunAsync(
             string[] args,
             TextReader input,
             bool inputIsRedirected,
             TextWriter output,
+            TextWriter error) =>
+            RunAsync(args, input, inputIsRedirected, rawInput: null, output, error);
+
+        // Byte-stream offline inventory dispatch for git-status so invalid UTF-8
+        // and exact byte framing reach the parser without text conversion.
+        internal static async Task<int> RunAsync(
+            string[] args,
+            Stream input,
+            bool inputIsRedirected,
+            TextWriter output,
             TextWriter error)
         {
-            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes"])
+            if (args is not ["inventory", "git-status"])
+            {
+                await error.WriteLineAsync(InventoryUsage);
+                return 2;
+            }
+
+            return await RunAsync(args, TextReader.Null, inputIsRedirected, input, output, error);
+        }
+
+        private static async Task<int> RunAsync(
+            string[] args,
+            TextReader input,
+            bool inputIsRedirected,
+            Stream? rawInput,
+            TextWriter output,
+            TextWriter error)
+        {
+            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "git-status"])
             {
                 if (!inputIsRedirected)
                 {
                     await error.WriteLineAsync("Supply inventory data on standard input.");
                     return 2;
+                }
+
+                if (args[1] == "git-status")
+                {
+                    if (rawInput is null)
+                    {
+                        await error.WriteLineAsync("Git status inventory requires raw byte input; text input is not accepted.");
+                        return 2;
+                    }
+
+                    return await RunOfflineGitStatusAsync(rawInput, output, error);
                 }
 
                 return await RunOfflineInventoryAsync(args[1], input, output, error);

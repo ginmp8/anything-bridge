@@ -357,6 +357,7 @@ executable, contact an API, publish an MCP tool, or grant authority:
 anything inventory openapi < reviewed-openapi.json
 anything inventory dotnet-sdks < captured-sdk-list.txt
 anything inventory dotnet-runtimes < captured-runtime-list.txt
+anything inventory git-status < git-status-porcelain-v1-z.bin
 ```
 
 The OpenAPI inventory includes only supported GET metadata and always requires
@@ -367,6 +368,11 @@ framework, semantic version, and absolute shared-runtime directory fields; it
 also never starts .NET or changes stored state. The capture reflects the invoked
 `dotnet` architecture (or its requested architecture on supported versions), not
 a machine-wide inventory. See the [official .NET CLI documentation](https://learn.microsoft.com/dotnet/core/tools/dotnet).
+
+The passive Git status inventory parses supplied bytes from
+`git status --porcelain=v1 -z`; it does not invoke Git or inspect repository
+paths. See the [Git status inventory guide](docs/git-status-inventory.md) for
+limits, exit codes, and a real capture pipeline.
 
 ### Reviewed loopback OpenAPI GET
 
