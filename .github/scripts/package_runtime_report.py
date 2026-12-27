@@ -19,6 +19,17 @@ def _file_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def _cross_api_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    # Python 3.12 does not guarantee a nonzero Windows inode. st_birthtime_ns
+    # may be unavailable when the system cannot provide it, so it is not a
+    # fallback identity; ctime differs across Windows stat APIs (CPython #157671).
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns
+
+
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
 def _unique_fields(items: list[tuple[str, object]]) -> dict:
     result = {}
     for key, value in items:
@@ -49,17 +60,27 @@ def _read_local_json(directory: Path, filename: str) -> dict:
         descriptor = os.open(path, flags)
         with os.fdopen(descriptor, "rb") as stream:
             opened = os.fstat(stream.fileno())
+            windows = _is_windows()
+            if windows and any(
+                getattr(info, "st_ino", 0) == 0 or getattr(info, "st_dev", 0) == 0
+                for info in (named, opened)
+            ):
+                raise ValueError(f"Cannot safely read {filename}")
+            named_identity = _cross_api_identity(named) if windows else _file_identity(named)
+            opened_identity = _cross_api_identity(opened) if windows else _file_identity(opened)
             if (
                 not stat.S_ISREG(opened.st_mode)
-                or _file_identity(named) != _file_identity(opened)
+                or named_identity != opened_identity
                 or opened.st_size > _MAX_METADATA_BYTES
             ):
+                identity_fields = (
+                    ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns") if windows
+                    else ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+                )
                 differing_fields = [
                     field
                     for field, named_value, opened_value in zip(
-                        ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"),
-                        _file_identity(named),
-                        _file_identity(opened),
+                        identity_fields, named_identity, opened_identity,
                     )
                     if named_value != opened_value
                 ]
@@ -71,6 +92,12 @@ def _read_local_json(directory: Path, filename: str) -> dict:
                 )
             payload = stream.read(_MAX_METADATA_BYTES + 1)
             finished = os.fstat(stream.fileno())
+            named_after = os.lstat(path) if windows else None
+            if windows and any(
+                getattr(info, "st_ino", 0) == 0 or getattr(info, "st_dev", 0) == 0
+                for info in (finished, named_after)
+            ):
+                raise ValueError(f"Cannot safely read {filename}")
     except OSError as error:
         raise ValueError(f"Cannot safely read {filename}") from error
 
@@ -78,6 +105,11 @@ def _read_local_json(directory: Path, filename: str) -> dict:
         len(payload) > _MAX_METADATA_BYTES
         or len(payload) != opened.st_size
         or _file_identity(opened) != _file_identity(finished)
+        or (windows and (
+            not stat.S_ISREG(named_after.st_mode)
+            or _file_identity(named) != _file_identity(named_after)
+            or _cross_api_identity(named_after) != _cross_api_identity(finished)
+        ))
     ):
         raise ValueError(f"{filename} changed or exceeded its metadata bound while being read")
     try:

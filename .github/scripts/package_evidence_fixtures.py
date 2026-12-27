@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,135 @@ def run_runtime_pack_report_fixture() -> None:
         import package_runtime_report
 
         real_fstat = package_runtime_report.os.fstat
+        real_os_lstat = package_runtime_report.os.lstat
+        real_path_lstat = Path.lstat
+
+        # Windows Python may expose different ctime values through lstat and
+        # fstat for the same stable file. Same-API snapshots remain stable.
+        def windows_like_fstat(descriptor: int):
+            info = real_fstat(descriptor)
+            fields = {name: getattr(info, name) for name in (
+                "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
+            )}
+            fields["st_ctime_ns"] += 101
+            return SimpleNamespace(**fields)
+
+        def windows_like_lstat(path):
+            info = real_path_lstat(path)
+            fields = {name: getattr(info, name) for name in (
+                "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
+            )}
+            fields["st_ctime_ns"] += 202
+            return SimpleNamespace(**fields)
+
+        def windows_like_os_lstat(path):
+            info = real_os_lstat(path)
+            fields = {name: getattr(info, name) for name in (
+                "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
+            )}
+            fields["st_ctime_ns"] += 202
+            return SimpleNamespace(**fields)
+
+        stdout, stderr = StringIO(), StringIO()
+        with patch.object(package_runtime_report.os, "fstat", side_effect=windows_like_fstat), \
+                patch.object(package_runtime_report.os, "lstat", side_effect=windows_like_os_lstat), \
+                patch.object(Path, "lstat", autospec=True, side_effect=windows_like_lstat), \
+                patch.object(package_runtime_report, "_is_windows", return_value=True), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            windows_like_exit = package_runtime_report.main([str(root)])
+        if windows_like_exit != 0 or stderr.getvalue() or json.loads(stdout.getvalue()) != expected:
+            raise SystemExit(
+                "Runtime-pack report rejected stable Windows-like cross-API ctime differences: "
+                f"exit={windows_like_exit}, stderr={stderr.getvalue().strip()}"
+            )
+
+        def windows_rejection(*, fstat_changes: dict[int, dict[str, int]] | None = None,
+                              named_changes: dict[str, int] | None = None,
+                              final_named_changes: dict[str, int] | None = None,
+                              missing_fstat_ino: int | None = None,
+                              missing_named_ino: bool = False,
+                              missing_named_dev: bool = False) -> tuple[bool, str]:
+            fstat_calls = 0
+            path_lstat_calls = 0
+            os_lstat_calls = 0
+
+            def fake_fstat(descriptor: int):
+                nonlocal fstat_calls
+                fstat_calls += 1
+                info = real_fstat(descriptor)
+                fields = {name: getattr(info, name) for name in (
+                    "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
+                )}
+                fields["st_ctime_ns"] += 101
+                fields.update((fstat_changes or {}).get(fstat_calls, {}))
+                if fstat_calls == missing_fstat_ino:
+                    fields.pop("st_ino")
+                return SimpleNamespace(**fields)
+
+            def fake_path_lstat(path):
+                nonlocal path_lstat_calls
+                path_lstat_calls += 1
+                info = real_path_lstat(path)
+                fields = {name: getattr(info, name) for name in (
+                    "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
+                )}
+                fields["st_ctime_ns"] += 202
+                if path_lstat_calls == 1:
+                    fields.update(named_changes or {})
+                    if missing_named_ino:
+                        fields.pop("st_ino")
+                    if missing_named_dev:
+                        fields.pop("st_dev")
+                return SimpleNamespace(**fields)
+
+            def fake_os_lstat(path):
+                nonlocal os_lstat_calls
+                os_lstat_calls += 1
+                info = real_os_lstat(path)
+                fields = {name: getattr(info, name) for name in (
+                    "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
+                )}
+                fields["st_ctime_ns"] += 202
+                if os_lstat_calls == 1:
+                    fields.update(final_named_changes or {})
+                return SimpleNamespace(**fields)
+
+            try:
+                with patch.object(package_runtime_report.os, "fstat", side_effect=fake_fstat), \
+                        patch.object(package_runtime_report.os, "lstat", side_effect=fake_os_lstat), \
+                        patch.object(Path, "lstat", autospec=True, side_effect=fake_path_lstat), \
+                        patch.object(package_runtime_report, "_is_windows", return_value=True):
+                    package_runtime_report._read_local_json(root, DEPENDENCY_MANIFEST_NAME)
+            except ValueError as error:
+                message = str(error)
+                return True, message
+            return False, ""
+
+        if not windows_rejection(fstat_changes={2: {"st_ctime_ns": 999999999999999999}})[0]:
+            raise SystemExit("Runtime-pack report accepted changed same-API Windows fstat ctime")
+        if not windows_rejection(fstat_changes={1: {"st_ino": 999999999}})[0]:
+            raise SystemExit("Runtime-pack report accepted a Windows device/inode replacement")
+        if not windows_rejection(final_named_changes={"st_ino": 999999999})[0]:
+            raise SystemExit("Runtime-pack report missed a Windows named-file replacement after reading")
+        if not windows_rejection(final_named_changes={"st_ctime_ns": 999999999999999999})[0]:
+            raise SystemExit("Runtime-pack report accepted changed same-API Windows lstat ctime")
+        if not windows_rejection(fstat_changes={1: {"st_mtime_ns": 999999999}})[0]:
+            raise SystemExit("Runtime-pack report accepted a Windows cross-API mtime mismatch")
+        if not windows_rejection(named_changes={"st_size": 4 * 1024 * 1024 + 1})[0]:
+            raise SystemExit("Runtime-pack report accepted oversized Windows metadata")
+        if not windows_rejection(named_changes={"st_mode": stat.S_IFLNK | 0o777})[0]:
+            raise SystemExit("Runtime-pack report accepted a Windows symlink mode")
+        for label, kwargs in (
+            ("zero opened inode", {"fstat_changes": {1: {"st_ino": 0}}}),
+            ("missing opened inode", {"missing_fstat_ino": 1}),
+            ("zero named inode", {"named_changes": {"st_ino": 0}}),
+            ("missing named inode", {"missing_named_ino": True}),
+            ("missing named device", {"missing_named_dev": True}),
+            ("zero named and opened device", {"named_changes": {"st_dev": 0}, "fstat_changes": {1: {"st_dev": 0}}}),
+        ):
+            rejected, diagnostic = windows_rejection(**kwargs)
+            if not rejected or str(root) in diagnostic or "999999999" in diagnostic:
+                raise SystemExit(f"Runtime-pack report did not safely reject Windows {label}")
 
         def mocked_stat_failure(target_call: int, **changes: int) -> tuple[int, str, str]:
             call_count = 0
