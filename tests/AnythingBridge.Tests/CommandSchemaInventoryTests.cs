@@ -196,6 +196,101 @@ internal static class CommandSchemaInventoryTests
         var loaded = await CommandSchemaInventory.ReadAsync(schemaPath);
         check(CommandSchemaInventory.ToJson(loaded) == CommandSchemaInventory.ToJson(schema),
             "versioned command schema persists and reloads with strict identity");
+        var oldComparePath = Path.Combine(root, "compare-old.json");
+        var newComparePath = Path.Combine(root, "compare-new.json");
+        await CommandSchemaInventory.SaveNewAsync(oldComparePath, schema);
+        var newIdentity = schema.Executable with { ExecutablePath = schema.Executable.ExecutablePath + ".next" };
+        var rootText = rootHelp.HelpText!.Replace("  report  Render a report", "  report  Render a report\n  status  Show status", StringComparison.Ordinal);
+        var newRootHelp = rootHelp with { Executable = newIdentity, HelpText = rootText };
+        var newNestedHelp = nestedHelp with { Executable = newIdentity,
+            HelpText = nestedHelp.HelpText!.Replace("Usage: AnythingBridge.Tests report <format>",
+                "Usage: AnythingBridge.Tests report [<format>] [<output>]", StringComparison.Ordinal)
+                .Replace("Options:", "Commands:\n  export  Export report\n\nOptions:", StringComparison.Ordinal) };
+        var statusHelp = rootHelp with { Executable = newIdentity, CommandPath = ["status"],
+            Arguments = ["status", "--help"],
+            HelpText = "Usage: AnythingBridge.Tests status\n\nOptions:\n  --quiet  Suppress output" };
+        var newVersion = version with { Executable = newIdentity, VersionText = "2.0.0" };
+        var newCorrection = correction with { Type = "date" };
+        check(CommandSchemaInventory.TryCreate([newRootHelp, newNestedHelp, statusHelp, newVersion], [newCorrection],
+                  out var compareNew, out _) && compareNew is not null,
+            "synthetic changed schema validates through the standard schema builder");
+        if (compareNew is null)
+            return;
+        compareNew = compareNew with
+        {
+            Commands = compareNew.Commands.Select(command => command.CommandPath.SequenceEqual(["report"])
+                ? command with
+                {
+                    Arguments = command.Arguments.Reverse().ToArray(),
+                    NeedsReview = true,
+                    ReviewReasons = ["fixture-review"],
+                    Flags = command.Flags.Select(field => field.Name switch
+                    {
+                        "--format" => field with { Required = true },
+                        "--help" => field with { Aliases = ["-?", "-x"], ShortName = "-x" },
+                        _ => field
+                    }).ToArray()
+                }
+                : command).ToArray()
+        };
+        await CommandSchemaInventory.SaveNewAsync(newComparePath, compareNew);
+        var oldCompareBytes = await File.ReadAllBytesAsync(oldComparePath);
+        var newCompareBytes = await File.ReadAllBytesAsync(newComparePath);
+        var compareOutput = new StringWriter();
+        check(await BridgeCommand.RunAsync(["command-schema", "compare", oldComparePath, newComparePath],
+                  compareOutput, TextWriter.Null) == 0,
+            "schema comparison reads two inert validated documents");
+        using (var compareJson = JsonDocument.Parse(compareOutput.ToString()))
+        {
+            var comparison = compareJson.RootElement;
+            check(comparison.GetProperty("addedCommands").GetArrayLength() == 1 &&
+                  comparison.GetProperty("removedCommands").GetArrayLength() == 0 &&
+                  comparison.GetProperty("changedCommands").GetArrayLength() == 2 &&
+                  comparison.GetProperty("executableIdentityChanged").GetBoolean() &&
+                  comparison.GetProperty("observedVersionChanged").GetBoolean() &&
+                  !compareOutput.ToString().Contains(schema.Executable.ExecutablePath, StringComparison.Ordinal),
+                "comparison reports sorted command deltas and identity drift without private paths");
+            var changes = comparison.GetProperty("changedCommands").EnumerateArray()
+                .Single(command => command.GetProperty("path").GetArrayLength() == 1 &&
+                    command.GetProperty("path")[0].GetString() == "report").GetProperty("changes");
+            check(changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "argument-added") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "flag-requiredness-changed") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "flag-type-changed") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "subcommand-added") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "argument-position-changed" &&
+                      change.GetProperty("name").GetString() == "format" && change.GetProperty("oldValue").GetString() == "1" &&
+                      change.GetProperty("newValue").GetString() == "2") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "flag-alias-added" &&
+                      change.GetProperty("newValue").GetString() == "-x") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "flag-alias-removed" &&
+                      change.GetProperty("oldValue").GetString() == "-h") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "flag-short-name-changed" &&
+                      change.GetProperty("oldValue").GetString() == "-?" && change.GetProperty("newValue").GetString() == "-x") &&
+                  changes.EnumerateArray().Any(change => change.GetProperty("kind").GetString() == "needs-review-changed" &&
+                      change.GetProperty("oldValue").GetBoolean() == false && change.GetProperty("newValue").GetBoolean()) &&
+                  !compareOutput.ToString().Contains("fixture-review", StringComparison.Ordinal) &&
+                  !compareOutput.ToString().Contains("Render a report", StringComparison.Ordinal),
+                "comparison exposes argument, option, review-state, and subcommand deltas without free text");
+        }
+        var oldCompareAfter = await File.ReadAllBytesAsync(oldComparePath);
+        var newCompareAfter = await File.ReadAllBytesAsync(newComparePath);
+        check(oldCompareBytes.SequenceEqual(oldCompareAfter) && newCompareBytes.SequenceEqual(newCompareAfter),
+            "comparison leaves both schema files byte-for-byte unchanged");
+        check(await BridgeCommand.RunAsync(["command-schema", "compare", oldComparePath], TextWriter.Null, TextWriter.Null) == 2 &&
+              await BridgeCommand.RunAsync(["command-schema", "compare", "relative-old.json", newComparePath], TextWriter.Null, TextWriter.Null) != 0,
+            "comparison rejects wrong arity and relative schema inputs");
+        var invalidComparePath = Path.Combine(root, "invalid-compare-schema.json");
+        await File.WriteAllTextAsync(invalidComparePath, "{\"schemaVersion\":99}");
+        var invalidCompareOutput = new StringWriter();
+        var invalidCompareError = new StringWriter();
+        check(await BridgeCommand.RunAsync(["command-schema", "compare", invalidComparePath, newComparePath],
+                  invalidCompareOutput, invalidCompareError) == 1 && invalidCompareOutput.ToString().Length == 0 &&
+              invalidCompareError.ToString().Contains("Command schema operation failed.", StringComparison.Ordinal),
+            "invalid comparison schema follows the existing normal schema error path");
+        var commandSchemaHelp = new StringWriter();
+        check(await BridgeCommand.RunAsync(["command-schema", "--help"], commandSchemaHelp, TextWriter.Null) == 0 &&
+              commandSchemaHelp.ToString().Contains("command-schema compare", StringComparison.Ordinal),
+            "command schema help includes compare");
         var coverageCandidates = new[] { ("complete", schema, true, true, 0, 0),
             ("root-only", CreateCoverageSchema([rootHelp]), true, false, 1, 0),
             ("nested-only", CreateCoverageSchema([nestedHelp]), false, false, 0, 1) };

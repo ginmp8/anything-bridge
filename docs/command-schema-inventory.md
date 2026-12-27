@@ -50,6 +50,24 @@ paths and final reparse points and use the existing same-file identity check
 before reading. These guards do not establish complete ancestor containment or
 equivalent macOS filesystem containment. The registry reader is separate.
 
+## Compare versioned schemas
+
+Compare two existing schema files before deciding whether to register an update:
+
+```text
+anything command-schema compare <old-absolute-schema-file> <new-absolute-schema-file>
+```
+
+The deterministic JSON report lists added, removed, and changed command paths,
+including argument and option additions/removals, type and requiredness changes,
+argument position changes (one-based), flag alias additions/removals, short-name
+changes, declared subcommand changes, and command review-state changes. Field
+and review deltas contain only names, structural values, and booleans; free-text
+descriptions and review reasons are omitted. It also reports executable identity and
+observed version drift as booleans, without exposing executable paths. Both
+inputs use the validated schema reader. Comparison is passive: it does not run
+the described executable or modify a schema or registry.
+
 ## Review capture coverage
 
 ```text

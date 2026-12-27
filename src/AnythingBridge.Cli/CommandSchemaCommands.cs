@@ -5,7 +5,7 @@ namespace AnythingBridge;
 
 internal static class CommandSchemaCommands
 {
-    internal const string Usage = "command-schema <detect|classify|capture-help|capture-version|create|show|coverage|check|registry> ...";
+    internal const string Usage = "command-schema <detect|classify|capture-help|capture-version|create|show|compare|coverage|check|registry> ...";
     private const string Help = "Usage:\n" +
         "  anything command-schema detect --executable <absolute-path>\n" +
         "  anything command-schema detect --name <name> --approved-path-entry <absolute-directory>... --approve-path-candidates\n" +
@@ -14,6 +14,7 @@ internal static class CommandSchemaCommands
         "  anything command-schema capture-version <absolute-executable> <sha256> <new-absolute-capture-file> --confirm-code-execution\n" +
         "  anything command-schema create <new-absolute-schema-file> <capture-file>... [--corrections <absolute-file>]\n" +
         "  anything command-schema show <absolute-schema-file>\n" +
+        "  anything command-schema compare <old-absolute-schema-file> <new-absolute-schema-file>\n" +
         "  anything command-schema coverage <absolute-schema-file>\n" +
         "  anything command-schema check <absolute-schema-file> <absolute-executable> [version-capture-file]\n" +
         "  anything command-schema registry register <absolute-registry-file> <stable-id> <absolute-schema-file> --reviewed\n" +
@@ -57,6 +58,8 @@ internal static class CommandSchemaCommands
                     await CommandSchemaInventory.ReadAsync(schemaPath)));
                 return 0;
             }
+            if (args is ["command-schema", "compare", var oldSchemaPath, var newSchemaPath])
+                return await CompareAsync(oldSchemaPath, newSchemaPath, output);
             if (args is ["command-schema", "coverage", var coveragePath])
                 return await CoverageAsync(coveragePath, output);
             if (args.Length >= 2 && args[0] == "command-schema" && args[1] == "registry")
@@ -78,6 +81,104 @@ internal static class CommandSchemaCommands
         {
             await error.WriteLineAsync("Command schema operation failed.");
             return 1;
+        }
+    }
+
+    private static async Task<int> CompareAsync(string oldPath, string newPath, TextWriter output)
+    {
+        var oldSchema = await CommandSchemaInventory.ReadAsync(oldPath);
+        var newSchema = await CommandSchemaInventory.ReadAsync(newPath);
+        static string Key(IEnumerable<string> path) => string.Join("\0", path);
+        var oldCommands = oldSchema.Commands.ToDictionary(command => Key(command.CommandPath), StringComparer.Ordinal);
+        var newCommands = newSchema.Commands.ToDictionary(command => Key(command.CommandPath), StringComparer.Ordinal);
+        var added = newCommands.Keys.Except(oldCommands.Keys, StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal).Select(key => newCommands[key].CommandPath).ToArray();
+        var removed = oldCommands.Keys.Except(newCommands.Keys, StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal).Select(key => oldCommands[key].CommandPath).ToArray();
+        var changed = new List<object>();
+        foreach (var key in oldCommands.Keys.Intersect(newCommands.Keys, StringComparer.Ordinal)
+                     .OrderBy(key => key, StringComparer.Ordinal))
+        {
+            var oldCommand = oldCommands[key];
+            var newCommand = newCommands[key];
+            var changes = new List<(string SortKey, object Value)>();
+            void Add(string kind, string name, string? oldValue = null, string? newValue = null,
+                bool? oldRequired = null, bool? newRequired = null) =>
+                changes.Add((kind + "\0" + name + "\0" + oldValue + "\0" + newValue + "\0" + oldRequired + "\0" + newRequired,
+                    new { kind, name, oldValue, newValue, oldRequired, newRequired }));
+            var oldSubcommands = oldCommand.Subcommands.ToHashSet(StringComparer.Ordinal);
+            var newSubcommands = newCommand.Subcommands.ToHashSet(StringComparer.Ordinal);
+            foreach (var item in newSubcommands.Except(oldSubcommands, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                Add("subcommand-added", item);
+            foreach (var item in oldSubcommands.Except(newSubcommands, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                Add("subcommand-removed", item);
+            if (oldCommand.NeedsReview != newCommand.NeedsReview)
+                changes.Add(("needs-review-changed", new
+                {
+                    kind = "needs-review-changed",
+                    name = "",
+                    oldValue = oldCommand.NeedsReview,
+                    newValue = newCommand.NeedsReview,
+                    oldRequired = (bool?)null,
+                    newRequired = (bool?)null
+                }));
+            CompareFields("argument", oldCommand.Arguments, newCommand.Arguments, Add);
+            CompareFields("flag", oldCommand.Flags, newCommand.Flags, Add);
+            if (changes.Count > 0)
+                changed.Add(new { path = oldCommand.CommandPath, changes = changes.OrderBy(item => item.SortKey, StringComparer.Ordinal)
+                    .Select(item => item.Value).ToArray() });
+        }
+        await output.WriteLineAsync(JsonSerializer.Serialize(new
+        {
+            addedCommands = added,
+            removedCommands = removed,
+            changedCommands = changed,
+            executableIdentityChanged = !string.Equals(oldSchema.Executable.ExecutablePath,
+                newSchema.Executable.ExecutablePath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+                !string.Equals(oldSchema.Executable.Sha256, newSchema.Executable.Sha256, StringComparison.OrdinalIgnoreCase),
+            observedVersionChanged = !string.Equals(oldSchema.ObservedVersion, newSchema.ObservedVersion, StringComparison.Ordinal)
+        }, JsonOptions));
+        return 0;
+
+        static void CompareFields(string kind, IReadOnlyList<CommandSchemaField> oldFields,
+            IReadOnlyList<CommandSchemaField> newFields,
+            Action<string, string, string?, string?, bool?, bool?> add)
+        {
+            var oldByName = oldFields.ToDictionary(field => field.Name, StringComparer.Ordinal);
+            var newByName = newFields.ToDictionary(field => field.Name, StringComparer.Ordinal);
+            foreach (var name in newByName.Keys.Except(oldByName.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                add(kind + "-added", name, null, newByName[name].Type, null, newByName[name].Required);
+            foreach (var name in oldByName.Keys.Except(newByName.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                add(kind + "-removed", name, oldByName[name].Type, null, oldByName[name].Required, null);
+            foreach (var name in oldByName.Keys.Intersect(newByName.Keys, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            {
+                var before = oldByName[name];
+                var after = newByName[name];
+                if (!string.Equals(before.Type, after.Type, StringComparison.Ordinal))
+                    add(kind + "-type-changed", name, before.Type, after.Type, before.Required, after.Required);
+                if (before.Required != after.Required)
+                    add(kind + "-requiredness-changed", name, before.Required.ToString().ToLowerInvariant(),
+                        after.Required.ToString().ToLowerInvariant(), before.Required, after.Required);
+                if (kind == "argument")
+                {
+                    var beforeIndex = Array.IndexOf(oldFields.ToArray(), before) + 1;
+                    var afterIndex = Array.IndexOf(newFields.ToArray(), after) + 1;
+                    if (beforeIndex != afterIndex)
+                        add("argument-position-changed", name, beforeIndex.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            afterIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), null, null);
+                }
+                if (kind == "flag")
+                {
+                    var beforeAliases = (before.Aliases ?? Array.Empty<string>()).ToHashSet(StringComparer.Ordinal);
+                    var afterAliases = (after.Aliases ?? Array.Empty<string>()).ToHashSet(StringComparer.Ordinal);
+                    foreach (var alias in afterAliases.Except(beforeAliases, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                        add("flag-alias-added", name, null, alias, null, null);
+                    foreach (var alias in beforeAliases.Except(afterAliases, StringComparer.Ordinal).Order(StringComparer.Ordinal))
+                        add("flag-alias-removed", name, alias, null, null, null);
+                    if (!string.Equals(before.ShortName, after.ShortName, StringComparison.Ordinal))
+                        add("flag-short-name-changed", name, before.ShortName, after.ShortName, null, null);
+                }
+            }
         }
     }
 
