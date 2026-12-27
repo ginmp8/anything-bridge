@@ -5,6 +5,11 @@ running local MCP reference server through a separate Anything Bridge stdio
 server. Import and removal remain inventory operations. Import, planning,
 listing and generated metadata do not create an execution grant.
 
+For this reviewed stdio adapter, each inbound newline-delimited JSON-RPC frame
+is limited to 64 KiB before the official SDK parses it. The limit applies to
+UTF-8 bytes before LF, including a CR in a CRLF terminator. An oversized frame
+fails closed; this bound does not describe other stdio adapters or transports.
+
 The adapter supports one exact `http://127.0.0.1:<port>/mcp` endpoint and one
 selected tool with a closed flat scalar input and output schema. It does not
 launch the reference server or support generic stdio, arbitrary HTTP, remote

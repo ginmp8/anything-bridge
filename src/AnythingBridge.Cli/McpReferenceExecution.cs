@@ -410,8 +410,12 @@ internal static class McpReferenceProxy
                 }
             };
 
-            await using var server = McpServer.Create(new StdioServerTransport(options), options);
+            await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
+            await using var server = McpServer.Create(
+                new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "reviewed-mcp-reference"), options);
             await server.RunAsync(cancellationToken);
+            if (boundedInput.RejectedOversizedFrame)
+                throw new IOException("MCP stdio frame exceeds 64 KiB.");
         }
         finally
         {
@@ -704,5 +708,154 @@ internal static class McpReferenceProxy
     private sealed class McpReferenceHttpFailure(string code) : Exception
     {
         internal string Code { get; } = code;
+    }
+}
+
+/// <summary>Caps each LF-delimited UTF-8 JSON-RPC frame before the SDK transport can parse it.</summary>
+internal sealed class BoundedMcpStdioInputStream(Stream input) : Stream
+{
+    internal const int MaximumFrameBytes = 64 * 1024;
+    private readonly byte[] _frameBuffer = new byte[MaximumFrameBytes + 1];
+    private readonly byte[] _readBuffer = new byte[4096];
+    private int _readOffset;
+    private int _readCount;
+    private int _frameLength;
+    private int _frameOffset;
+    private bool _frameReady;
+    private bool _endOfInput;
+    internal bool RejectedOversizedFrame { get; private set; }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (buffer.IsEmpty) return 0;
+        if (!_frameReady)
+        {
+            if (!FillFrame()) return 0;
+        }
+        var count = Math.Min(buffer.Length, _frameLength - _frameOffset);
+        _frameBuffer.AsSpan(_frameOffset, count).CopyTo(buffer);
+        _frameOffset += count;
+        if (_frameOffset == _frameLength) ResetFrame();
+        return count;
+    }
+
+    public override async ValueTask<int> ReadAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken = default)
+    {
+        if (buffer.IsEmpty) return 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_frameReady)
+        {
+            if (!await FillFrameAsync(cancellationToken).ConfigureAwait(false)) return 0;
+        }
+        var count = Math.Min(buffer.Length, _frameLength - _frameOffset);
+        _frameBuffer.AsMemory(_frameOffset, count).CopyTo(buffer);
+        _frameOffset += count;
+        if (_frameOffset == _frameLength) ResetFrame();
+        return count;
+    }
+
+    private bool FillFrame()
+    {
+        while (!_endOfInput)
+        {
+            if (_readOffset == _readCount)
+            {
+                _readCount = input.Read(_readBuffer, 0, _readBuffer.Length);
+                _readOffset = 0;
+                if (_readCount == 0) _endOfInput = true;
+            }
+            if (_endOfInput) break;
+
+            var value = _readBuffer[_readOffset];
+            if (value != (byte)'\n' && _frameLength == MaximumFrameBytes)
+            {
+                RejectOversizedFrame();
+                return false;
+            }
+            _readOffset++;
+            _frameBuffer[_frameLength++] = value;
+            if (value == (byte)'\n')
+            {
+                _frameReady = true;
+                return true;
+            }
+        }
+
+        _frameReady = _frameLength > 0;
+        return _frameReady;
+    }
+
+    private async ValueTask<bool> FillFrameAsync(CancellationToken cancellationToken)
+    {
+        while (!_endOfInput)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_readOffset == _readCount)
+            {
+                _readCount = await input.ReadAsync(_readBuffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                _readOffset = 0;
+                if (_readCount == 0) _endOfInput = true;
+            }
+            if (_endOfInput) break;
+
+            var value = _readBuffer[_readOffset];
+            if (value != (byte)'\n' && _frameLength == MaximumFrameBytes)
+            {
+                RejectOversizedFrame();
+                return false;
+            }
+            _readOffset++;
+            _frameBuffer[_frameLength++] = value;
+            if (value == (byte)'\n')
+            {
+                _frameReady = true;
+                return true;
+            }
+        }
+
+        _frameReady = _frameLength > 0;
+        return _frameReady;
+    }
+
+    private void ResetFrame()
+    {
+        _frameLength = 0;
+        _frameOffset = 0;
+        _frameReady = false;
+    }
+
+    private void RejectOversizedFrame()
+    {
+        RejectedOversizedFrame = true;
+        _frameLength = 0;
+        _frameOffset = 0;
+        _frameReady = false;
+        _endOfInput = true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) input.Dispose();
+        base.Dispose(disposing);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await input.DisposeAsync().ConfigureAwait(false);
+        GC.SuppressFinalize(this);
     }
 }

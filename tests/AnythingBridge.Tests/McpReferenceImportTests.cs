@@ -36,6 +36,7 @@ internal static class McpReferenceImportTests
         var token = deadline.Token;
         try
         {
+            await VerifyStdioFrameBoundsAsync(check, token);
             VerifyScalarBounds(check);
             await VerifyOfficialSdkImportAndRemovalAsync(check, root, token);
             await VerifyDenialsAndBoundsAsync(check, root, token);
@@ -48,6 +49,44 @@ internal static class McpReferenceImportTests
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static async Task VerifyStdioFrameBoundsAsync(Action<bool, string> check, CancellationToken cancellationToken)
+    {
+        const string prefix = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\",\"params\":{\"p\":\"";
+        const string suffix = "\"}}";
+        var exactFrame = prefix + new string('a', BoundedMcpStdioInputStream.MaximumFrameBytes - prefix.Length - suffix.Length) + suffix + "\n";
+        var adjacent = "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"ping\"}\r\n";
+        await using var exactInput = new ChunkedInputStream(Encoding.UTF8.GetBytes(exactFrame + adjacent), 3);
+        await using var bounded = new BoundedMcpStdioInputStream(exactInput);
+        using var accepted = new MemoryStream();
+        await bounded.CopyToAsync(accepted, cancellationToken);
+        check(accepted.Length == Encoding.UTF8.GetByteCount(exactFrame + adjacent) &&
+              Encoding.UTF8.GetString(accepted.ToArray()) == exactFrame + adjacent,
+            "64 KiB exact-boundary and adjacent fragmented CRLF frames pass with newline counter reset");
+
+        var oversized = Encoding.UTF8.GetBytes(new string('a', BoundedMcpStdioInputStream.MaximumFrameBytes + 1) + "\n");
+        await using var oversizedInput = new ChunkedInputStream(oversized, 2);
+        await using var refusing = new BoundedMcpStdioInputStream(oversizedInput);
+        using var forwarded = new MemoryStream();
+        await refusing.CopyToAsync(forwarded, cancellationToken);
+        check(refusing.RejectedOversizedFrame && forwarded.Length == 0,
+            "fragmented over-limit frame fails closed without forwarding any bytes to the SDK");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await using var cancellationInput = new BoundedMcpStdioInputStream(new MemoryStream());
+        var cancellationObserved = false;
+        try { await cancellationInput.CopyToAsync(Stream.Null, cancelled.Token); }
+        catch (OperationCanceledException) { cancellationObserved = true; }
+        check(cancellationObserved, "bounded stdio input preserves asynchronous read cancellation");
+    }
+
+    private sealed class ChunkedInputStream(byte[] bytes, int chunkSize) : MemoryStream(bytes, writable: false)
+    {
+        public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(count, chunkSize));
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, chunkSize)], cancellationToken);
     }
 
     private static void VerifyScalarBounds(Action<bool, string> check)
@@ -367,6 +406,17 @@ internal static class McpReferenceImportTests
               fixture.RequestCount == requestsBeforeGrant,
             "separate owner-private per-client grants store only digests while the imported inventory remains unpromoted");
 
+        var oversizedPing = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\",\"params\":{\"padding\":\"" +
+                            new string('a', 65_536) + "\"}}\r\n";
+        var boundedProbe = await RunOversizedStdioProbeAsync(manifestPath, grantAPath, tokenA, oversizedPing, cancellationToken);
+        check(boundedProbe.InitializeResponse.Contains("\"id\":1", StringComparison.Ordinal) &&
+              boundedProbe.ControlResponse.Contains("\"id\":2", StringComparison.Ordinal),
+            "reviewed stdio accepts initialize and adjacent inert ping control frames");
+        check(boundedProbe.ExitCode != 0 && boundedProbe.OversizedResponse.Length == 0 &&
+              !boundedProbe.Tail.Contains("\"id\":99", StringComparison.Ordinal) &&
+              boundedProbe.Error.Contains("could not run", StringComparison.Ordinal),
+            $"reviewed stdio refuses oversized valid ping (exit {boundedProbe.ExitCode}, stderr {boundedProbe.Error[..Math.Min(180, boundedProbe.Error.Length)]})");
+
         var noStartupConfirm = await RunCliProcessAsync(
             ["serve-stdio-mcp-reference", manifestPath, grantAPath], cancellationToken);
         check(noStartupConfirm.ExitCode == 2 && fixture.RequestCount == requestsBeforeGrant,
@@ -664,7 +714,8 @@ internal static class McpReferenceImportTests
         string[] args,
         CancellationToken cancellationToken,
         bool forceBrokenProxy = false,
-        string? standardInput = null)
+        string? standardInput = null,
+        string? stdioToken = null)
     {
         var cliAssembly = Path.GetFullPath(typeof(BridgeCommand).Assembly.Location);
         var testAssembly = Path.GetFullPath(typeof(McpReferenceImportTests).Assembly.Location);
@@ -687,6 +738,7 @@ internal static class McpReferenceImportTests
         info.Environment["DOTNET_NOLOGO"] = "1";
         info.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
         info.Environment["MCP_REFERENCE_TEST_SECRET"] = "must-not-be-sent";
+        if (stdioToken is not null) info.Environment["ANYTHING_BRIDGE_STDIO_TOKEN"] = stdioToken;
         if (forceBrokenProxy)
         {
             info.Environment["HTTP_PROXY"] = "http://127.0.0.1:9";
@@ -710,6 +762,60 @@ internal static class McpReferenceImportTests
         process.StandardInput.Close();
         await process.WaitForExitAsync(cancellationToken);
         return (process.ExitCode, await outputTask, await errorTask);
+    }
+
+    private static async Task<(int ExitCode, string InitializeResponse, string ControlResponse, string OversizedResponse, string Tail, string Error)> RunOversizedStdioProbeAsync(
+        string manifestPath,
+        string grantPath,
+        string token,
+        string oversizedFrame,
+        CancellationToken cancellationToken)
+    {
+        var cliAssembly = Path.GetFullPath(typeof(BridgeCommand).Assembly.Location);
+        var testAssembly = Path.GetFullPath(typeof(McpReferenceImportTests).Assembly.Location);
+        using var process = new Process();
+        var info = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var key in info.Environment.Keys.ToArray()) info.Environment.Remove(key);
+        AddIfPresent(info.Environment, "PATH", Environment.GetEnvironmentVariable("PATH"));
+        AddIfPresent(info.Environment, "DOTNET_ROOT", Environment.GetEnvironmentVariable("DOTNET_ROOT"));
+        info.Environment["DOTNET_NOLOGO"] = "1";
+        info.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        info.Environment["ANYTHING_BRIDGE_STDIO_TOKEN"] = token;
+        foreach (var argument in new[]
+                 {
+                     "exec", "--runtimeconfig", Path.ChangeExtension(testAssembly, ".runtimeconfig.json"),
+                     "--depsfile", Path.ChangeExtension(testAssembly, ".deps.json"), cliAssembly,
+                     "serve-stdio-mcp-reference", manifestPath, grantPath, "--confirm"
+                 })
+            info.ArgumentList.Add(argument);
+        process.StartInfo = info;
+        if (!process.Start()) throw new InvalidOperationException("The MCP frame probe did not start.");
+        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+
+        var initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"inert-frame-probe\",\"version\":\"1\"}}}\n";
+        await process.StandardInput.WriteAsync(initialize);
+        await process.StandardInput.FlushAsync(cancellationToken);
+        var initializeResponse = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? string.Empty;
+        await process.StandardInput.WriteAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+        await process.StandardInput.FlushAsync(cancellationToken);
+        var controlResponse = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? string.Empty;
+        await process.StandardInput.WriteAsync(oversizedFrame);
+        using var responseDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var oversizedResponse = string.Empty;
+        try { oversizedResponse = await process.StandardOutput.ReadLineAsync(responseDeadline.Token) ?? string.Empty; }
+        catch (OperationCanceledException) when (responseDeadline.IsCancellationRequested) { }
+        process.StandardInput.Close();
+        var tailTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        await process.WaitForExitAsync(cancellationToken);
+        var error = await errorTask;
+        return (process.ExitCode, initializeResponse, controlResponse, oversizedResponse, await tailTask, error);
     }
 
     private static StdioClientTransport CreateProxyTransport(
