@@ -54,6 +54,23 @@ The catalog discovery check demonstrates all six local packages as discoverable
 by this exact host, including a cache-invalidation control. It does not establish
 implicit model selection, native MCP pairing, or actual HTTP transport.
 
+## Actual implicit runtime selection (2026-12-27)
+
+Evidence revision: `527bf3637718e0dec2301a731d5533dbb5faac49`. Codex CLI 0.180.0, GPT-6 Luna Low, Debian, existing Release CLI. We used distinct temporary Git checkouts, project-local `.agents/skills`, and `codex exec --json --sandbox workspace-write --ignore-user-config`; no global configuration or install changes. A command receipt is evidence only when it shows the exact local Skill file actually read and the observed result, not merely a successful model turn.
+
+| Trial | Actual result |
+| --- | --- |
+| Benign deterministic fixture, implicit prompt | Exit 0; project-local `SKILL.md` read exit 0, novel sentinel artifact matched. |
+| Same benign fixture, explicit `$bridge-inventory-probe` | Exit 0; sentinel matched. |
+| Same implicit prompt, empty checkout (no fixture skill) | Exit 0; fallback `DEFAULT`, not the sentinel. |
+| Exact source-matched `bridge-runtime` ZIP, general natural-language runtime diagnosis, no explicit marker | Exit 0; Release CLI help exit 0, nonexistent fixture exit 127. No Skill file read observed; not evidence of activation. |
+| Turn-scoped `-c omit_skill_descriptions=false` experiment | Exit 1 before the model turn: configuration field unknown in this CLI invocation. No global setting changed. |
+| Same exact package, name-aligned natural-language request beginning “Diagnose bridge runtime prerequisites for the local Anything Bridge CLI and .NET.” | Exit 0; local `bridge-runtime/SKILL.md` read exit 0 (header and description returned), Release DLL `--help` exit 0, fixture absence independently confirmed. Agent reported missing prerequisite and stopped. No explicit `$` selection marker. |
+
+The actual package SHA-256 was `3604eaeabbeafe5393758bf4b7195a3298a0c91c8638ca804a300a082de174ec`; `tests/skills/package.py bridge-runtime <new.zip>` and `tests/skills/consume.py --source-match bridge-runtime <new.zip>` passed. Extract into a new project-local `.agents/skills` directory. Run the name-aligned prompt above with the exact path of the built Release DLL and require `--help` plus absence of a disposable nonexistent fixture path. Reject installation, substitution, network/account operations, listeners, persistent registration, grants and product writes. Inspect the actual completed command events, not the final narrative alone. Keep the negative fixture distinct.
+
+One observed name-aligned selection establishes **one real implicit packaged runtime workflow**, not a universal trigger rate or all six packaged workflows. The broad prompt failed to activate the same package even though its passive operation succeeded. The supported runtime behavior is an evidence-scoped result, not a claim of native MCP pairing, live permission-denial handling, or clean target-host installation.
+
 ## Remaining acceptance
 
-Implicit model selection and activation, actual HTTP/MCP invocation from an authorized agent host with the required loopback permission, and clean target-host installation/removal remain open. Do not request broader privileges merely because the host denied the socket. Repeat the scoped fixture only through an explicitly authorized compatible test environment. The [portable packaging contract](../.github/packaging.md) and [acceptance matrix](acceptance-matrix.md) describe separate source and package evidence.
+Broader implicit activation across the remaining packages and prompts, actual HTTP/MCP invocation from an authorized agent host with the required loopback permission, and clean target-host installation/removal remain open. Do not request broader privileges merely because the host denied the socket. Repeat the scoped fixture only through an explicitly authorized compatible test environment. The [portable packaging contract](../.github/packaging.md) and [acceptance matrix](acceptance-matrix.md) describe separate source and package evidence.
