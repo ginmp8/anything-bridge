@@ -105,6 +105,69 @@ def run_runtime_pack_report_fixture() -> None:
         if second.returncode != 0 or second.stdout != first.stdout:
             raise SystemExit("Runtime-pack report output was not deterministic")
 
+        # Synthetic stat metadata makes the named/opened and post-read checks
+        # deterministic without depending on a platform filesystem race.
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import package_runtime_report
+
+        real_fstat = package_runtime_report.os.fstat
+
+        def mocked_stat_failure(target_call: int, **changes: int) -> tuple[int, str, str]:
+            call_count = 0
+
+            def fake_fstat(descriptor: int):
+                nonlocal call_count
+                call_count += 1
+                info = real_fstat(descriptor)
+                if call_count != target_call:
+                    return info
+                fields = {
+                    "st_mode": info.st_mode,
+                    "st_dev": info.st_dev,
+                    "st_ino": info.st_ino,
+                    "st_size": info.st_size,
+                    "st_mtime_ns": info.st_mtime_ns,
+                    "st_ctime_ns": info.st_ctime_ns,
+                }
+                fields.update(changes)
+                return SimpleNamespace(**fields)
+
+            stdout, stderr = StringIO(), StringIO()
+            with patch.object(package_runtime_report.os, "fstat", side_effect=fake_fstat), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                exit_code = package_runtime_report.main([str(root)])
+            return exit_code, stdout.getvalue(), stderr.getvalue()
+
+        synthetic_mtime = 98765432101234567
+        before_read = mocked_stat_failure(3, st_mtime_ns=synthetic_mtime)
+        expected_environment = (
+            f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+            sys.platform,
+        )
+        if before_read[0] != 2 or before_read[1]:
+            raise SystemExit("Runtime-pack report did not reject a named/opened metadata mismatch cleanly")
+        if "AnythingBridge.Cli.runtimeconfig.json" not in before_read[2] or "st_mtime_ns" not in before_read[2]:
+            raise SystemExit("Runtime-pack report mismatch diagnostic omitted the differing stat field")
+        if any(part not in before_read[2] for part in expected_environment):
+            raise SystemExit("Runtime-pack report mismatch diagnostic omitted Python version/platform")
+        if str(root.resolve()) in before_read[2] or str(synthetic_mtime) in before_read[2]:
+            raise SystemExit("Runtime-pack report mismatch diagnostic exposed a path or stat value")
+
+        synthetic_ctime = 87654321098765432
+        after_read = mocked_stat_failure(4, st_ctime_ns=synthetic_ctime)
+        if after_read[0] != 2 or after_read[1] or "changed or exceeded its metadata bound while being read" not in after_read[2]:
+            raise SystemExit("Runtime-pack report did not reject a post-read metadata change cleanly")
+        if str(root.resolve()) in after_read[2] or str(synthetic_ctime) in after_read[2]:
+            raise SystemExit("Runtime-pack report post-read rejection exposed a path or stat value")
+
+        no_tuple_difference = mocked_stat_failure(3, st_mode=0)
+        if (no_tuple_difference[0] != 2 or no_tuple_difference[1]
+                or "no differing tuple fields (other checks failed)" not in no_tuple_difference[2]):
+            raise SystemExit("Runtime-pack report did not describe a failure without tuple differences")
+
         # A repeated JSON field must not silently replace the selected declaration.
         duplicate = json.dumps(dependency_manifest).replace(
             f'"name": "{runtime_target}"', f'"name": "discarded", "name": "{runtime_target}"'

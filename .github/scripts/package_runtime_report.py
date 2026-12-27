@@ -54,7 +54,21 @@ def _read_local_json(directory: Path, filename: str) -> dict:
                 or _file_identity(named) != _file_identity(opened)
                 or opened.st_size > _MAX_METADATA_BYTES
             ):
-                raise ValueError(f"{filename} is not a stable bounded regular file")
+                differing_fields = [
+                    field
+                    for field, named_value, opened_value in zip(
+                        ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"),
+                        _file_identity(named),
+                        _file_identity(opened),
+                    )
+                    if named_value != opened_value
+                ]
+                field_detail = ", ".join(differing_fields) or "no differing tuple fields (other checks failed)"
+                python_version = ".".join(str(part) for part in sys.version_info[:3])
+                raise ValueError(
+                    f"{filename} is not a stable bounded regular file "
+                    f"(differing stat fields: {field_detail}; Python {python_version} on {sys.platform})"
+                )
             payload = stream.read(_MAX_METADATA_BYTES + 1)
             finished = os.fstat(stream.fileno())
     except OSError as error:
