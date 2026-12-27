@@ -3,6 +3,8 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -19,6 +21,179 @@ from package_evidence import (
     write_embedded_evidence,
 )
 from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory, write_file_inventory
+
+
+def run_runtime_pack_report_fixture() -> None:
+    runtime_target = ".NETCoreApp,Version=v10.0/linux-x64"
+    dependency_manifest = {
+        "runtimeTarget": {"name": runtime_target},
+        "targets": {
+            runtime_target: {
+                "AnythingBridge.Cli/0.0.0": {},
+                "Fixture.NuGet/1.2.3": {},
+                "runtimepack.Zed.Runtime.osx-arm64/9.0.0": {},
+                "runtimepack.Alpha.Runtime.linux-x64/10.0.16": {},
+            },
+            ".NETCoreApp,Version=v10.0/other-rid": {
+                "runtimepack.Unselected/99.99.99": {},
+            },
+        },
+        "libraries": {
+            "AnythingBridge.Cli/0.0.0": {"type": "project"},
+            "Fixture.NuGet/1.2.3": {"type": "package"},
+            "runtimepack.Zed.Runtime.osx-arm64/9.0.0": {"type": "runtimepack"},
+            "runtimepack.Alpha.Runtime.linux-x64/10.0.16": {"type": "runtimepack"},
+            "runtimepack.Unselected/99.99.99": {"type": "runtimepack"},
+        },
+    }
+    runtime_config = {
+        "runtimeOptions": {
+            "tfm": "net10.0",
+            "includedFrameworks": [
+                {"name": "Microsoft.NETCore.App", "version": "10.0.16"},
+                {"name": "Microsoft.AspNetCore.App", "version": "10.0.16"},
+            ],
+        },
+    }
+    expected = {
+        "format": "anything-bridge.runtime-pack-report",
+        "schemaVersion": 1,
+        "runtimeTarget": runtime_target,
+        "runtimePacks": [
+            {"name": "runtimepack.Alpha.Runtime.linux-x64", "version": "10.0.16"},
+            {"name": "runtimepack.Zed.Runtime.osx-arm64", "version": "9.0.0"},
+        ],
+        "includedFrameworks": [
+            {"name": "Microsoft.AspNetCore.App", "version": "10.0.16"},
+            {"name": "Microsoft.NETCore.App", "version": "10.0.16"},
+        ],
+        "limitations": [
+            "These unsigned JSON declarations are not signed proof.",
+            "This report is not a full SBOM.",
+            "This report does not establish which runtime is installed.",
+            "Runtime-pack RID and framework version declarations are not cross-validated.",
+            "This report is not a vulnerability or compliance verdict.",
+        ],
+    }
+    report_script = Path(__file__).with_name("package_runtime_report.py")
+
+    def invoke(directory: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(report_script), str(directory)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def write_inputs(directory: Path, manifest: dict, config: dict) -> None:
+        (directory / "AnythingBridge.Cli.deps.json").write_text(
+            json.dumps(manifest), encoding="utf-8"
+        )
+        (directory / "AnythingBridge.Cli.runtimeconfig.json").write_text(
+            json.dumps(config), encoding="utf-8"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="anything-bridge-runtime-report-fixture-") as temporary:
+        root = Path(temporary)
+        write_inputs(root, dependency_manifest, runtime_config)
+        first = invoke(root)
+        if first.returncode != 0:
+            raise SystemExit(f"Runtime-pack report positive fixture failed: {first.stderr.strip()}")
+        if json.loads(first.stdout) != expected:
+            raise SystemExit("Runtime-pack report did not contain only sorted selected runtime packs and frameworks")
+        second = invoke(root)
+        if second.returncode != 0 or second.stdout != first.stdout:
+            raise SystemExit("Runtime-pack report output was not deterministic")
+
+        # A repeated JSON field must not silently replace the selected declaration.
+        duplicate = json.dumps(dependency_manifest).replace(
+            f'"name": "{runtime_target}"', f'"name": "discarded", "name": "{runtime_target}"'
+        )
+        (root / DEPENDENCY_MANIFEST_NAME).write_text(duplicate, encoding="utf-8")
+        ambiguous = invoke(root)
+        if ambiguous.returncode == 0 or ambiguous.stdout:
+            raise SystemExit("Runtime-pack report accepted duplicate selected target metadata")
+
+        for nonfinite in (float("nan"), float("inf"), float("-inf")):
+            invalid_config = json.loads(json.dumps(runtime_config))
+            invalid_config["runtimeOptions"]["configProperties"] = {"invalid": nonfinite}
+            write_inputs(root, dependency_manifest, invalid_config)
+            invalid_number = invoke(root)
+            if invalid_number.returncode != 2 or invalid_number.stdout or "Traceback" in invalid_number.stderr:
+                raise SystemExit("Runtime-pack report accepted nonstandard JSON number")
+
+        # Parser recursion limits vary by interpreter; inject the parser error
+        # rather than rely on a particular nesting threshold or stack size.
+        from contextlib import redirect_stdout, redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        import package_runtime_report
+        write_inputs(root, dependency_manifest, runtime_config)
+        stdout, stderr = StringIO(), StringIO()
+        with patch.object(package_runtime_report.json, "loads", side_effect=RecursionError), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            depth_exit = package_runtime_report.main([str(root)])
+        if depth_exit != 2 or stdout.getvalue() or "Traceback" in stderr.getvalue():
+            raise SystemExit("Runtime-pack report did not handle parser recursion failure cleanly")
+
+        malformed_manifest = json.loads(json.dumps(dependency_manifest))
+        malformed_manifest["targets"][runtime_target].pop("runtimepack.Alpha.Runtime.linux-x64/10.0.16")
+        malformed_manifest["libraries"].pop("runtimepack.Alpha.Runtime.linux-x64/10.0.16")
+        malformed_manifest["targets"][runtime_target]["runtimepack.Broken"] = {}
+        malformed_manifest["libraries"]["runtimepack.Broken"] = {"type": "runtimepack"}
+        write_inputs(root, malformed_manifest, runtime_config)
+        bad_identity = invoke(root)
+        if bad_identity.returncode == 0 or bad_identity.stdout:
+            raise SystemExit("Runtime-pack report accepted a selected runtime pack without an id/version pair")
+
+        missing_type = json.loads(json.dumps(dependency_manifest))
+        del missing_type["libraries"]["runtimepack.Alpha.Runtime.linux-x64/10.0.16"]["type"]
+        write_inputs(root, missing_type, runtime_config)
+        bad_type = invoke(root)
+        if bad_type.returncode == 0 or bad_type.stdout:
+            raise SystemExit("Runtime-pack report accepted missing selected library type metadata")
+
+        missing_target = json.loads(json.dumps(dependency_manifest))
+        missing_target["runtimeTarget"]["name"] = ".NETCoreApp,Version=v10.0/missing-rid"
+        write_inputs(root, missing_target, runtime_config)
+        bad_target = invoke(root)
+        if bad_target.returncode == 0 or bad_target.stdout:
+            raise SystemExit("Runtime-pack report accepted a missing selected target")
+
+        malformed_config = json.loads(json.dumps(runtime_config))
+        malformed_config["runtimeOptions"]["includedFrameworks"][0].pop("version")
+        write_inputs(root, dependency_manifest, malformed_config)
+        bad_framework = invoke(root)
+        if bad_framework.returncode == 0 or bad_framework.stdout:
+            raise SystemExit("Runtime-pack report accepted missing included framework version metadata")
+
+        (root / "AnythingBridge.Cli.deps.json").write_text("{", encoding="utf-8")
+        malformed_json = invoke(root)
+        if malformed_json.returncode == 0 or malformed_json.stdout:
+            raise SystemExit("Runtime-pack report accepted malformed dependency JSON")
+
+        with (root / DEPENDENCY_MANIFEST_NAME).open("wb") as oversized:
+            oversized.truncate(4 * 1024 * 1024 + 1)
+        too_large = invoke(root)
+        if too_large.returncode == 0 or too_large.stdout:
+            raise SystemExit("Runtime-pack report accepted oversized metadata")
+        (root / DEPENDENCY_MANIFEST_NAME).unlink()
+        regular = root / "inert-metadata.json"
+        regular.write_text(json.dumps(dependency_manifest), encoding="utf-8")
+        link = root / DEPENDENCY_MANIFEST_NAME
+        try:
+            link.symlink_to(regular)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            symlink = invoke(root)
+            if symlink.returncode == 0 or symlink.stdout:
+                raise SystemExit("Runtime-pack report accepted a symbolic link")
+            link.unlink()
+        missing_file = invoke(root)
+        if missing_file.returncode == 0 or missing_file.stdout:
+            raise SystemExit("Runtime-pack report accepted a missing dependency JSON file")
+    print("Offline selected runtime-pack report and malformed metadata fixtures passed")
 
 
 def _read_flat_json_members(zipped: zipfile.ZipFile, expected_names: set[str]) -> dict[str, bytes]:
@@ -351,5 +526,6 @@ def run_offline_file_inventory_fixture() -> None:
 
 
 if __name__ == "__main__":
+    run_runtime_pack_report_fixture()
     run_offline_mismatch_fixture()
     run_offline_file_inventory_fixture()
