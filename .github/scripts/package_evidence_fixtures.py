@@ -116,8 +116,6 @@ def run_runtime_pack_report_fixture() -> None:
 
         real_fstat = package_runtime_report.os.fstat
         real_os_lstat = package_runtime_report.os.lstat
-        real_path_lstat = Path.lstat
-
         # Windows Python may expose different ctime values through lstat and
         # fstat for the same stable file. Same-API snapshots remain stable.
         def windows_like_fstat(descriptor: int):
@@ -129,7 +127,10 @@ def run_runtime_pack_report_fixture() -> None:
             return SimpleNamespace(**fields)
 
         def windows_like_lstat(path):
-            info = real_path_lstat(path)
+            # Call the captured raw syscall directly. Delegating through the
+            # captured Path.lstat can reach the patched os.lstat on Python
+            # versions where Path.lstat delegates to os.stat/lstat.
+            info = real_os_lstat(path)
             fields = {name: getattr(info, name) for name in (
                 "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
             )}
@@ -183,7 +184,9 @@ def run_runtime_pack_report_fixture() -> None:
             def fake_path_lstat(path):
                 nonlocal path_lstat_calls
                 path_lstat_calls += 1
-                info = real_path_lstat(path)
+                # Keep this synthetic Path.lstat snapshot independent of the
+                # separately patched os.lstat wrapper below.
+                info = real_os_lstat(path)
                 fields = {name: getattr(info, name) for name in (
                     "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"
                 )}
@@ -245,28 +248,36 @@ def run_runtime_pack_report_fixture() -> None:
             if not rejected or str(root) in diagnostic or "999999999" in diagnostic:
                 raise SystemExit(f"Runtime-pack report did not safely reject Windows {label}")
 
-        def mocked_stat_failure(target_call: int, **changes: int) -> tuple[int, str, str]:
+        def mocked_stat_failure(target_call: int, *, windows: bool = False,
+                                **changes: int) -> tuple[int, str, str]:
             call_count = 0
+
+            def diagnostic_snapshot(info, ctime: int):
+                fields = {name: getattr(info, name) for name in (
+                    "st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns"
+                )}
+                fields["st_ctime_ns"] = ctime
+                return fields
 
             def fake_fstat(descriptor: int):
                 nonlocal call_count
                 call_count += 1
-                info = real_fstat(descriptor)
-                if call_count != target_call:
-                    return info
-                fields = {
-                    "st_mode": info.st_mode,
-                    "st_dev": info.st_dev,
-                    "st_ino": info.st_ino,
-                    "st_size": info.st_size,
-                    "st_mtime_ns": info.st_mtime_ns,
-                    "st_ctime_ns": info.st_ctime_ns,
-                }
-                fields.update(changes)
+                fields = diagnostic_snapshot(real_fstat(descriptor), 101)
+                if call_count == target_call:
+                    fields.update(changes)
                 return SimpleNamespace(**fields)
+
+            def fake_named(path):
+                # Keep forced POSIX and Windows diagnostics independent of the
+                # actual host's cross-API ctime semantics (same-API stable).
+                return SimpleNamespace(**diagnostic_snapshot(
+                    real_os_lstat(path), 202 if windows else 101))
 
             stdout, stderr = StringIO(), StringIO()
             with patch.object(package_runtime_report.os, "fstat", side_effect=fake_fstat), \
+                    patch.object(package_runtime_report.os, "lstat", side_effect=fake_named), \
+                    patch.object(Path, "lstat", autospec=True, side_effect=fake_named), \
+                    patch.object(package_runtime_report, "_is_windows", return_value=windows), \
                     redirect_stdout(stdout), redirect_stderr(stderr):
                 exit_code = package_runtime_report.main([str(root)])
             return exit_code, stdout.getvalue(), stderr.getvalue()
@@ -296,7 +307,11 @@ def run_runtime_pack_report_fixture() -> None:
         no_tuple_difference = mocked_stat_failure(3, st_mode=0)
         if (no_tuple_difference[0] != 2 or no_tuple_difference[1]
                 or "no differing tuple fields (other checks failed)" not in no_tuple_difference[2]):
-            raise SystemExit("Runtime-pack report did not describe a failure without tuple differences")
+            raise SystemExit("Runtime-pack report did not describe POSIX failure without tuple differences")
+        windows_mode_difference = mocked_stat_failure(3, windows=True, st_mode=0)
+        if (windows_mode_difference[0] != 2 or windows_mode_difference[1]
+                or "differing stat fields: st_mode" not in windows_mode_difference[2]):
+            raise SystemExit("Runtime-pack report did not report Windows st_mode tuple difference")
 
         # A repeated JSON field must not silently replace the selected declaration.
         duplicate = json.dumps(dependency_manifest).replace(
