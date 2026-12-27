@@ -470,11 +470,71 @@ internal static class GitHeadProbeTests
             var init = await RunFixtureGitAsync(pin!, root, ["init", "--quiet", "--initial-branch=main", root]);
             check(init.ExitCode == 0, "inert metadata fixture initializes a temporary local repository");
             if (init.ExitCode != 0 || pin is null) return;
+            check(GitRepositoryRoot.TryValidate(root, out _),
+                "unborn branch with absent loose refs validates");
             var first = await RunFixtureGitAsync(pin, root,
                 ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "--allow-empty", "--quiet", "-m", "fixture"]);
             check(first.ExitCode == 0, "inert metadata fixture creates one local commit");
             if (first.ExitCode != 0) return;
+
+            // A loose branch named "tags" is valid even when the separate refs/tags
+            // namespace exists. This proves HEAD validation follows refs/heads/tags.
+            var refsTags = Path.Combine(root, ".git", "refs", "tags");
+            Directory.CreateDirectory(refsTags);
+            var tagsBranch = await RunFixtureGitAsync(pin, root, ["-C", root, "branch", "tags"]);
+            check(tagsBranch.ExitCode == 0, "inert Git fixture creates a valid branch named tags");
+            if (tagsBranch.ExitCode != 0) return;
+            var tagsHead = await RunFixtureGitAsync(pin, root, ["-C", root, "symbolic-ref", "HEAD", "refs/heads/tags"]);
+            check(tagsHead.ExitCode == 0, "inert Git fixture selects refs/heads/tags as HEAD");
+            if (tagsHead.ExitCode != 0) return;
+            check(GitRepositoryRoot.TryValidate(root, out _),
+                "HEAD validation follows refs/heads/tags instead of the sibling refs/tags directory");
+            var packRefs = await RunFixtureGitAsync(pin, root, ["-C", root, "pack-refs", "--all", "--prune"]);
+            check(packRefs.ExitCode == 0 && GitRepositoryRoot.TryValidate(root, out _),
+                "packed branch ref with absent loose ref validates");
+            var nestedBranch = await RunFixtureGitAsync(pin, root, ["-C", root, "branch", "nested/valid"]);
+            check(nestedBranch.ExitCode == 0, "inert Git fixture creates a valid nested branch");
+            if (nestedBranch.ExitCode != 0) return;
+            var nestedHead = await RunFixtureGitAsync(pin, root,
+                ["-C", root, "symbolic-ref", "HEAD", "refs/heads/nested/valid"]);
+            check(nestedHead.ExitCode == 0 && GitRepositoryRoot.TryValidate(root, out _),
+                "nested loose ref beneath refs/heads validates");
+
+            var refsDirectory = Path.Combine(root, ".git", "refs");
+            var refsBackup = Path.Combine(root, ".git", "refs-fixture-backup");
+            Directory.Move(refsDirectory, refsBackup);
+            try
+            {
+                await File.WriteAllTextAsync(refsDirectory, "malformed refs parent");
+                check(!GitRepositoryRoot.TryValidate(root, out _),
+                    "regular file at refs parent is rejected");
+            }
+            finally
+            {
+                File.Delete(refsDirectory);
+                Directory.Move(refsBackup, refsDirectory);
+            }
+
+            var headsDirectory = Path.Combine(root, ".git", "refs", "heads");
+            var blockedRef = Path.Combine(headsDirectory, "blocked");
+            await File.WriteAllTextAsync(blockedRef, new string('0', 40) + "\n");
+            await File.WriteAllTextAsync(Path.Combine(root, ".git", "HEAD"), "ref: refs/heads/blocked/child\n");
+            check(!GitRepositoryRoot.TryValidate(root, out _),
+                "malformed file ancestry beneath refs/heads is rejected");
+            File.Delete(blockedRef);
+
+            if (!OperatingSystem.IsWindows() || CanCreateFileSymlink())
+            {
+                var linkedRef = Path.Combine(headsDirectory, "linked");
+                File.CreateSymbolicLink(linkedRef, Path.Combine(headsDirectory, "tags"));
+                await File.WriteAllTextAsync(Path.Combine(root, ".git", "HEAD"), "ref: refs/heads/linked\n");
+                check(!GitRepositoryRoot.TryValidate(root, out _),
+                    "symlink at the actual refs/heads loose-ref path is rejected");
+                File.Delete(linkedRef);
+            }
+            await File.WriteAllTextAsync(Path.Combine(root, ".git", "HEAD"), "ref: refs/heads/tags\n");
+
             var beforeHead = await File.ReadAllTextAsync(Path.Combine(root, ".git", "HEAD"));
             var indexPath = Path.Combine(root, ".git", "index");
             var beforeIndex = File.Exists(indexPath) ? await HashFileAsync(indexPath) : Array.Empty<byte>();
@@ -551,6 +611,28 @@ internal static class GitHeadProbeTests
                 "metadata operation enforces its separate bounded capture limit");
         }
         finally { DeleteOwnedMetadataFixture(root); }
+    }
+
+    private static bool CanCreateFileSymlink()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "anything-bridge-symlink-probe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var target = Path.Combine(root, "target");
+            var link = Path.Combine(root, "link");
+            File.WriteAllText(target, "x");
+            File.CreateSymbolicLink(link, target);
+            return File.Exists(link);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     // Git for Windows stores loose objects as read-only files; recursive

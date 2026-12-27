@@ -327,6 +327,12 @@ internal static class GitRepositoryRoot
         if ((attributes & FileAttributes.Directory) == 0 || (attributes & FileAttributes.ReparsePoint) != 0)
             return false;
 
+        current = Path.Combine(current, "heads");
+        if (!TryGetAttributes(current, out attributes))
+            return true;
+        if ((attributes & FileAttributes.Directory) == 0 || (attributes & FileAttributes.ReparsePoint) != 0)
+            return false;
+
         for (var index = 0; index < segments.Length; index++)
         {
             current = Path.Combine(current, segments[index]);
