@@ -321,6 +321,27 @@ if (args is ["--reviewed-mcp-tests-only"])
     }
 }
 
+if (args is ["--generated-mcp-stdio-tests-only"])
+{
+    var generatedRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-generated-mcp-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(generatedRoot);
+    var generatedChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.GeneratedMcpStdioTests.RunAsync((condition, description) =>
+        {
+            generatedChecks++;
+            if (!condition) throw new Exception("Failed: " + description);
+        }, generatedRoot);
+        Console.WriteLine($"All {generatedChecks} generated MCP stdio checks passed.");
+        return 0;
+    }
+    finally
+    {
+        Directory.Delete(generatedRoot, recursive: true);
+    }
+}
+
 if (args is ["--reviewed-openapi-tests-only"])
 {
     var reviewedOpenApiRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-reviewed-openapi-" + Guid.NewGuid().ToString("N"));

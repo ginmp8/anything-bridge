@@ -165,9 +165,10 @@ internal static class GeneratedMcpStdio
                 }
             };
 
-            // Standard input/output are reserved for MCP framing by the SDK transport.
+            // Enforce the raw LF-delimited frame limit before the SDK parses JSON-RPC.
+            await using var boundedInput = new BoundedMcpStdioInputStream(Console.OpenStandardInput());
             await using var server = McpServer.Create(
-                new StdioServerTransport(options), options);
+                new StreamServerTransport(boundedInput, Console.OpenStandardOutput(), "generated-mcp-stdio"), options);
             await server.RunAsync(cancellationToken);
         }
         finally

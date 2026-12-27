@@ -107,6 +107,14 @@ anything serve-stdio-generated <gh|dotnet|dotnet-version|git|git-metadata> <inte
 The launcher starts one local SDK stdio process. The CLI consumes its
 credential into a request-authority digest, clears the environment variable
 before server and adapter execution, and does not print the credential.
+Before the MCP SDK parses input, generated stdio accepts at most 64 KiB per
+raw LF-delimited JSON-RPC frame, using the same bounded input stream as the
+reviewed OpenAPI and reference servers. This covers the SDK initialize,
+tools/list, and tools/call exchanges for the generated contracts: every
+generated tool has a closed empty input schema, so callers cannot supply large
+tool arguments. Oversized frames terminate input before parsing; later frames
+are not processed. This transport bound does not change catalog or grant
+semantics.
 The same generated descriptor is exposed only while the chosen exact
 catalog scope is enabled and bound to that digest. An authenticated client
 without the exact binding receives no listed tool and cannot invoke it.

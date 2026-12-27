@@ -126,6 +126,12 @@ internal static class GeneratedMcpStdioTests
                   !GeneratedMcpStdio.IsValidConfiguration("gh", GhA, catalogPath, catalogPath),
                 "generated stdio accepts only a canonical CLI, absolute paths, and distinct local files");
 
+            var oversizedChild = await RunOversizedFrameChildAsync(runtimePin, assembly, catalogPath,
+                grantsPath, root, tokenA, ct);
+            check(oversizedChild.ControlAccepted && oversizedChild.ExitCode == 0 && oversizedChild.StandardOutput.Length == 0 &&
+                  Lines(ghStarts).Length == 0,
+                "generated stdio rejects an oversized raw ping before SDK parsing, ignores a trailing valid frame, and has no adapter effect");
+
             var stderrA = new ConcurrentQueue<string>();
             stderr.Add(stderrA);
             {
@@ -262,7 +268,7 @@ internal static class GeneratedMcpStdioTests
             check(wrongVersionPin.IsError is true && wrongVersionPath.IsError is true && wrongPinRunner.Calls == 0,
                 "wrong version-operation digest and host paths are rejected before process launch");
 
-            check(Lines(launcherCleared).SequenceEqual([GhA, GhB, DotnetId, sdkVersionId]),
+            check(Lines(launcherCleared).SequenceEqual([GhA, GhA, GhB, DotnetId, sdkVersionId]),
                 "every fixture launcher consumes and clears its bearer environment before dispatch");
             if (hasSupportedDotnetHost)
             {
@@ -447,6 +453,65 @@ internal static class GeneratedMcpStdioTests
             StandardErrorLines = line => stderr.Enqueue(line),
             Name = "generated-mcp-" + cli + "-" + id
         });
+    }
+
+    private static async Task<(int ExitCode, bool ControlAccepted, string StandardOutput)> RunOversizedFrameChildAsync(
+        DotnetSdkHostPin runtimePin, string assembly, string catalogPath, string grantsPath,
+        string root, string token, CancellationToken cancellationToken)
+    {
+        var environment = StdioClientTransportOptions.GetDefaultEnvironmentVariables();
+        environment.Remove(GeneratedMcpStdioLauncher.TokenEnvironmentVariable);
+        environment["DOTNET_ROOT"] = Path.GetDirectoryName(runtimePin.ExecutablePath);
+        environment.Add(GeneratedMcpStdioLauncher.TokenEnvironmentVariable, token);
+        var start = new ProcessStartInfo
+        {
+            FileName = runtimePin.ExecutablePath,
+            WorkingDirectory = Path.GetDirectoryName(assembly)!,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        start.ArgumentList.Add(assembly);
+        start.ArgumentList.Add("--generated-mcp-stdio-fixture");
+        start.ArgumentList.Add("gh");
+        start.ArgumentList.Add(GhA);
+        start.ArgumentList.Add(catalogPath);
+        start.ArgumentList.Add(grantsPath);
+        start.ArgumentList.Add(root);
+        start.Environment.Clear();
+        foreach (var (key, value) in environment)
+            start.Environment[key] = value;
+
+        using var process = Process.Start(start)
+            ?? throw new InvalidOperationException("Could not launch the generated stdio raw-frame fixture.");
+        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            await process.StandardInput.WriteAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"inert-frame-probe\",\"version\":\"1\"}}}\n");
+            await process.StandardInput.FlushAsync(cancellationToken);
+            var initialize = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? "";
+            await process.StandardInput.WriteAsync("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+            await process.StandardInput.FlushAsync(cancellationToken);
+            var control = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? "";
+            var accepted = initialize.Contains("\"id\":1", StringComparison.Ordinal) &&
+                           control.Contains("\"id\":2", StringComparison.Ordinal);
+            var oversized = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\",\"params\":{\"padding\":\"" +
+                            new string('x', BoundedMcpStdioInputStream.MaximumFrameBytes) + "\"}}\n";
+            var trailing = "{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"ping\"}\n";
+            await process.StandardInput.WriteAsync((oversized + trailing).AsMemory(), cancellationToken);
+            await process.StandardInput.FlushAsync(cancellationToken);
+            var reply = await process.StandardOutput.ReadLineAsync(cancellationToken) ?? "";
+            process.StandardInput.Close();
+            var tailTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+            _ = await stderrTask;
+            return (process.ExitCode, accepted, reply + await tailTask);
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
     }
 
     private static void VerifyContracts(Action<bool, string> check)
