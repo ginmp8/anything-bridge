@@ -16,6 +16,9 @@ internal static class ReviewedOpenApiTests
     private const string HiddenValue = "fixture-hidden-value-not-a-secret";
     private const string ApiEnvironmentValue = "fixture-process-value-not-a-secret";
 
+    internal static Task RunContractOnlyAsync(Action<bool, string> check, string root) =>
+        VerifyClosedReviewAsync(check, root);
+
     internal static async Task RunAsync(Action<bool, string> check, string testRoot)
     {
         var root = Path.GetFullPath(Path.Combine(testRoot, "reviewed-openapi-" + Guid.NewGuid().ToString("N")));
@@ -41,14 +44,56 @@ internal static class ReviewedOpenApiTests
         var specPath = Path.GetFullPath(Path.Combine(root, "review-spec.json"));
         var contractPath = Path.GetFullPath(Path.Combine(root, "review-contract.json"));
         await File.WriteAllTextAsync(specPath, ValidSpec(), new UTF8Encoding(false));
-        await using var api = new LocalHttpFixture((_, _) => new FixtureResponse(200, "{}"));
-        var origin = $"http://127.0.0.1:{api.Port}/api";
+        var origin = "http://127.0.0.1:18081/api";
         var specBytes = await File.ReadAllBytesAsync(specPath);
         check(OpenApiLocalFiles.TryGetCanonicalPath(specPath, mustExist: true, out var canonicalSpec) && canonicalSpec == specPath,
             "review source path is canonical and local");
+        var fixedLegacy = new OpenApiReviewedContract(1, "reviewed-read-only", "/fixture/spec.json", new string('a', 64),
+            "3.1.0", "Fixture", "1", "read", "Read", "GET", "/items", "http://127.0.0.1:18081",
+            [new OpenApiReviewedParameter("q", "query", "string", false)], ["id"],
+            new OpenApiReviewedShape(["id"], [new OpenApiReviewedProperty("id", "string")]),
+            [new OpenApiReviewedError(404, new OpenApiReviewedShape([], [new OpenApiReviewedProperty("message", "string")]))],
+            DateTimeOffset.Parse("2026-01-02T03:04:05Z"));
+        check(ReviewedOpenApiContractStore.Digest(fixedLegacy) ==
+              "b31171c48a28581d12b926584d6f488a3ad1d92216a12eab28681d87b879428d",
+            "v1 canonical contract and execution-grant hash remain byte-for-byte stable");
         check(ReviewedOpenApiContractStore.TryReview(specPath, specBytes, "readItem", origin, ["id", "label"],
-                  DateTimeOffset.UtcNow, out _),
+                  DateTimeOffset.Parse("2026-01-02T03:04:05Z"), out var legacyContract) &&
+              legacyContract?.Version == 1 &&
+              !Encoding.UTF8.GetString(ReviewedOpenApiContractStore.CanonicalBytes(legacyContract)).Contains("\"enum\"", StringComparison.Ordinal),
             "strict review accepts the selected typed local operation");
+
+        var enumSpec = Mutate(ValidSpec(), node =>
+        {
+            node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["type"] = "string";
+            node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["enum"] =
+                new JsonArray("small", "large");
+        });
+        await File.WriteAllTextAsync(specPath, enumSpec, new UTF8Encoding(false));
+        var enumBytes = await File.ReadAllBytesAsync(specPath);
+        check(ReviewedOpenApiContractStore.TryReview(specPath, enumBytes, "readItem", origin, ["id", "label"],
+                  DateTimeOffset.UtcNow, out var enumContract) && enumContract?.Version == 2 &&
+              enumContract.Parameters.Single(parameter => parameter.Name == "limit").Enum!
+                  .SequenceEqual(["small", "large"]) &&
+              enumContract.InputSchema().GetProperty("properties").GetProperty("limit").GetProperty("enum")
+                  .EnumerateArray().Select(value => value.GetString()).SequenceEqual(["small", "large"]),
+            "review accepts a bounded query string enum in a source-bound v2 contract");
+        check(enumContract is not null && ReviewedSkillGenerator.TryRender(enumContract, out var enumSkill) &&
+              enumSkill.Contains("allowed values: `small`, `large`", StringComparison.Ordinal),
+            "generated Skill documentation lists the exact reviewed enum values");
+        var enumReview = await RunCommandAsync(
+            ["openapi", "review", specPath, "readItem", origin, "id,label", contractPath, "--confirm"]);
+        var currentEnumContract = await ReviewedOpenApiContractStore.ReadCurrentAsync(contractPath);
+        check(enumReview.ExitCode == 0 && currentEnumContract?.Version == 2 &&
+              currentEnumContract.Parameters.Single(parameter => parameter.Name == "limit").Enum!
+                  .SequenceEqual(["small", "large"]),
+            "serialized v2 contract reloads only against the same reviewed source and enum");
+        using (var accepted = JsonDocument.Parse("{\"itemId\":\"item-1\",\"limit\":\"small\"}"))
+        using (var rejected = JsonDocument.Parse("{\"itemId\":\"item-1\",\"limit\":\"other\"}"))
+            check(enumContract is not null && ReviewedOpenApiExecutor.TryReadArguments(enumContract, accepted.RootElement, out _) &&
+                  !ReviewedOpenApiExecutor.TryReadArguments(enumContract, rejected.RootElement, out _),
+                "enum membership accepts reviewed values and rejects out-of-enum input before request construction");
+        await File.WriteAllTextAsync(specPath, ValidSpec(), new UTF8Encoding(false));
 
         var review = await RunCommandAsync(
             ["openapi", "review", specPath, "readItem", origin, "id,label", contractPath, "--confirm"]);
@@ -76,11 +121,11 @@ internal static class ReviewedOpenApiTests
 
         foreach (var badOrigin in new[]
                  {
-                     "http://localhost:" + api.Port,
-                     "http://127.0.0.2:" + api.Port,
+                     "http://localhost:18081",
+                     "http://127.0.0.2:18081",
                      "http://127.0.0.1/api",
-                     "https://127.0.0.1:" + api.Port,
-                     "http://example.invalid:" + api.Port
+                     "https://127.0.0.1:18081",
+                     "http://example.invalid:18081"
                  })
         {
             var denied = await RunCommandAsync(
@@ -101,6 +146,15 @@ internal static class ReviewedOpenApiTests
             (Mutate(ValidSpec(), rootNode => rootNode["paths"]!["/items/{itemId}"]!["get"]!["responses"]!["404"]!.AsObject().Remove("content")), "missing typed error responses"),
             (Mutate(ValidSpec(), rootNode => rootNode["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![0]!["schema"]!["type"] = "object"), "nonscalar request parameters")
         };
+        unsupportedSpecs.AddRange(new[]
+        {
+            (Mutate(ValidSpec(), node => node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["enum"] = new JsonArray("small", "small")), "duplicate enum values"),
+            (Mutate(ValidSpec(), node => node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["enum"] = new JsonArray("small", 3)), "malformed enum values"),
+            (Mutate(ValidSpec(), node => node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["enum"] = new JsonArray(Enumerable.Range(0, 17).Select(value => (JsonNode?)JsonValue.Create("v" + value)).ToArray())), "oversized enum"),
+            (Mutate(ValidSpec(), node => node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["enum"] = new JsonArray("bad\nvalue")), "control character enum value"),
+            (Mutate(ValidSpec(), node => node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![0]!["schema"]!["enum"] = new JsonArray("small")), "path parameter enum"),
+            (Mutate(ValidSpec(), node => node["paths"]!["/items/{itemId}"]!["get"]!["parameters"]![1]!["schema"]!["minimum"] = 1), "unsupported scalar constraints")
+        });
         foreach (var (spec, reason) in unsupportedSpecs)
         {
             await File.WriteAllTextAsync(specPath, spec, new UTF8Encoding(false));

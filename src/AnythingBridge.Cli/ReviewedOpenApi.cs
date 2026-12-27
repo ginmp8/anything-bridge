@@ -11,7 +11,9 @@ using System.Text.Json.Serialization;
 
 namespace AnythingBridge;
 
-internal sealed record OpenApiReviewedParameter(string Name, string In, string Type, bool Required);
+internal sealed record OpenApiReviewedParameter(
+    string Name, string In, string Type, bool Required,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Enum = null);
 internal sealed record OpenApiReviewedProperty(string Name, string Type);
 internal sealed record OpenApiReviewedShape(IReadOnlyList<string> Required, IReadOnlyList<OpenApiReviewedProperty> Properties);
 internal sealed record OpenApiReviewedError(int Status, OpenApiReviewedShape Response);
@@ -41,7 +43,12 @@ internal sealed record OpenApiReviewedContract(
     {
         var properties = new JsonObject();
         foreach (var parameter in Parameters)
-            properties.Add(parameter.Name, new JsonObject { ["type"] = parameter.Type });
+        {
+            var schema = new JsonObject { ["type"] = parameter.Type };
+            if (parameter.Enum is not null)
+                schema["enum"] = new JsonArray(parameter.Enum.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
+            properties.Add(parameter.Name, schema);
+        }
         return JsonSerializer.SerializeToElement(new JsonObject
         {
             ["type"] = "object",
@@ -78,7 +85,8 @@ internal sealed record OpenApiExecutionGrant(
 /// <summary>Strict source-bound OpenAPI projection for one reviewed local GET.</summary>
 internal static class ReviewedOpenApiContractStore
 {
-    internal const int ContractVersion = 1;
+    internal const int ContractVersion = 2;
+    private const int LegacyContractVersion = 1;
     internal const int MaximumContractBytes = 65_536;
     internal const int MaximumInputBytes = 8_192;
     internal const int MaximumResponseBytes = 65_536;
@@ -157,7 +165,7 @@ internal static class ReviewedOpenApiContractStore
                 if (!StringComparer.Ordinal.Equals(id, operationId)) continue;
                 if (!TrySelectResponseFields(response, allowedResponseFields, out var allowedResponse)) return false;
                 selected = new OpenApiReviewedContract(
-                    ContractVersion,
+                    parameters.Any(parameter => parameter.Enum is not null) ? ContractVersion : LegacyContractVersion,
                     "reviewed-read-only",
                     sourcePath,
                     Convert.ToHexString(SHA256.HashData(source.Span)).ToLowerInvariant(),
@@ -230,13 +238,17 @@ internal static class ReviewedOpenApiContractStore
         value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 
     private static bool IsValidStoredContract(OpenApiReviewedContract? contract) =>
-        contract is { Version: ContractVersion, Trust: "reviewed-read-only", Method: "GET" } &&
+        contract is { Version: LegacyContractVersion or ContractVersion, Trust: "reviewed-read-only", Method: "GET" } &&
         contract.SourcePath is { Length: > 0 and <= 32_768 } &&
         IsSha256(contract.SpecSha256) && IsSupportedOpenApiVersion(contract.OpenApiVersion) &&
         contract.ApiTitle is { Length: > 0 and <= 256 } && contract.ApiVersion is { Length: > 0 and <= 256 } &&
         IsValidOperationId(contract.OperationId) && contract.Summary is { Length: > 0 and <= 256 } &&
         contract.Path is { Length: > 0 and <= 256 } && TryNormalizeOrigin(contract.Origin, out _) &&
         contract.Parameters is { Count: <= MaximumParameters } &&
+        (contract.Version == LegacyContractVersion
+            ? contract.Parameters.All(parameter => parameter.Enum is null)
+            : contract.Version == ContractVersion && contract.Parameters.Any(parameter => parameter.Enum is not null) &&
+              contract.Parameters.All(IsValidStoredParameter)) &&
         contract.AllowedResponseFields is { Count: > 0 and <= MaximumProperties } && contract.Response is not null &&
         contract.ErrorResponses is { Count: > 0 and <= 16 } && contract.ReviewedUtc != default &&
         contract.ReviewedUtc.Offset == TimeSpan.Zero;
@@ -263,9 +275,16 @@ internal static class ReviewedOpenApiContractStore
                 !TryGetString(item, "name", out var name) || !IsSafeName(name) || IsSensitiveName(name) ||
                 !names.Add(name) || !TryGetString(item, "in", out var location) ||
                 location is not ("path" or "query") || !item.TryGetProperty("schema", out var schema) ||
-                schema.ValueKind != JsonValueKind.Object || !OnlyProperties(schema, "type") ||
+                schema.ValueKind != JsonValueKind.Object ||
+                !OnlyProperties(schema, "type", "enum") ||
                 !TryGetString(schema, "type", out var type) || !ScalarTypes.Contains(type))
                 return false;
+
+            IReadOnlyList<string>? enumValues = null;
+            if (schema.TryGetProperty("enum", out var enumElement))
+            {
+                if (location != "query" || type != "string" || !TryReadStringEnum(enumElement, out enumValues)) return false;
+            }
 
             var required = false;
             if (item.TryGetProperty("required", out var requiredElement))
@@ -277,13 +296,36 @@ internal static class ReviewedOpenApiContractStore
             {
                 if (!required || !placeholders.Contains(name) || !pathNames.Add(name)) return false;
             }
-            result.Add(new OpenApiReviewedParameter(name, location, type, required));
+            result.Add(new OpenApiReviewedParameter(name, location, type, required, enumValues));
         }
 
         if (!pathNames.SetEquals(placeholders)) return false;
         parameters = result;
         return true;
     }
+
+    private static bool TryReadStringEnum(JsonElement value, out IReadOnlyList<string>? values)
+    {
+        values = null;
+        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() is < 1 or > 16) return false;
+        var result = new List<string>(value.GetArrayLength());
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 and <= 512 } text ||
+                text.Any(char.IsControl) || !seen.Add(text)) return false;
+            result.Add(text);
+        }
+        values = result;
+        return true;
+    }
+
+    private static bool IsValidStoredParameter(OpenApiReviewedParameter parameter) =>
+        parameter is not null && IsSafeName(parameter.Name) && !IsSensitiveName(parameter.Name) &&
+        parameter.In is "path" or "query" && ScalarTypes.Contains(parameter.Type) &&
+        (parameter.Enum is null || parameter.In == "query" && parameter.Type == "string" &&
+         parameter.Enum.Count is >= 1 and <= 16 && parameter.Enum.All(item => item is { Length: > 0 and <= 512 } &&
+             !item.Any(char.IsControl)) && parameter.Enum.Distinct(StringComparer.Ordinal).Count() == parameter.Enum.Count);
 
     private static bool TryReadResponses(
         JsonElement operation,
@@ -901,7 +943,7 @@ internal static class ReviewedOpenApiExecutor
         }
     }
 
-    private static bool TryReadArguments(
+    internal static bool TryReadArguments(
         OpenApiReviewedContract contract, JsonElement root, out Dictionary<string, string> values)
     {
         values = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -932,6 +974,7 @@ internal static class ReviewedOpenApiExecutor
             case "string" when value.ValueKind == JsonValueKind.String:
                 var raw = value.GetString();
                 if (raw is null || raw.Length is 0 or > 512 || raw.Any(char.IsControl)) return false;
+                if (parameter.Enum is not null && !parameter.Enum.Contains(raw, StringComparer.Ordinal)) return false;
                 if (parameter.In == "path" &&
                     (raw.Length > 128 || raw is "." or ".." || raw.Contains('/') || raw.Contains('\\') || raw.Contains('%')))
                     return false;

@@ -17,7 +17,10 @@ should behave.
   bodies, callbacks, and path-level parameter inheritance are unsupported.
 - GET parameters are operation-level `path` or `query` scalars of type
   `string`, `integer`, `number`, or `boolean`. A path parameter must be
-  required and match one path placeholder. Parameter names are unique.
+  required and match one path placeholder. Parameter names are unique. A
+  query string may additionally declare an `enum` of 1–16 distinct strings;
+  each value must be nonempty, at most 512 characters, and contain no control
+  characters. Other parameter constraints and enums are unsupported.
 - The operation declares a `200` JSON object response and at least one
   explicit 4xx or 5xx JSON object response. Schemas must set
   `additionalProperties` to `false`; properties are scalar and use the same
@@ -34,6 +37,12 @@ review time. Common credential and personal-data field names are rejected if
 selected. At dispatch, only allowlisted fields are copied to output; extra
 response properties are discarded. The operator must still inspect the
 meaning of every selected field before granting it.
+
+Contracts without enums retain v1 canonical bytes and grant hashes. A reviewed
+string enum uses additive contract v2, which binds the enum to the source hash
+and reviewed contract digest. MCP advertises the finite choices, and execution
+checks membership before constructing an HTTP request. Review and the separate
+explicit grant are still required.
 
 ## Review, grant, and call
 

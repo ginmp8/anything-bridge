@@ -9,14 +9,18 @@ internal static class ReviewedSkillGenerator
     internal static bool TryRender(OpenApiReviewedContract contract, out string skill)
     {
         skill = string.Empty;
-        if (contract is null || contract.Version != ReviewedOpenApiContractStore.ContractVersion ||
+        if (contract is null || contract.Version is not (1 or ReviewedOpenApiContractStore.ContractVersion) ||
             contract.Trust != "reviewed-read-only" || contract.Method != "GET" ||
             !ReviewedOpenApiContractStore.IsValidOperationId(contract.OperationId) ||
             !IsSafeName(contract.Parameters.Select(item => item.Name)) ||
             !IsSafeName(contract.AllowedResponseFields) ||
             !IsPlainVersion(contract.OpenApiVersion) || !IsPlainVersion(contract.ApiVersion) ||
             contract.Parameters.Any(item => item.In is not ("path" or "query") ||
-                item.Type is not ("string" or "integer" or "number" or "boolean")) ||
+                item.Type is not ("string" or "integer" or "number" or "boolean") ||
+                item.Enum is { Count: < 1 or > 16 } ||
+                item.Enum is not null && (item.In != "query" || item.Type != "string" ||
+                    item.Enum.Any(value => value is not { Length: > 0 and <= 512 } || value.Any(char.IsControl)) ||
+                    item.Enum.Distinct(StringComparer.Ordinal).Count() != item.Enum.Count)) ||
             contract.Response.Properties.Any(item => item.Type is not ("string" or "integer" or "number" or "boolean")) ||
             contract.SpecSha256.Length != 64 || !contract.SpecSha256.All(Uri.IsHexDigit))
             return false;
@@ -51,8 +55,13 @@ internal static class ReviewedSkillGenerator
             builder.AppendLine("- None.");
         else
             foreach (var parameter in contract.Parameters)
+            {
                 builder.Append("- `").Append(parameter.Name).Append("`: ").Append(parameter.Type)
-                    .Append(parameter.Required ? " (required)." : " (optional).").AppendLine();
+                    .Append(parameter.Required ? " (required)" : " (optional)");
+                if (parameter.Enum is not null)
+                    builder.Append("; allowed values: ").Append(string.Join(", ", parameter.Enum.Select(value => "`" + value + "`")));
+                builder.AppendLine(".");
+            }
         builder.AppendLine();
         builder.AppendLine("Allowed response fields:");
         foreach (var field in contract.AllowedResponseFields)
@@ -67,7 +76,7 @@ internal static class ReviewedSkillGenerator
         builder.AppendLine();
         builder.AppendLine("## Reviewed source");
         builder.AppendLine();
-        builder.Append("- Contract format version: `").Append(ReviewedOpenApiContractStore.ContractVersion).AppendLine("`");
+        builder.Append("- Contract format version: `").Append(contract.Version).AppendLine("`");
         builder.Append("- OpenAPI version: `").Append(contract.OpenApiVersion).AppendLine("`");
         builder.Append("- API version: `").Append(contract.ApiVersion).AppendLine("`");
         builder.Append("- Source SHA-256: `").Append(contract.SpecSha256.ToLowerInvariant()).AppendLine("`");

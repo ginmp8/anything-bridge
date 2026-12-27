@@ -414,6 +414,24 @@ if (args is ["--reviewed-openapi-tests-only"])
     }
 }
 
+if (args is ["--reviewed-openapi-contract-tests-only"])
+{
+    var contractRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-openapi-contract-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(contractRoot);
+    var openApiContractChecks = 0;
+    try
+    {
+        await AnythingBridge.Tests.ReviewedOpenApiTests.RunContractOnlyAsync((condition, description) =>
+        {
+            openApiContractChecks++;
+            if (!condition) throw new Exception("Failed: " + description);
+        }, contractRoot);
+        Console.WriteLine($"All {openApiContractChecks} reviewed OpenAPI contract checks passed.");
+        return 0;
+    }
+    finally { Directory.Delete(contractRoot, recursive: true); }
+}
+
 if (args is ["--reviewed-skill-generator-tests-only"])
 {
     var skillRoot = Path.Combine(Path.GetTempPath(), "anything-bridge-reviewed-skill-" + Guid.NewGuid().ToString("N"));
