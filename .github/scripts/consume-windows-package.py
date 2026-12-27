@@ -6,11 +6,11 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import subprocess
 import tempfile
-import zipfile
 
+from windows_package_archive import extract_bounded
+from windows_package_fixtures import run_windows_package_fixtures
 from package_cli_identity import verify_cli_version
 from package_evidence import (
     verify_artifact_binding,
@@ -18,6 +18,8 @@ from package_evidence import (
     verify_embedded_evidence,
 )
 from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory
+
+run_windows_package_fixtures()
 
 
 def fail(message: str) -> None:
@@ -58,17 +60,10 @@ except ValueError as error:
 
 with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temporary:
     extraction_directory = Path(temporary).resolve()
-    with zipfile.ZipFile(archive) as package:
-        for member in package.infolist():
-            member_path = Path(member.filename)
-            if member_path.is_absolute() or ".." in member_path.parts:
-                fail(f"Unsafe archive member path: {member.filename}")
-            if stat.S_ISLNK(member.external_attr >> 16):
-                fail(f"Symbolic links are not accepted in the package: {member.filename}")
-            target = (extraction_directory / member_path).resolve()
-            if not target.is_relative_to(extraction_directory):
-                fail(f"Archive member escapes the extraction directory: {member.filename}")
-        package.extractall(extraction_directory)
+    try:
+        extract_bounded(archive, extraction_directory)
+    except ValueError as error:
+        fail(str(error))
 
     try:
         embedded_evidence = verify_embedded_evidence(extraction_directory, build_sha, "win-x64")
