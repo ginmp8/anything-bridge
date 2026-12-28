@@ -41,6 +41,45 @@ internal static class ProcessWaitBoundedTests
 
     private static async Task VerifyBoundedWaitAsync(Action<bool, string> check)
     {
+        check(RegistryRecoveryTests.IsTransientSignalReadException(new IOException("sharing", unchecked((int)0x80070020)), true) &&
+              RegistryRecoveryTests.IsTransientSignalReadException(new IOException("lock", unchecked((int)0x80070021)), true) &&
+              !RegistryRecoveryTests.IsTransientSignalReadException(new IOException("other", unchecked((int)0x80070005)), true) &&
+              !RegistryRecoveryTests.IsTransientSignalReadException(new IOException("sharing", unchecked((int)0x80070020)), false),
+            "signal reader retries only Windows sharing and lock violations");
+
+        using (var cancelledRead = new CancellationTokenSource())
+        {
+            cancelledRead.Cancel();
+            var observedCancellation = false;
+            try { await RegistryRecoveryTests.ReadSignalAsync("unused-signal-path", cancelledRead.Token); }
+            catch (OperationCanceledException) { observedCancellation = true; }
+            check(observedCancellation, "signal reader observes cancellation before opening a marker");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            var signalRoot = Path.Combine(Path.GetTempPath(), "abridge-signal-read-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(signalRoot);
+            try
+            {
+                var signalPath = Path.Combine(signalRoot, "held.ready");
+                await File.WriteAllTextAsync(signalPath, "complete-marker");
+                var held = new FileStream(signalPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                using var releaseDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var retryObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var read = RegistryRecoveryTests.ReadSignalAsync(signalPath, releaseDeadline.Token,
+                    () => retryObserved.TrySetResult());
+                try
+                {
+                    await retryObserved.Task.WaitAsync(releaseDeadline.Token);
+                    check(!read.IsCompleted, "signal reader remains pending after observing a Windows sharing violation");
+                }
+                finally { held.Dispose(); }
+                check(await read == "complete-marker", "signal reader returns exact complete content after an exclusive Windows marker handle releases");
+            }
+            finally { Directory.Delete(signalRoot, recursive: true); }
+        }
+
         // A fault or cancellation must not wait on an unrelated uncooperative pipe task.
         var stuck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -339,9 +378,6 @@ internal static class ProcessWaitBoundedTests
 
     private static async Task WriteProcessIdAsync(string path)
     {
-        // Readers must not observe a marker while its writer still holds the file
-        // open. On Windows this can raise a sharing violation in the parent or
-        // supervisor; the parent then exits before publishing its own marker.
         var pendingPath = path + ".pending";
         await File.WriteAllTextAsync(pendingPath, Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
         File.Move(pendingPath, path);
@@ -354,7 +390,7 @@ internal static class ProcessWaitBoundedTests
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var contents = await File.ReadAllTextAsync(path, cancellationToken);
+                var contents = await RegistryRecoveryTests.ReadSignalAsync(path, cancellationToken);
                 if (int.TryParse(contents, NumberStyles.None, CultureInfo.InvariantCulture, out var processId) &&
                     processId > 0)
                     return processId;

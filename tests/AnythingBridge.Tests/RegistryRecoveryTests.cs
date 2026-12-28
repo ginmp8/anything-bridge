@@ -100,7 +100,7 @@ internal static class RegistryRecoveryTests
         try
         {
             await WaitForSignalAsync(readyPath, deadline.Token);
-            pendingPath = (await File.ReadAllTextAsync(readyPath, deadline.Token)).Trim();
+            pendingPath = (await ReadSignalAsync(readyPath, deadline.Token)).Trim();
             var pendingIsC = await VerifyPendingCatalogAsync(check, directory, pendingPath, generationC, deadline.Token);
             var live = (await Registry.LoadAsync(directory)).SingleOrDefault();
             var backup = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
@@ -156,7 +156,7 @@ internal static class RegistryRecoveryTests
         try
         {
             await WaitForSignalAsync(readyPath, deadline.Token);
-            pendingPath = (await File.ReadAllTextAsync(readyPath, deadline.Token)).Trim();
+            pendingPath = (await ReadSignalAsync(readyPath, deadline.Token)).Trim();
             var pendingIsC = await VerifyPendingCatalogAsync(check, directory, pendingPath, generationC, deadline.Token);
             var live = (await Registry.LoadAsync(directory)).SingleOrDefault();
             var backup = await ReadCatalogAsync(Path.Combine(directory, "registry.previous.json"));
@@ -247,15 +247,42 @@ internal static class RegistryRecoveryTests
     internal static async Task WriteSignalAsync(string path, string contents, CancellationToken cancellationToken)
     {
         var temporary = path + ".pending";
-        var bytes = System.Text.Encoding.UTF8.GetBytes(contents);
         await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                          bufferSize: 4096, FileOptions.Asynchronous))
         {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(contents);
             await stream.WriteAsync(bytes, cancellationToken);
             await stream.FlushAsync(cancellationToken);
             stream.Flush(flushToDisk: true);
         }
         File.Move(temporary, path);
+    }
+
+    internal static bool IsTransientSignalReadException(IOException exception, bool isWindows)
+    {
+        var code = exception.HResult & 0xffff;
+        return isWindows && (code == 32 || code == 33);
+    }
+
+    internal static async Task<string> ReadSignalAsync(string path, CancellationToken cancellationToken,
+        Action? onTransientSharingError = null)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous);
+                using var reader = new StreamReader(stream);
+                return await reader.ReadToEndAsync(cancellationToken);
+            }
+            catch (IOException exception) when (IsTransientSignalReadException(exception, OperatingSystem.IsWindows()))
+            {
+                onTransientSharingError?.Invoke();
+                await Task.Delay(20, cancellationToken);
+            }
+        }
     }
 
     internal static async Task WaitForSignalAsync(string path, CancellationToken cancellationToken)

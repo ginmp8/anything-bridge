@@ -311,7 +311,7 @@ internal static class RegistryManifestStrictTests
         try
         {
             await RegistryRecoveryTests.WaitForSignalAsync(stageReady, deadline.Token);
-            var stagePath = (await File.ReadAllTextAsync(stageReady, deadline.Token)).Trim();
+            var stagePath = (await RegistryRecoveryTests.ReadSignalAsync(stageReady, deadline.Token)).Trim();
             var stageFullPath = Path.GetFullPath(stagePath);
             var safeStage = Path.GetDirectoryName(stageFullPath) == Path.GetFullPath(directory) &&
                             Path.GetFileName(stageFullPath).StartsWith(".registry-", StringComparison.Ordinal) &&
@@ -321,7 +321,7 @@ internal static class RegistryManifestStrictTests
             writer = StartRegistryFixture("--registry-direct-save-fixture", directory, writerReady,
                 fresh.ExecutablePath, fresh.Sha256);
             await RegistryRecoveryTests.WaitForSignalAsync(writerReady, deadline.Token);
-            check((await File.ReadAllTextAsync(writerReady, deadline.Token)) == "lock-contended" && !writer.HasExited, "independent writer remains blocked while stage owner holds the registry lock");
+            check((await RegistryRecoveryTests.ReadSignalAsync(writerReady, deadline.Token)) == "lock-contended" && !writer.HasExited, "independent writer remains blocked while stage owner holds the registry lock");
 
             exporter = StartRegistryFixture("--registry-export-fixture", directory, exportPath);
             await exporter.WaitForExitAsync(deadline.Token);
