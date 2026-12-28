@@ -368,6 +368,7 @@ anything inventory dotnet-sdks < captured-sdk-list.txt
 anything inventory dotnet-runtimes < captured-runtime-list.txt
 anything inventory dotnet-packages < captured-packages-v1.json
 anything inventory git-status < git-status-porcelain-v1-z.bin
+anything inventory git-log < git-log-tformat-z.bin
 ```
 
 The OpenAPI inventory includes only supported GET metadata and always requires
@@ -389,6 +390,11 @@ The passive Git status inventory parses supplied bytes from
 `git status --porcelain=v1 -z`; it does not invoke Git or inspect repository
 paths. See the [Git status inventory guide](docs/git-status-inventory.md) for
 limits, exit codes, and a real capture pipeline.
+
+The passive Git log inventory parses supplied bytes from the exact bounded
+`git log --no-color --no-decorate --encoding=UTF-8 -z --format=tformat:%H%x00%P%x00%ct%x00%s` format; it does not invoke Git or
+inspect repository paths. See the [Git log inventory guide](docs/git-log-inventory.md)
+for timestamp semantics, bounds, and evidence limits.
 
 ### Reviewed loopback OpenAPI GET
 

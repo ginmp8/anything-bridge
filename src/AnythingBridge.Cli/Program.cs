@@ -367,7 +367,46 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status < input | inventory github-metadata-descriptor";
+        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status|git-log < input | inventory github-metadata-descriptor";
+
+        internal static async Task<int> RunOfflineGitLogAsync(Stream input, TextWriter output, TextWriter error)
+        {
+            var buffer = new byte[GitLogInventory.MaximumInputBytes + 1];
+            var count = 0;
+            try
+            {
+                while (count < buffer.Length)
+                {
+                    var read = await input.ReadAsync(buffer.AsMemory(count, buffer.Length - count));
+                    if (read == 0) break;
+                    count += read;
+                }
+            }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Git log inventory input could not be read.");
+                return 1;
+            }
+            if (count > GitLogInventory.MaximumInputBytes)
+            {
+                await error.WriteLineAsync("Git log inventory input exceeds the size limit.");
+                return 2;
+            }
+            string json;
+            try { json = GitLogInventory.ParseTformatZ(buffer.AsSpan(0, count)).ToJson(); }
+            catch (FormatException)
+            {
+                await error.WriteLineAsync("Invalid Git log inventory input.");
+                return 2;
+            }
+            try { await output.WriteLineAsync(json); }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Git log inventory output could not be written.");
+                return 1;
+            }
+            return 0;
+        }
 
         internal static async Task<int> RunOfflineGitStatusAsync(Stream input, TextWriter output, TextWriter error)
         {
@@ -420,9 +459,11 @@ namespace AnythingBridge
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
         {
-            if (kind == "git-status")
+            if (kind is "git-status" or "git-log")
             {
-                await error.WriteLineAsync("Git status inventory requires raw byte input; text input is not accepted.");
+                await error.WriteLineAsync(kind == "git-status"
+                    ? "Git status inventory requires raw byte input; text input is not accepted."
+                    : "Git log inventory requires raw byte input; text input is not accepted.");
                 return 2;
             }
 
@@ -572,11 +613,11 @@ namespace AnythingBridge
             PortableInventoryManifestCommands.RunAsync(args, output, error);
 
         public static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error) =>
-            args is ["inventory", "git-status"]
+            args is ["inventory", "git-status" or "git-log"]
                 ? RunAsync(args, Console.OpenStandardInput(), Console.IsInputRedirected, output, error)
                 : RunAsync(args, Console.In, Console.IsInputRedirected, output, error);
 
-        // Text-only offline inventory dispatch. git-status requires raw bytes and
+        // Text-only offline inventory dispatch. Git formats require raw bytes and
         // is rejected here instead of decoding/re-encoding input lossily.
         internal static Task<int> RunAsync(
             string[] args,
@@ -586,7 +627,7 @@ namespace AnythingBridge
             TextWriter error) =>
             RunAsync(args, input, inputIsRedirected, rawInput: null, output, error);
 
-        // Byte-stream offline inventory dispatch for git-status so invalid UTF-8
+        // Byte-stream offline inventory dispatch for Git formats so invalid UTF-8
         // and exact byte framing reach the parser without text conversion.
         internal static async Task<int> RunAsync(
             string[] args,
@@ -595,7 +636,7 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
-            if (args is not ["inventory", "git-status"])
+            if (args is not ["inventory", "git-status" or "git-log"])
             {
                 await error.WriteLineAsync(InventoryUsage);
                 return 2;
@@ -612,7 +653,7 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
-            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status"])
+            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status" or "git-log"])
             {
                 if (!inputIsRedirected)
                 {
@@ -620,15 +661,19 @@ namespace AnythingBridge
                     return 2;
                 }
 
-                if (args[1] == "git-status")
+                if (args[1] is "git-status" or "git-log")
                 {
                     if (rawInput is null)
                     {
-                        await error.WriteLineAsync("Git status inventory requires raw byte input; text input is not accepted.");
+                        await error.WriteLineAsync(args[1] == "git-status"
+                            ? "Git status inventory requires raw byte input; text input is not accepted."
+                            : "Git log inventory requires raw byte input; text input is not accepted.");
                         return 2;
                     }
 
-                    return await RunOfflineGitStatusAsync(rawInput, output, error);
+                    return args[1] == "git-status"
+                        ? await RunOfflineGitStatusAsync(rawInput, output, error)
+                        : await RunOfflineGitLogAsync(rawInput, output, error);
                 }
 
                 return await RunOfflineInventoryAsync(args[1], input, output, error);
