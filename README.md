@@ -367,6 +367,7 @@ anything inventory openapi < reviewed-openapi.json
 anything inventory dotnet-sdks < captured-sdk-list.txt
 anything inventory dotnet-runtimes < captured-runtime-list.txt
 anything inventory dotnet-packages < captured-packages-v1.json
+anything inventory dotnet-trx < reviewed-results.trx
 anything inventory git-status < git-status-porcelain-v1-z.bin
 anything inventory git-log < git-log-tformat-z.bin
 ```
@@ -385,6 +386,13 @@ The package inventory accepts a bounded version 1 JSON capture produced with
 It consumes decoded text through the host's standard input reader and measures
 the resulting string as UTF-8 bytes; it does not validate the original stdin
 byte sequence as strict UTF-8.
+
+To opt in, redirect a single TeamTest 2010 TRX report to `dotnet-trx`.
+The command never searches for reports or runs tests. It accepts up to 1 MiB
+of decoded text measured as UTF-8 and 64 XML levels including the root.
+JSON contains only the recognized `ResultSummary` outcome and declared
+`Counters`. These values alone cannot prove which tests ran or passed.
+Invalid input exits with code 2 and leaves stdout empty.
 
 The passive Git status inventory parses supplied bytes from
 `git status --porcelain=v1 -z`; it does not invoke Git or inspect repository

@@ -55,7 +55,7 @@ internal static class InventoryHelpTests
 
     private static readonly string[] Kinds =
     [
-        "openapi", "dotnet-sdks", "dotnet-runtimes", "dotnet-packages", "git-status", "git-log", "git-numstat",
+        "openapi", "dotnet-sdks", "dotnet-runtimes", "dotnet-packages", "dotnet-trx", "git-status", "git-log", "git-numstat",
         "github-metadata-descriptor"
     ];
 

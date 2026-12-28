@@ -63,6 +63,18 @@ if (args is ["--dotnet-packages-inventory-tests-only"])
     return 0;
 }
 
+if (args is ["--dotnet-trx-inventory-tests-only"])
+{
+    var trxChecks = 0;
+    await AnythingBridge.Tests.DotnetTrxInventoryTests.RunAsync((condition, description) =>
+    {
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+        trxChecks++;
+    });
+    Console.WriteLine($"All {trxChecks} .NET test receipt inventory checks passed.");
+    return 0;
+}
+
 if (args is ["--inventory-help-tests-only"])
 {
     var inventoryHelpChecks = 0;
@@ -1320,6 +1332,7 @@ try
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetRuntimeInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.DotnetPackagesInventoryTests.RunAsync(Check);
+    await AnythingBridge.Tests.DotnetTrxInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitStatusInventoryTests.RunAsync(Check);

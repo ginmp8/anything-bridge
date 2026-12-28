@@ -367,7 +367,7 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory --help | <openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status|git-log|git-numstat|github-metadata-descriptor> [--help]";
+        private const string InventoryUsage = "Usage: anything inventory --help | <openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|dotnet-trx|git-status|git-log|git-numstat|github-metadata-descriptor> [--help]";
 
         private static readonly IReadOnlyDictionary<string, string> InventoryHelp = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -375,6 +375,7 @@ namespace AnythingBridge
             ["dotnet-sdks"] = "Reads text captured from `dotnet --list-sdks` (maximum 16,384 characters and 64 entries); each non-empty line is `<version> [<absolute-base-path>]`.",
             ["dotnet-runtimes"] = "Reads text captured from `dotnet --list-runtimes` (maximum 16,384 characters and 64 entries); each non-empty line is `<framework> <version> [<absolute-runtime-path>]`.",
             ["dotnet-packages"] = "Reads JSON captured from `dotnet package list --include-transitive --format json --output-version 1` (maximum 1 MiB; 128 projects, 64 frameworks per project, 10,000 packages). Only the unfiltered version 1 report is accepted.",
+            ["dotnet-trx"] = "Reads explicitly supplied raw TRX XML from stdin (maximum 1 MiB UTF-8 and 64 XML levels); emits only ResultSummary outcome and declared Counters. Does not run .NET or expose test names, paths, messages, traces, or attachments.",
             ["git-status"] = "Reads raw bytes from `git status --porcelain=v1 -z` (maximum 1 MiB, 4,096 records, 16 KiB per UTF-8 path). Requires redirected stdin; text input is not accepted.",
             ["git-log"] = "Reads raw bytes from `git log --no-color --no-decorate --encoding=UTF-8 -z --format='tformat:%H%x00%P%x00%ct%x00%s'` (maximum 1 MiB, 4,096 records, 2 parents, 16 KiB per UTF-8 subject). Requires redirected stdin; text input is not accepted.",
             ["git-numstat"] = "Reads raw bytes from `git diff --numstat -z` (maximum 1 MiB, 4,096 records, 16 KiB per UTF-8 path). Requires redirected stdin; text input is not accepted. Binary counts are null; paired paths preserve old and new names without identifying rename versus copy.",
@@ -386,7 +387,7 @@ namespace AnythingBridge
             if (args is ["inventory", "--help"])
             {
                 await output.WriteLineAsync("Usage: anything inventory <kind> [--help]");
-                await output.WriteLineAsync("Kinds: openapi, dotnet-sdks, dotnet-runtimes, dotnet-packages, git-status, git-log, git-numstat, github-metadata-descriptor");
+                await output.WriteLineAsync("Kinds: openapi, dotnet-sdks, dotnet-runtimes, dotnet-packages, dotnet-trx, git-status, git-log, git-numstat, github-metadata-descriptor");
                 await output.WriteLineAsync("Input modes: OpenAPI and .NET captures use text stdin; Git status, log, and numstat use raw byte stdin. The descriptor takes no input.");
                 return 0;
             }
@@ -544,9 +545,12 @@ namespace AnythingBridge
                 return 2;
             }
 
-            if (kind == "dotnet-packages")
+            if (kind is "dotnet-packages" or "dotnet-trx")
             {
-                var buffer = new char[DotnetPackagesInventory.MaximumInputBytes + 1];
+                var isTrx = kind == "dotnet-trx";
+                var label = isTrx ? "Test receipt" : "Package";
+                var limit = isTrx ? DotnetTrxInventory.MaximumInputCharacters : DotnetPackagesInventory.MaximumInputBytes;
+                var buffer = new char[limit + 1];
                 var count = 0;
                 try
                 {
@@ -559,32 +563,37 @@ namespace AnythingBridge
                 }
                 catch (IOException)
                 {
-                    await error.WriteLineAsync("Package inventory input could not be read.");
+                    await error.WriteLineAsync($"{label} inventory input could not be read.");
                     return 1;
                 }
-                if (count > DotnetPackagesInventory.MaximumInputBytes)
+                if (count > limit)
                 {
-                    await error.WriteLineAsync("Package inventory input exceeds the size limit.");
+                    await error.WriteLineAsync($"{label} inventory input exceeds the size limit.");
                     return 2;
                 }
                 try
                 {
-                    await output.WriteLineAsync(DotnetPackagesInventory.Parse(new string(buffer, 0, count)).ToJson());
+                    var capture = new string(buffer, 0, count);
+                    await output.WriteLineAsync(isTrx
+                        ? DotnetTrxInventory.Parse(capture).ToJson()
+                        : DotnetPackagesInventory.Parse(capture).ToJson());
                     return 0;
                 }
                 catch (FormatException)
                 {
-                    await error.WriteLineAsync("Invalid .NET package inventory input.");
+                    await error.WriteLineAsync(isTrx
+                        ? "Invalid .NET test receipt inventory input."
+                        : "Invalid .NET package inventory input.");
                     return 2;
                 }
                 catch (IOException)
                 {
-                    await error.WriteLineAsync("Package inventory output could not be written.");
+                    await error.WriteLineAsync($"{label} inventory output could not be written.");
                     return 1;
                 }
             }
 
-            if (kind is not ("openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages"))
+            if (kind is not ("openapi" or "dotnet-sdks" or "dotnet-runtimes"))
             {
                 await error.WriteLineAsync(InventoryUsage);
                 return 2;
@@ -738,7 +747,7 @@ namespace AnythingBridge
                 return 2;
             }
 
-            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status" or "git-log" or "git-numstat"])
+            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "dotnet-trx" or "git-status" or "git-log" or "git-numstat"])
             {
                 if (!inputIsRedirected)
                 {
