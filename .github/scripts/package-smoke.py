@@ -12,11 +12,13 @@ from package_evidence_fixtures import run_offline_file_inventory_fixture, run_of
 from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory, write_file_inventory
 from package_cli_identity import verify_cli_version
 from package_cli_identity_fixtures import run_identity_fixtures
+from package_dotnet_inventory_witness import run_dotnet_inventory_fixtures, run_dotnet_inventory_witness
 
 run_identity_fixtures()
 run_offline_mismatch_fixture()
 run_offline_file_inventory_fixture()
 run_runtime_pack_report_fixture()
+run_dotnet_inventory_fixtures()
 
 project = Path("src/AnythingBridge.Cli")
 rid = subprocess.check_output(
@@ -69,6 +71,7 @@ with tempfile.TemporaryDirectory() as temporary:
     if not help_text.startswith("Usage: anything "):
         raise SystemExit("Unexpected CLI help")
     verify_cli_version(cli, commit)
+    run_dotnet_inventory_witness(cli)
 
     with archive.open("rb") as stream:
         checksum = hashlib.sha256()
