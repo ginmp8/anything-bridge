@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -130,7 +131,8 @@ internal static class StreamableHttpSdkIntegrationTests
                         "revoked A's existing SDK client gets real HTTP 401 for list and call without dispatch");
 
                     var stillAuthorizedTools = await clientB.ListToolsAsync(cancellationToken: token);
-                    var stillAuthorizedB = await clientB.CallToolAsync(ScopedStdio.ToolName, cancellationToken: token);
+                    var stillAuthorizedB = await CallAfterPostAdmissionAsync(clientB, token,
+                        expectedDispatches: 3, () => Volatile.Read(ref dispatches));
                     check(HasFixedReadOnlyTool(stillAuthorizedTools) && IsMarker(stillAuthorizedB, "dispatch-04") &&
                           Volatile.Read(ref dispatches) == 4 && handlerB.StatusCount(HttpStatusCode.Unauthorized) == 0,
                         "B retains its tool and completes exactly one fresh dispatch after A is revoked");
@@ -217,6 +219,23 @@ internal static class StreamableHttpSdkIntegrationTests
             return exception.StatusCode == expected && handler.StatusCount(expected) == before + 1;
         }
         return false;
+    }
+
+    private static async Task<CallToolResult> CallAfterPostAdmissionAsync(McpClient client,
+        CancellationToken token, int expectedDispatches, Func<int> dispatchCount)
+    {
+        var wait = Stopwatch.StartNew();
+        while (true)
+        {
+            try { return await client.CallToolAsync(ScopedStdio.ToolName, cancellationToken: token); }
+            catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests &&
+                wait.Elapsed < TimeSpan.FromSeconds(3))
+            {
+                if (dispatchCount() != expectedDispatches)
+                    throw new InvalidOperationException("HTTP 429 followed an unexpected synthetic dispatch.", error);
+                await Task.Delay(25, token);
+            }
+        }
     }
 
     private static async Task WriteGrantsAsync(string path, params (string Id, string Token)[] clients)
