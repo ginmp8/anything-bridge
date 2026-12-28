@@ -604,6 +604,9 @@ def run_linux_package_fixtures() -> None:
             raise SystemExit("Symbolic-link target was accepted")
         wrong_mode = root / "not-private"
         wrong_mode.mkdir(mode=0o755)
+        wrong_mode.chmod(0o755)
+        if stat.S_IMODE(wrong_mode.stat().st_mode) != 0o755:
+            raise SystemExit("Non-private target parent fixture requires mode 0755")
         try:
             stage_package(artifacts, COMMIT, wrong_mode / "target")
         except ValueError:
