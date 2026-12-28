@@ -15,6 +15,8 @@ from macos_package_arch import runtime_identifier
 from package_checksum import verify_checksum
 from package_runtime_config import verify_runtime_config
 from package_cli_identity import verify_cli_version
+from package_trx_acceptance import verify_packaged_trx
+from package_trx_acceptance_fixtures import run_package_trx_acceptance_fixtures
 from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory
 from package_evidence import (
     verify_artifact_binding,
@@ -24,6 +26,7 @@ from package_evidence import (
 
 
 def main() -> None:
+    run_package_trx_acceptance_fixtures()
     from macos_package_fixtures import run_macos_package_fixtures
 
     run_macos_package_fixtures()
@@ -87,7 +90,8 @@ def main() -> None:
         if not result.stdout.startswith("Usage: anything "):
             raise SystemExit(f"Packaged CLI returned unexpected --help output: {result.stdout}")
         verify_cli_version(executable, build_sha, env={"PATH": os.defpath, "HOME": str(extraction_directory / "no-home"), "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
-    print(f"Downloaded native macOS {rid} package passed checksum, evidence, bounded extraction, runtime configuration, file inventory, and offline --help and exact build identity checks")
+        verify_packaged_trx(executable)
+    print(f"Downloaded native macOS {rid} package passed checksum, evidence, bounded extraction, runtime configuration, file inventory, offline --help, exact build identity, and positive and negative TRX checks")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ from package_evidence import (
 from linux_package_fixtures import run_linux_package_fixtures
 from package_checksum import verify_checksum
 from package_runtime_config import verify_runtime_config
+from package_trx_acceptance import verify_packaged_trx
+from package_trx_acceptance_fixtures import run_package_trx_acceptance_fixtures
 
 
 def fail(message: str) -> None:
@@ -25,6 +27,7 @@ def fail(message: str) -> None:
 
 
 def main() -> None:
+    run_package_trx_acceptance_fixtures()
     run_linux_package_fixtures()
     parser = argparse.ArgumentParser()
     parser.add_argument("artifact_directory", type=Path)
@@ -84,8 +87,9 @@ def main() -> None:
         if not result.stdout.startswith("Usage: anything "):
             fail(f"Packaged CLI returned unexpected --help output: {result.stdout}")
         verify_cli_version(executable, build_sha, env={"PATH": os.defpath, "HOME": str(extraction_directory / "no-home"), "DOTNET_CLI_TELEMETRY_OPTOUT": "1"})
+        verify_packaged_trx(executable)
 
-    print("Downloaded Linux x64 package passed checksum, metadata, embedded evidence, bounded extraction, self-contained runtime configuration, file inventory, and offline --help and exact build identity checks")
+    print("Downloaded Linux x64 package passed checksum, metadata, embedded evidence, bounded extraction, self-contained runtime configuration, file inventory, offline --help, exact build identity, and positive and negative TRX checks")
 
 
 if __name__ == "__main__":

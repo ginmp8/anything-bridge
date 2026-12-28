@@ -18,8 +18,11 @@ from package_evidence import (
     verify_embedded_evidence,
 )
 from package_file_inventory import FILE_INVENTORY_NAME, verify_file_inventory
+from package_trx_acceptance import verify_packaged_trx
+from package_trx_acceptance_fixtures import run_package_trx_acceptance_fixtures
 
 run_windows_package_fixtures()
+run_package_trx_acceptance_fixtures()
 
 
 def fail(message: str) -> None:
@@ -93,5 +96,6 @@ with tempfile.TemporaryDirectory(prefix=f"anything-bridge-{build_sha}-") as temp
     if not result.stdout.startswith("Usage: anything "):
         fail(f"Packaged CLI returned unexpected --help output: {result.stdout}")
     verify_cli_version(executable, build_sha)
+    verify_packaged_trx(executable)
 
-print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extracted file inventory, and offline --help and exact build identity smoke checks")
+print("Downloaded Windows x64 package passed checksum, metadata, dependency inventory, extracted file inventory, offline --help, exact build identity, and positive and negative TRX checks")
