@@ -83,6 +83,7 @@ internal static class GitNumstatInventoryTests
         try { _ = GitNumstatInventory.ParseNumstatZ(Encoding.UTF8.GetBytes($"0\t0\t{longPath}x\0")); }
         catch (FormatException) { tooLongPath = true; }
         check(tooLongPath, "path bytes above the limit are rejected");
+        CheckOwnedFixtureCleanup(check);
         await CheckActualCopyCaptureAsync(check);
         var oversized = false;
         try { _ = GitNumstatInventory.ParseNumstatZ(new byte[GitNumstatInventory.MaximumInputBytes + 1]); }
@@ -139,7 +140,47 @@ internal static class GitNumstatInventoryTests
                   parsed.Entries.All(e => e.OldPath == "source.txt"),
                 "Git -C --find-copies-harder witness accepts one reused source with two destinations");
         }
-        finally { Directory.Delete(root, recursive: true); }
+        finally { OwnedGitFixtureCleanup.Delete(root); }
+    }
+
+    private static void CheckOwnedFixtureCleanup(Action<bool, string> check)
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "anything-git-cleanup-" + Guid.NewGuid().ToString("N"));
+        var owned = Path.Combine(parent, "owned");
+        var external = Path.Combine(parent, "external");
+        Directory.CreateDirectory(Path.Combine(owned, "nested"));
+        Directory.CreateDirectory(external);
+        var ownedFile = Path.Combine(owned, "nested", "readonly-object");
+        var externalFile = Path.Combine(external, "keep");
+        File.WriteAllText(ownedFile, "owned");
+        File.WriteAllText(externalFile, "external");
+        var linkedDirectory = Path.Combine(owned, "external-link");
+        var linkCreated = false;
+        try
+        {
+            try
+            {
+                Directory.CreateSymbolicLink(linkedDirectory, external);
+                linkCreated = true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // Link creation can be unavailable to the current account.
+            }
+
+            File.SetAttributes(ownedFile, File.GetAttributes(ownedFile) | FileAttributes.ReadOnly);
+            OwnedGitFixtureCleanup.Delete(owned);
+            check(!Directory.Exists(owned), "owned fixture cleanup removes nested read-only files");
+            if (linkCreated)
+                check(File.Exists(externalFile), "owned fixture cleanup does not traverse directory links");
+            else
+                Console.WriteLine("Owned Git fixture directory-link check skipped: symbolic link creation unavailable.");
+        }
+        finally
+        {
+            if (Directory.Exists(owned)) OwnedGitFixtureCleanup.Delete(owned);
+            if (Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
+        }
     }
 
     private sealed class ThrowingReadStream : MemoryStream
