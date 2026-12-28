@@ -39,6 +39,18 @@ if (args is ["--git-log-inventory-tests-only"])
     return 0;
 }
 
+if (args is ["--git-numstat-inventory-tests-only"])
+{
+    var numstatChecks = 0;
+    await AnythingBridge.Tests.GitNumstatInventoryTests.RunAsync((condition, description) =>
+    {
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+        numstatChecks++;
+    });
+    Console.WriteLine($"All {numstatChecks} Git numstat inventory checks passed.");
+    return 0;
+}
+
 if (args is ["--dotnet-packages-inventory-tests-only"])
 {
     var packageChecks = 0;
@@ -1312,6 +1324,7 @@ try
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitStatusInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.GitLogInventoryTests.RunAsync(Check);
+    await AnythingBridge.Tests.GitNumstatInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.NotificationAdapterTests.RunAsync(Check, root);
     await AnythingBridge.Tests.ReviewedOpenApiTests.RunAsync(Check, root);
     await AnythingBridge.Tests.McpReferenceImportTests.RunAsync(Check, root);

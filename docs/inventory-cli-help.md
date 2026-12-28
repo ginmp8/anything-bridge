@@ -5,11 +5,12 @@ The inventory help is available without supplying a capture:
 ```sh
 anything inventory --help
 anything inventory git-status --help
+anything inventory git-numstat --help
 anything inventory dotnet-packages --help
 ```
 
 The scoped form works for `openapi`, `dotnet-sdks`, `dotnet-runtimes`,
-`dotnet-packages`, `git-status`, `git-log`, and
+`dotnet-packages`, `git-status`, `git-log`, `git-numstat`, and
 `github-metadata-descriptor`. Help exits successfully and does not read stdin,
 invoke a tool, inspect capture files, write state, access the network, or grant
 execution. Unknown kinds and extra arguments return exit code 2.
@@ -29,6 +30,7 @@ or redirect its output:
 | `dotnet-packages` | JSON from `dotnet package list --include-transitive --format json --output-version 1`; only the unfiltered report with `version: 1` and `parameters: "--include-transitive"` is accepted | 1 MiB; 128 projects; 64 frameworks per project; 10,000 packages |
 | `git-status` | Raw `git status --porcelain=v1 -z` bytes | 1 MiB; 4,096 records; 16 KiB per UTF-8 path |
 | `git-log` | Raw bytes from `git log --no-color --no-decorate --encoding=UTF-8 -z --format='tformat:%H%x00%P%x00%ct%x00%s'` | 1 MiB; 4,096 records; 2 parents; 16 KiB per UTF-8 subject |
+| `git-numstat` | Raw bytes from `git diff --numstat -z` | 1 MiB; up to 4,096 records; up to 16 KiB per UTF-8 path |
 | `github-metadata-descriptor` | No input | Fixed descriptor output |
 
 Example text and binary captures:
@@ -39,11 +41,20 @@ dotnet package list --include-transitive --format json --output-version 1 | anyt
 git -C "$repo" status --porcelain=v1 -z --ignored=traditional | anything inventory git-status
 git log --no-color --no-decorate --encoding=UTF-8 -z --format='tformat:%H%x00%P%x00%ct%x00%s' > git-log.bin
 anything inventory git-log < git-log.bin
+git diff --numstat -z > git-numstat.bin
+anything inventory git-numstat < git-numstat.bin
 anything inventory github-metadata-descriptor
 ```
 
-Git status and log require redirected stdin. Their parsers reject malformed or
-truncated framing, invalid UTF-8, and over-limit data. The .NET parsers accept
+Git status, log, and numstat require redirected stdin. Their parsers reject malformed or
+truncated framing, invalid UTF-8, and over-limit data. Numstat preserves record order.
+Its summary includes a checked total entry count and checked line totals for text
+records; binary records have null line counts and are counted explicitly. Paired paths
+preserve old and new names but do not identify whether Git classified the change as a
+rename or copy. Path uniqueness applies to destinations: an old source path may recur
+for multiple copy destinations or also appear as another record's destination. A paired
+record with identical old and new paths is rejected. Summary line totals cover text
+records only. The .NET parsers accept
 only the documented capture shapes and bounds above. All modes describe
 supplied evidence only; inventory output does not establish completeness or
 authorize later command execution.

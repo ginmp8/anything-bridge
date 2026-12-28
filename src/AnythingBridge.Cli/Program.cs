@@ -367,7 +367,7 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory --help | <openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status|git-log|github-metadata-descriptor> [--help]";
+        private const string InventoryUsage = "Usage: anything inventory --help | <openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status|git-log|git-numstat|github-metadata-descriptor> [--help]";
 
         private static readonly IReadOnlyDictionary<string, string> InventoryHelp = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -377,6 +377,7 @@ namespace AnythingBridge
             ["dotnet-packages"] = "Reads JSON captured from `dotnet package list --include-transitive --format json --output-version 1` (maximum 1 MiB; 128 projects, 64 frameworks per project, 10,000 packages). Only the unfiltered version 1 report is accepted.",
             ["git-status"] = "Reads raw bytes from `git status --porcelain=v1 -z` (maximum 1 MiB, 4,096 records, 16 KiB per UTF-8 path). Requires redirected stdin; text input is not accepted.",
             ["git-log"] = "Reads raw bytes from `git log --no-color --no-decorate --encoding=UTF-8 -z --format='tformat:%H%x00%P%x00%ct%x00%s'` (maximum 1 MiB, 4,096 records, 2 parents, 16 KiB per UTF-8 subject). Requires redirected stdin; text input is not accepted.",
+            ["git-numstat"] = "Reads raw bytes from `git diff --numstat -z` (maximum 1 MiB, 4,096 records, 16 KiB per UTF-8 path). Requires redirected stdin; text input is not accepted. Binary counts are null; paired paths preserve old and new names without identifying rename versus copy.",
             ["github-metadata-descriptor"] = "Writes the fixed passive GitHub metadata descriptor. Takes no input and reads no files."
         };
 
@@ -385,8 +386,8 @@ namespace AnythingBridge
             if (args is ["inventory", "--help"])
             {
                 await output.WriteLineAsync("Usage: anything inventory <kind> [--help]");
-                await output.WriteLineAsync("Kinds: openapi, dotnet-sdks, dotnet-runtimes, dotnet-packages, git-status, git-log, github-metadata-descriptor");
-                await output.WriteLineAsync("Input modes: OpenAPI and .NET captures use text stdin; Git status and log use raw byte stdin. The descriptor takes no input.");
+                await output.WriteLineAsync("Kinds: openapi, dotnet-sdks, dotnet-runtimes, dotnet-packages, git-status, git-log, git-numstat, github-metadata-descriptor");
+                await output.WriteLineAsync("Input modes: OpenAPI and .NET captures use text stdin; Git status, log, and numstat use raw byte stdin. The descriptor takes no input.");
                 return 0;
             }
 
@@ -440,6 +441,49 @@ namespace AnythingBridge
             return 0;
         }
 
+        internal static async Task<int> RunOfflineGitNumstatAsync(Stream input, TextWriter output, TextWriter error)
+        {
+            byte[] bytes;
+            try
+            {
+                using var buffer = new MemoryStream();
+                var chunk = new byte[8192];
+                while (true)
+                {
+                    var read = await input.ReadAsync(chunk);
+                    if (read == 0) break;
+                    if (buffer.Length + read > GitNumstatInventory.MaximumInputBytes)
+                    {
+                        await error.WriteLineAsync("Git numstat inventory input exceeds the size limit.");
+                        return 2;
+                    }
+                    buffer.Write(chunk, 0, read);
+                }
+                bytes = buffer.ToArray();
+            }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Git numstat inventory input could not be read.");
+                return 1;
+            }
+
+            try
+            {
+                await output.WriteLineAsync(GitNumstatInventory.ParseNumstatZ(bytes).ToJson());
+                return 0;
+            }
+            catch (FormatException)
+            {
+                await error.WriteLineAsync("Invalid Git numstat inventory input.");
+                return 2;
+            }
+            catch (IOException)
+            {
+                await error.WriteLineAsync("Git numstat inventory output could not be written.");
+                return 1;
+            }
+        }
+
         internal static async Task<int> RunOfflineGitStatusAsync(Stream input, TextWriter output, TextWriter error)
         {
             var buffer = new byte[GitStatusInventory.MaximumInputBytes + 1];
@@ -491,11 +535,12 @@ namespace AnythingBridge
 
         internal static async Task<int> RunOfflineInventoryAsync(string kind, TextReader input, TextWriter output, TextWriter error)
         {
-            if (kind is "git-status" or "git-log")
+            if (kind is "git-status" or "git-log" or "git-numstat")
             {
                 await error.WriteLineAsync(kind == "git-status"
                     ? "Git status inventory requires raw byte input; text input is not accepted."
-                    : "Git log inventory requires raw byte input; text input is not accepted.");
+                    : kind == "git-log" ? "Git log inventory requires raw byte input; text input is not accepted."
+                    : "Git numstat inventory requires raw byte input; text input is not accepted.");
                 return 2;
             }
 
@@ -645,7 +690,7 @@ namespace AnythingBridge
             PortableInventoryManifestCommands.RunAsync(args, output, error);
 
         public static Task<int> RunAsync(string[] args, TextWriter output, TextWriter error) =>
-            args is ["inventory", "git-status" or "git-log"]
+            args is ["inventory", "git-status" or "git-log" or "git-numstat"]
                 ? RunAsync(args, Console.OpenStandardInput(), Console.IsInputRedirected, output, error)
                 : RunAsync(args, Console.In, Console.IsInputRedirected, output, error);
 
@@ -668,7 +713,7 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
-            if (args is not ["inventory", "git-status" or "git-log"])
+            if (args is not ["inventory", "git-status" or "git-log" or "git-numstat"])
             {
                 await error.WriteLineAsync(InventoryUsage);
                 return 2;
@@ -693,7 +738,7 @@ namespace AnythingBridge
                 return 2;
             }
 
-            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status" or "git-log"])
+            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status" or "git-log" or "git-numstat"])
             {
                 if (!inputIsRedirected)
                 {
@@ -701,19 +746,23 @@ namespace AnythingBridge
                     return 2;
                 }
 
-                if (args[1] is "git-status" or "git-log")
+                if (args[1] is "git-status" or "git-log" or "git-numstat")
                 {
                     if (rawInput is null)
                     {
                         await error.WriteLineAsync(args[1] == "git-status"
                             ? "Git status inventory requires raw byte input; text input is not accepted."
-                            : "Git log inventory requires raw byte input; text input is not accepted.");
+                            : args[1] == "git-log" ? "Git log inventory requires raw byte input; text input is not accepted."
+                            : "Git numstat inventory requires raw byte input; text input is not accepted.");
                         return 2;
                     }
 
-                    return args[1] == "git-status"
-                        ? await RunOfflineGitStatusAsync(rawInput, output, error)
-                        : await RunOfflineGitLogAsync(rawInput, output, error);
+                    return args[1] switch
+                    {
+                        "git-status" => await RunOfflineGitStatusAsync(rawInput, output, error),
+                        "git-log" => await RunOfflineGitLogAsync(rawInput, output, error),
+                        _ => await RunOfflineGitNumstatAsync(rawInput, output, error)
+                    };
                 }
 
                 return await RunOfflineInventoryAsync(args[1], input, output, error);
