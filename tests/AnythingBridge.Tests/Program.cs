@@ -27,6 +27,18 @@ if (args is ["--git-status-inventory-tests-only"])
     return 0;
 }
 
+if (args is ["--dotnet-packages-inventory-tests-only"])
+{
+    var packageChecks = 0;
+    await AnythingBridge.Tests.DotnetPackagesInventoryTests.RunAsync((condition, description) =>
+    {
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+        packageChecks++;
+    });
+    Console.WriteLine($"All {packageChecks} .NET package inventory checks passed.");
+    return 0;
+}
+
 if (args is ["--help"])
 {
     Console.WriteLine("Temporary home: " + Environment.GetEnvironmentVariable("HOME"));
@@ -1269,6 +1281,7 @@ try
 
     AnythingBridge.Tests.DotnetSdkInventoryTests.Run(Check);
     await AnythingBridge.Tests.DotnetRuntimeInventoryTests.RunAsync(Check);
+    await AnythingBridge.Tests.DotnetPackagesInventoryTests.RunAsync(Check);
     await AnythingBridge.Tests.DotnetSdkHostProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitHeadProbeTests.RunAsync(Check);
     await AnythingBridge.Tests.GitStatusInventoryTests.RunAsync(Check);

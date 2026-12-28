@@ -367,7 +367,7 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes|git-status < input | inventory github-metadata-descriptor";
+        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status < input | inventory github-metadata-descriptor";
 
         internal static async Task<int> RunOfflineGitStatusAsync(Stream input, TextWriter output, TextWriter error)
         {
@@ -426,7 +426,47 @@ namespace AnythingBridge
                 return 2;
             }
 
-            if (kind is not ("openapi" or "dotnet-sdks" or "dotnet-runtimes"))
+            if (kind == "dotnet-packages")
+            {
+                var buffer = new char[DotnetPackagesInventory.MaximumInputBytes + 1];
+                var count = 0;
+                try
+                {
+                    while (count < buffer.Length)
+                    {
+                        var read = await input.ReadAsync(buffer.AsMemory(count, buffer.Length - count));
+                        if (read == 0) break;
+                        count += read;
+                    }
+                }
+                catch (IOException)
+                {
+                    await error.WriteLineAsync("Package inventory input could not be read.");
+                    return 1;
+                }
+                if (count > DotnetPackagesInventory.MaximumInputBytes)
+                {
+                    await error.WriteLineAsync("Package inventory input exceeds the size limit.");
+                    return 2;
+                }
+                try
+                {
+                    await output.WriteLineAsync(DotnetPackagesInventory.Parse(new string(buffer, 0, count)).ToJson());
+                    return 0;
+                }
+                catch (FormatException)
+                {
+                    await error.WriteLineAsync("Invalid .NET package inventory input.");
+                    return 2;
+                }
+                catch (IOException)
+                {
+                    await error.WriteLineAsync("Package inventory output could not be written.");
+                    return 1;
+                }
+            }
+
+            if (kind is not ("openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages"))
             {
                 await error.WriteLineAsync(InventoryUsage);
                 return 2;
@@ -572,7 +612,7 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
-            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "git-status"])
+            if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status"])
             {
                 if (!inputIsRedirected)
                 {

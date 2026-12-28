@@ -122,6 +122,15 @@ provenance, stale checks, and reproducible dotnet examples. Reviewed schemas
 can be intentionally registered at an explicit file path with stable IDs;
 registry discovery grants no authority and never launches commands.
 
+`anything inventory dotnet-packages < capture.json` validates a supplied
+package-list capture offline; it starts no `dotnet` process and makes no
+network request.
+Only v1 JSON captured with the exact `--include-transitive` parameter is
+supported ([official .NET package-list reference](https://learn.microsoft.com/dotnet/core/tools/dotnet-package-list)).
+The fixture is a captured shape with its project path redacted to a neutral
+synthetic label. It is capture-only: omitted arrays, provenance, and filtered
+results are not claimed or inferred.
+
 The source now includes one narrowly scoped API operation,
 `github.repository.metadata`, backed by the fixed read-only `gh repo view`
 command. It validates a client ID and exact owner/repository pair, requires an
@@ -357,6 +366,7 @@ executable, contact an API, publish an MCP tool, or grant authority:
 anything inventory openapi < reviewed-openapi.json
 anything inventory dotnet-sdks < captured-sdk-list.txt
 anything inventory dotnet-runtimes < captured-runtime-list.txt
+anything inventory dotnet-packages < captured-packages-v1.json
 anything inventory git-status < git-status-porcelain-v1-z.bin
 ```
 
@@ -368,6 +378,12 @@ framework, semantic version, and absolute shared-runtime directory fields; it
 also never starts .NET or changes stored state. The capture reflects the invoked
 `dotnet` architecture (or its requested architecture on supported versions), not
 a machine-wide inventory. See the [official .NET CLI documentation](https://learn.microsoft.com/dotnet/core/tools/dotnet).
+
+The package inventory accepts a bounded version 1 JSON capture produced with
+`dotnet package list --include-transitive --format json --output-version 1`.
+It consumes decoded text through the host's standard input reader and measures
+the resulting string as UTF-8 bytes; it does not validate the original stdin
+byte sequence as strict UTF-8.
 
 The passive Git status inventory parses supplied bytes from
 `git status --porcelain=v1 -z`; it does not invoke Git or inspect repository
