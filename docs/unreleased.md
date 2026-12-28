@@ -9,8 +9,11 @@ These are source checkpoints for [PR #29](https://github.com/ginmp8/anything-bri
 - [Generated MCP](generated-mcp-stdio.md), [reviewed Skill generator](reviewed-skill-generator.md), and [planning](capability-planning.md): closed known adapters and exact metadata, no authority created by rendering or planning.
 - [Reviewed OpenAPI](reviewed-openapi.md), [local MCP reference](reviewed-mcp-reference.md), and [notification metadata](notification-adapter.md): distinct constrained operation contracts.
 - [Runtime receipts](execution-receipts.md): optional keyed dispatch and interruption handling, no automatic replay or inferred external outcome.
-- [Package verification](../.github/packaging.md): native self-contained artifacts, checksums and unsigned SBOM subset with independent consumers.
-- [Package verification](../.github/packaging.md): explicit passive Linux x64 recheck of an existing private stage against its original bounded artifact inputs.
+- [Package verification](../.github/packaging.md): native self-contained artifacts, checksums and unsigned SBOM subset with independent consumers; explicit passive Linux x64 recheck of an existing private stage against its original bounded artifact inputs.
+- [Git status](git-status-inventory.md) and [Git log](git-log-inventory.md): bounded offline status and commit-log captures without invoking Git.
+- [.NET runtime and package inventories](../README.md#offline-adapter-inventories): supplied captures only; no project execution or restore.
+- [Reviewed command schema inventory](command-schema-inventory.md): passive comparison of reviewed captures; reviewed OpenAPI query enum support retains the closed operation scope.
+- [Skill host acceptance](skill-host-acceptance.md): revision-pinned activation and negative controls; not universal automatic selection or live pairing.
 
 ## Outstanding release boundaries
 
