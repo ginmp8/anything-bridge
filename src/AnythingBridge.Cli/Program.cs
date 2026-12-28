@@ -367,7 +367,39 @@ namespace AnythingBridge
             "Usage: anything http-client provision <client-id> <expiry-utc> --confirm | http-client revoke <client-id> --confirm. Provision reads one 64-hex token from redirected stdin; expiry must be UTC Z within 30 days.";
         internal const string DotnetSdkUsage = "Usage: anything serve-dotnet-sdk-inventory <sha256> --confirm";
         internal const string GitHeadUsage = "Usage: anything serve-git-head <git-sha256> <repository-root> --confirm";
-        private const string InventoryUsage = "Usage: anything inventory openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status|git-log < input | inventory github-metadata-descriptor";
+        private const string InventoryUsage = "Usage: anything inventory --help | <openapi|dotnet-sdks|dotnet-runtimes|dotnet-packages|git-status|git-log|github-metadata-descriptor> [--help]";
+
+        private static readonly IReadOnlyDictionary<string, string> InventoryHelp = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["openapi"] = "Reads UTF-8 JSON for OpenAPI 3.0.x or 3.1.x from stdin (maximum 1 MiB); inventories supported GET metadata, at most 256 operations and 64 projected parameters per scope.",
+            ["dotnet-sdks"] = "Reads text captured from `dotnet --list-sdks` (maximum 16,384 characters and 64 entries); each non-empty line is `<version> [<absolute-base-path>]`.",
+            ["dotnet-runtimes"] = "Reads text captured from `dotnet --list-runtimes` (maximum 16,384 characters and 64 entries); each non-empty line is `<framework> <version> [<absolute-runtime-path>]`.",
+            ["dotnet-packages"] = "Reads JSON captured from `dotnet package list --include-transitive --format json --output-version 1` (maximum 1 MiB; 128 projects, 64 frameworks per project, 10,000 packages). Only the unfiltered version 1 report is accepted.",
+            ["git-status"] = "Reads raw bytes from `git status --porcelain=v1 -z` (maximum 1 MiB, 4,096 records, 16 KiB per UTF-8 path). Requires redirected stdin; text input is not accepted.",
+            ["git-log"] = "Reads raw bytes from `git log --no-color --no-decorate --encoding=UTF-8 -z --format='tformat:%H%x00%P%x00%ct%x00%s'` (maximum 1 MiB, 4,096 records, 2 parents, 16 KiB per UTF-8 subject). Requires redirected stdin; text input is not accepted.",
+            ["github-metadata-descriptor"] = "Writes the fixed passive GitHub metadata descriptor. Takes no input and reads no files."
+        };
+
+        private static async Task<int> RunInventoryHelpAsync(string[] args, TextWriter output)
+        {
+            if (args is ["inventory", "--help"])
+            {
+                await output.WriteLineAsync("Usage: anything inventory <kind> [--help]");
+                await output.WriteLineAsync("Kinds: openapi, dotnet-sdks, dotnet-runtimes, dotnet-packages, git-status, git-log, github-metadata-descriptor");
+                await output.WriteLineAsync("Input modes: OpenAPI and .NET captures use text stdin; Git status and log use raw byte stdin. The descriptor takes no input.");
+                return 0;
+            }
+
+            if (args.Length == 3 && args[0] == "inventory" && args[2] == "--help" && InventoryHelp.TryGetValue(args[1], out var details))
+            {
+                await output.WriteLineAsync($"Usage: anything inventory {args[1]}" + (args[1] == "github-metadata-descriptor" ? "" : " < capture on stdin"));
+                await output.WriteLineAsync(details);
+                await output.WriteLineAsync("This offline inventory only parses supplied capture data or emits a fixed descriptor; it never runs the captured tool or grants execution.");
+                return 0;
+            }
+
+            return -1;
+        }
 
         internal static async Task<int> RunOfflineGitLogAsync(Stream input, TextWriter output, TextWriter error)
         {
@@ -653,6 +685,14 @@ namespace AnythingBridge
             TextWriter output,
             TextWriter error)
         {
+            if (args.Length > 0 && args[0] == "inventory" && args.Length > 1 && args[^1] == "--help")
+            {
+                var helpResult = await RunInventoryHelpAsync(args, output);
+                if (helpResult >= 0) return helpResult;
+                await error.WriteLineAsync(InventoryUsage);
+                return 2;
+            }
+
             if (args is ["inventory", "openapi" or "dotnet-sdks" or "dotnet-runtimes" or "dotnet-packages" or "git-status" or "git-log"])
             {
                 if (!inputIsRedirected)

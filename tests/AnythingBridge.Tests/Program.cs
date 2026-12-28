@@ -51,6 +51,18 @@ if (args is ["--dotnet-packages-inventory-tests-only"])
     return 0;
 }
 
+if (args is ["--inventory-help-tests-only"])
+{
+    var inventoryHelpChecks = 0;
+    await AnythingBridge.Tests.InventoryHelpTests.RunAsync((condition, description) =>
+    {
+        inventoryHelpChecks++;
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+    });
+    Console.WriteLine($"All {inventoryHelpChecks} inventory help checks passed.");
+    return 0;
+}
+
 if (args is ["--help"])
 {
     Console.WriteLine("Temporary home: " + Environment.GetEnvironmentVariable("HOME"));
@@ -1147,6 +1159,8 @@ try
         Check(unavailable.IsError == true && unavailable.StructuredContent is null,
             "stdio turns a denied backend response into a redacted tool error");
     }
+
+    await AnythingBridge.Tests.InventoryHelpTests.RunAsync(Check);
 
     var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
     listener.Start();
