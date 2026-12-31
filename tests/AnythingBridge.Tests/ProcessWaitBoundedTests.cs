@@ -34,9 +34,13 @@ internal static class ProcessWaitBoundedTests
             "the same process runner completes a harmless positive control after cancellation");
 
         await VerifyEnvironmentIsolationAsync(pin, runner, check);
+        await VerifyArgumentRoundTripAsync(pin, runner, check);
+        VerifyWindowsArgumentEncoding(check);
         await VerifyCancellationAsync(pin, runner, check, detachedLeader: true,
             requireDetachedDescendantStopped: string.Equals(Environment.GetEnvironmentVariable(
                 "ABRIDGE_RUN_POST_EXIT_DESCENDANT_REGRESSION"), "1", StringComparison.Ordinal));
+        if (OperatingSystem.IsWindows())
+            await VerifyDetachedNormalDrainAsync(pin, runner, check);
     }
 
     private static async Task VerifyBoundedWaitAsync(Action<bool, string> check)
@@ -202,6 +206,31 @@ internal static class ProcessWaitBoundedTests
         }
     }
 
+    private static async Task VerifyArgumentRoundTripAsync(DotnetSdkHostPin pin, DotnetSdkProcessRunner runner,
+        Action<bool, string> check)
+    {
+        string[] arguments = ["", "with space", "quote\"x", @"C:\folder with space\", @"ends\\", "tab\tvalue"];
+        var request = new[] { "--process-tree-argv-fixture" }.Concat(arguments).ToArray();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var capture = await runner.RunAsync(pin, CreateFixtureStartInfo(pin, request), deadline.Token);
+        string[]? actual = capture.FailureCode is null && capture.ExitCode == 0
+            ? System.Text.Json.JsonSerializer.Deserialize<string[]>(capture.StandardOutput) : null;
+        check(capture.StandardError.Length == 0 && actual is not null && actual.SequenceEqual(arguments),
+            "typed argv round-trips empty, spaces, backslashes, quotes and tabs without a shell");
+    }
+
+    private static void VerifyWindowsArgumentEncoding(Action<bool, string> check)
+    {
+        check(WindowsProcessArguments.BuildEnvironmentBlock([]) == "\0\0",
+            "Windows empty environment stays explicit and double-NUL terminated");
+        check(WindowsProcessArguments.BuildEnvironmentBlock(new Dictionary<string, string?> { ["z"] = "2", ["A"] = "1" })
+              == "A=1\0z=2\0\0", "Windows environment sorts case-insensitively without ambient inheritance");
+        var invalid = false;
+        try { _ = WindowsProcessArguments.BuildEnvironmentBlock(new Dictionary<string, string?> { ["a=b"] = "1" }); }
+        catch (ArgumentException) { invalid = true; }
+        check(invalid, "Windows environment rejects invalid entry names");
+    }
+
     private static async Task VerifyCancellationAsync(
         DotnetSdkHostPin pin,
         DotnetSdkProcessRunner runner,
@@ -211,12 +240,14 @@ internal static class ProcessWaitBoundedTests
     {
         var nonce = Guid.NewGuid().ToString("N");
         var scenarioDirectory = Path.Combine(Path.GetTempPath(), "ab-tree-" + nonce[..16]);
+        var launchedAfter = DateTime.UtcNow.AddSeconds(-2);
         CreatePrivateDirectory(scenarioDirectory);
         using var cancellation = new CancellationTokenSource();
         using var startup = new CancellationTokenSource(StartupTimeout);
         Task<DotnetSdkProcessCapture>? run = null;
         var leaderPid = 0;
         var childPid = 0;
+        Process? heldChild = null;
 
         try
         {
@@ -224,6 +255,14 @@ internal static class ProcessWaitBoundedTests
             run = runner.RunAsync(pin, CreateFixtureStartInfo(pin, fixture, nonce, scenarioDirectory), cancellation.Token);
             leaderPid = await WaitForProcessIdAsync(Path.Combine(scenarioDirectory, "parent.ready"), startup.Token);
             childPid = await WaitForProcessIdAsync(Path.Combine(scenarioDirectory, "child.ready"), startup.Token);
+            if (OperatingSystem.IsWindows())
+            {
+                // Test-only observed identity from a private fixture marker, never a PID sweep or kill target.
+                heldChild = Process.GetProcessById(childPid);
+                _ = heldChild.SafeHandle;
+                check(heldChild.StartTime.ToUniversalTime() >= launchedAfter && !heldChild.HasExited,
+                    "the Windows witness retains the controlled descendant process handle before cancellation");
+            }
 
             var leaderExited = detachedLeader && await WaitForProcessExitAsync(leaderPid, startup.Token);
             var readyForCancellation = detachedLeader
@@ -255,14 +294,14 @@ internal static class ProcessWaitBoundedTests
             var childSurvivalReceipt = Path.Combine(scenarioDirectory, "child.survived-after-return");
             if (!detachedLeader)
             {
-                childStopped = await WaitForProcessExitAsync(childPid, proof.Token);
+                childStopped = await WaitForObservedChildExitAsync(heldChild, childPid, proof.Token);
             }
             else if (requireDetachedDescendantStopped)
             {
                 await WriteProcessIdAsync(Path.Combine(scenarioDirectory, "runner.returned"));
                 try
                 {
-                    childStopped = await WaitForProcessExitAsync(childPid, proof.Token);
+                    childStopped = await WaitForObservedChildExitAsync(heldChild, childPid, proof.Token);
                 }
                 catch (OperationCanceledException) when (proof.IsCancellationRequested)
                 {
@@ -330,6 +369,58 @@ internal static class ProcessWaitBoundedTests
             if ((leaderPid == 0 || !IsProcessRunning(leaderPid)) &&
                 (childPid == 0 || !IsProcessRunning(childPid)))
                 TryDeleteScenarioDirectory(scenarioDirectory);
+            heldChild?.Dispose();
+        }
+    }
+
+    private static async Task<bool> WaitForObservedChildExitAsync(Process? held, int pid, CancellationToken token)
+    {
+        if (held is null) return await WaitForProcessExitAsync(pid, token);
+        await held.WaitForExitAsync(token);
+        return held.HasExited;
+    }
+
+    private static async Task VerifyDetachedNormalDrainAsync(DotnetSdkHostPin pin, DotnetSdkProcessRunner runner,
+        Action<bool, string> check)
+    {
+        var nonce = Guid.NewGuid().ToString("N");
+        var directory = Path.Combine(Path.GetTempPath(), "ab-drain-" + nonce[..16]);
+        CreatePrivateDirectory(directory);
+        using var deadline = new CancellationTokenSource(StartupTimeout + ProofTimeout);
+        Process? child = null;
+        Task<DotnetSdkProcessCapture>? run = null;
+        var launchedAfter = DateTime.UtcNow.AddSeconds(-2);
+        try
+        {
+            run = runner.RunAsync(pin, CreateFixtureStartInfo(pin, "--process-tree-detached-parent-fixture", nonce, directory), deadline.Token);
+            var leaderPid = await WaitForProcessIdAsync(Path.Combine(directory, "parent.ready"), deadline.Token);
+            var childPid = await WaitForProcessIdAsync(Path.Combine(directory, "child.ready"), deadline.Token);
+            child = Process.GetProcessById(childPid);
+            _ = child.SafeHandle;
+            check(child.StartTime.ToUniversalTime() >= launchedAfter && !child.HasExited &&
+                  await WaitForProcessExitAsync(leaderPid, deadline.Token) && !run.IsCompleted,
+                "Windows runner remains pending after leader exit while its controlled leaf holds both streams");
+            await SignalReleaseAsync(directory);
+            await child.WaitForExitAsync(deadline.Token);
+            var capture = await run.WaitAsync(deadline.Token);
+            var lines = capture.StandardOutput.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+            check(child.HasExited && child.ExitCode == 0 && capture is { FailureCode: null, ExitCode: 0 } &&
+                  lines.Order().SequenceEqual(new[] { "tree-leaf-held-output", $"tree-detached-parent:{nonce}" }.Order()) &&
+                  capture.StandardError == $"tree-leaf-held-error{Environment.NewLine}",
+                "Windows runner waits for both inherited pipe EOFs after leader exit and preserves exact output");
+        }
+        finally
+        {
+            deadline.Cancel();
+            await SignalReleaseAsync(directory);
+            if (run is not null)
+                try { await run.WaitAsync(CleanupTimeout); } catch (Exception ex) when (ex is TimeoutException or OperationCanceledException or IOException or InvalidOperationException) { }
+            if (child is not null)
+            {
+                try { await child.WaitForExitAsync().WaitAsync(CleanupTimeout); } catch (Exception ex) when (ex is TimeoutException or InvalidOperationException) { }
+                if (child.HasExited) TryDeleteScenarioDirectory(directory);
+                child.Dispose();
+            }
         }
     }
 
