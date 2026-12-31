@@ -1,0 +1,89 @@
+name: Dotnet owned job composed witness
+on:
+  push:
+    branches: [knight/postleader-ci-3757be29-20261231]
+permissions:
+  contents: read
+jobs:
+  owned-job:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - name: Bind witness to composed source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong head' }
+          $parent = git rev-parse 'HEAD^'
+          if ($parent -cne '3757be292be81c97dc8318ceaa22707ba1866f25') { throw 'Wrong parent' }
+          $changes = @(git diff --name-status --no-renames 'HEAD^' HEAD --)
+          if ($changes.Count -ne 1 -or $changes[0] -cne "A`t.github/workflows/dotnet-owned-job-composed.yml") {
+            throw 'Expected only the added witness workflow'
+          }
+          $expected = @{
+            'src/AnythingBridge.Cli/DotnetSdkHostProbe.cs' = 'ed1d7da3a91999eab7c35f6198ae86c486d7429a'
+            'src/AnythingBridge.Cli/WindowsOwnedProcess.cs' = '5ca1ca40f715f147e819a7038d4b19758620c255'
+            'tests/AnythingBridge.Tests/ProcessWaitBoundedTests.cs' = 'b1dbd87a9b8a8b8655eb53413ddb5735f16c207a'
+            'tests/AnythingBridge.Tests/Program.cs' = '6584d187e80e2e33d239d19e214d24f6a11b04fd'
+          }
+          $dir = "$env:RUNNER_TEMP/owned-job-evidence"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          "head=$env:GITHUB_SHA, parent=$parent, os=$env:RUNNER_OS, arch=$env:RUNNER_ARCH" | Set-Content "$dir/identity.txt"
+          foreach ($path in $expected.Keys) {
+            $blob = git rev-parse --verify "HEAD:$path"
+            if ($blob -cne $expected[$path]) { throw "Wrong blob for $path" }
+            "$path $blob" | Add-Content "$dir/identity.txt"
+          }
+          dotnet --version | Add-Content "$dir/identity.txt"
+      - name: Locked build of composed source
+        shell: pwsh
+        run: |
+          dotnet restore tests/AnythingBridge.Tests/AnythingBridge.Tests.csproj --locked-mode
+          if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+          dotnet build tests/AnythingBridge.Tests/AnythingBridge.Tests.csproj --no-restore --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+      - name: Require real Windows owned-job receipts
+        shell: pwsh
+        env:
+          ABRIDGE_RUN_POST_EXIT_DESCENDANT_REGRESSION: '1'
+        run: |
+          $log = "$env:RUNNER_TEMP/owned-job-evidence/targeted-tests.txt"
+          $required = @(
+            'PASS: after leader exit, cancellation stops the descendant with an independent termination receipt'
+            'PASS: Windows runner remains pending after leader exit while its controlled leaf holds both streams'
+            'PASS: Windows runner waits for both inherited pipe EOFs after leader exit and preserves exact output'
+            'PASS: typed argv round-trips empty, spaces, backslashes, quotes and tabs without a shell'
+            'PASS: approved process launch forwards only the explicit environment and preserves argv'
+          )
+          $seen = @{}
+          $summary = $null
+          dotnet tests/AnythingBridge.Tests/bin/Release/net10.0/AnythingBridge.Tests.dll --dotnet-process-tree-tests-only | ForEach-Object {
+            if ($required -ccontains $_) { $seen[$_] = $true }
+            if ($_ -cmatch '^All [1-9][0-9]{0,9} dotnet process-tree checks passed\.$') { $summary = $_ }
+          }
+          $exitCode = $LASTEXITCODE
+          "exit=$exitCode" | Set-Content $log
+          $seen.Keys | Sort-Object | Add-Content $log
+          if ($summary) { $summary | Add-Content $log }
+          if ($exitCode -ne 0) { throw 'Targeted native checks failed' }
+          foreach ($line in $required) {
+            if (-not $seen.ContainsKey($line)) { throw "Missing evidence: $line" }
+          }
+          if (-not $summary) { throw 'Missing terminal success' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: dotnet-owned-job-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/owned-job-evidence/identity.txt
+            ${{ runner.temp }}/owned-job-evidence/targeted-tests.txt
+          if-no-files-found: error
+          retention-days: 3
