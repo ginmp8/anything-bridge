@@ -442,17 +442,22 @@ internal static class ProcessWaitBoundedTests
             !string.Equals(Path.GetFileName(hostPath), expectedHostName, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The fixture must run under the pinned dotnet host.");
 
+        var redirectStdin = OperatingSystem.IsWindows();
         var startInfo = new ProcessStartInfo(hostPath)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = redirectStdin,
             WorkingDirectory = Path.GetTempPath()
         };
         startInfo.ArgumentList.Add(typeof(ProcessWaitBoundedTests).Assembly.Location);
         startInfo.ArgumentList.Add("--process-tree-file-leaf-fixture");
         startInfo.ArgumentList.Add(scenarioDirectory);
-        return Process.Start(startInfo)
+        var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start the inert fixture child.");
+        if (redirectStdin)
+            process.StandardInput.Close();
+        return process;
     }
 
     private static ProcessStartInfo CreateFixtureStartInfo(DotnetSdkHostPin pin, params string[] arguments)

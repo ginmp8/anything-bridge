@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
@@ -21,8 +21,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Wrong head' }
-          if ((git rev-parse HEAD^).Trim() -ne 'af7b95f28c10769a5405f681f96cb5fa07391a1d') { throw 'Wrong checkpoint parent' }
-          if ((git rev-parse HEAD^^).Trim() -ne 'd73209a45391ddbf062ab541bbcd1bb324a2bcd6') { throw 'Wrong base' }
+          if ((git rev-parse HEAD^).Trim() -ne 'cc8ce44fa91e9f2969b4be3ab1e84d96c32ad36b') { throw 'Wrong checkpoint parent' }
+          if ((git rev-parse HEAD^^^).Trim() -ne 'd73209a45391ddbf062ab541bbcd1bb324a2bcd6') { throw 'Wrong base' }
           $expected = @('.github/workflows/build.yml', '.github/workflows/dotnet-owned-job-candidate.yml', 'src/AnythingBridge.Cli/DotnetSdkHostProbe.cs', 'src/AnythingBridge.Cli/WindowsOwnedProcess.cs', 'tests/AnythingBridge.Tests/ProcessWaitBoundedTests.cs', 'tests/AnythingBridge.Tests/Program.cs')
           $actual = @(git diff --name-only d73209a45391ddbf062ab541bbcd1bb324a2bcd6 HEAD)
           if (Compare-Object $expected $actual) { throw 'Unexpected changed paths' }
