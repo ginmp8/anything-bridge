@@ -14,8 +14,26 @@ internal static class GhDiscoverySafetyTests
     private const uint FsctlSetReparsePoint = 0x000900A4;
     private const uint IoReparseTagMountPoint = 0xA0000003;
 
+    private static void CheckConfigDirectories(Action<bool, string> check)
+    {
+        var root = OperatingSystem.IsWindows() ? @"C:\fixture" : "/fixture";
+        var xdg = Path.Combine(root, "custom");
+        check(TrustedGhProfile.ResolveConfigDirectory(false, root, xdg) == Path.Combine(xdg, "gh"),
+            "Unix uses XDG_CONFIG_HOME/gh when set.");
+        check(TrustedGhProfile.ResolveConfigDirectory(false, root, "") == Path.Combine(root, ".config", "gh"),
+            "Unix falls back to HOME/.config/gh for empty XDG_CONFIG_HOME.");
+        check(TrustedGhProfile.ResolveConfigDirectory(true, root, xdg) == Path.Combine(root, "GitHub CLI"),
+            "Windows uses AppData/GitHub CLI regardless of XDG_CONFIG_HOME.");
+        check(TrustedGhProfile.ResolveConfigDirectory(false, root, "relative") is null &&
+              TrustedGhProfile.ResolveConfigDirectory(false, "", null) is null &&
+              TrustedGhProfile.ResolveConfigDirectory(true, "relative", null) is null,
+            "Profile resolution rejects relative or missing configuration roots.");
+    }
+
     internal static async Task RunAsync(Action<bool, string> check, string testRoot)
     {
+        CheckConfigDirectories(check);
+
         if (OperatingSystem.IsLinux() &&
             RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
         {

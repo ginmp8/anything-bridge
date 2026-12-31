@@ -30,14 +30,38 @@ public sealed class TrustedGhProfile
                 [new ValidationIssue("invalid_account", "account", "GitHub account must be a valid GitHub login.")]);
         }
 
-        var applicationData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        if (string.IsNullOrWhiteSpace(applicationData))
+        // Deliberately ignore GH_CONFIG_DIR when selecting the trusted profile.
+        var windows = OperatingSystem.IsWindows();
+        var configDirectory = ResolveConfigDirectory(
+            windows,
+            Environment.GetFolderPath(
+                windows ? Environment.SpecialFolder.ApplicationData : Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolderOption.DoNotVerify),
+            windows ? null : Environment.GetEnvironmentVariable("XDG_CONFIG_HOME"));
+        if (configDirectory is null)
         {
             return ValidationResult<TrustedGhProfile>.Invalid(
                 [new ValidationIssue("profile_unavailable", "account", "The local GitHub CLI profile is unavailable.")]);
         }
 
-        return TryCreate(accountValidation.Value!.Owner, Path.Combine(applicationData, "GitHub CLI"));
+        return TryCreate(accountValidation.Value!.Owner, configDirectory);
+    }
+
+    internal static string? ResolveConfigDirectory(bool windows, string appDataOrHome, string? xdgConfigHome)
+    {
+        if (!windows && !string.IsNullOrEmpty(xdgConfigHome))
+        {
+            return Path.IsPathFullyQualified(xdgConfigHome) ? Path.Combine(xdgConfigHome, "gh") : null;
+        }
+
+        if (!Path.IsPathFullyQualified(appDataOrHome))
+        {
+            return null;
+        }
+
+        return windows
+            ? Path.Combine(appDataOrHome, "GitHub CLI")
+            : Path.Combine(appDataOrHome, ".config", "gh");
     }
 
     internal static ValidationResult<TrustedGhProfile> TryCreate(string? account, string? configDirectory)
