@@ -420,6 +420,8 @@ internal sealed class DotnetSdkProcessRunner : IDotnetSdkProcessRunner
     {
         if (!await pin.MatchesCurrentAsync(cancellationToken))
             return Failed("executable_changed");
+        if (OperatingSystem.IsWindows())
+            return await RunWindowsAsync(pin, startInfo, cancellationToken);
 
         using var process = new Process { StartInfo = startInfo };
         try
@@ -462,9 +464,57 @@ internal sealed class DotnetSdkProcessRunner : IDotnetSdkProcessRunner
         return new(process.ExitCode, await standardOutput, await standardError, null);
     }
 
-    internal static async Task<string> ReadBoundedAsync(
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static async Task<DotnetSdkProcessCapture> RunWindowsAsync(
+        DotnetSdkHostPin pin, ProcessStartInfo startInfo, CancellationToken cancellationToken)
+    {
+        WindowsOwnedProcess process;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            process = WindowsOwnedProcess.Start(pin.ExecutablePath, startInfo);
+        }
+        catch (OperationCanceledException) { return Failed("cancelled"); }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or Win32Exception or
+                                          IOException or UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException)
+        {
+            // Never fall back to a process that has not been admitted to the owned job.
+            return Failed("executable_unavailable");
+        }
+
+        using (process)
+        using (var readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, process.StopToken))
+        {
+            void Stop() => _ = process.Terminate();
+            var standardOutput = ReadBoundedAsync(process.StandardOutput, Stop, readCancellation.Token);
+            var standardError = ReadBoundedAsync(process.StandardError, Stop, readCancellation.Token);
+            DotnetSdkProcessCapture capture;
+            try
+            {
+                await ProcessTreeStopper.WaitForCompletionAsync(cancellationToken,
+                    process.WaitForExitAsync(cancellationToken), standardOutput, standardError);
+                capture = new(process.ExitCode, await standardOutput, await standardError, null);
+            }
+            catch (DotnetSdkOutputLimitException) { capture = Failed("output_limit_exceeded"); }
+            catch (OperationCanceledException) { capture = Failed("cancelled"); }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException or Win32Exception)
+            { capture = Failed("command_failed"); }
+
+            // Keep the job until root and all descendants have drained, including after leader exit.
+            // Never report success or partial output when owned termination cannot be verified.
+            return await process.StopAsync() ? capture : Failed("command_failed");
+        }
+    }
+
+    internal static Task<string> ReadBoundedAsync(
         StreamReader reader,
         Process process,
+        CancellationToken cancellationToken)
+        => ReadBoundedAsync(reader, () => ProcessTreeStopper.TryKill(process), cancellationToken);
+
+    private static async Task<string> ReadBoundedAsync(
+        StreamReader reader,
+        Action stop,
         CancellationToken cancellationToken)
     {
         var output = new StringBuilder();
@@ -476,7 +526,7 @@ internal sealed class DotnetSdkProcessRunner : IDotnetSdkProcessRunner
                 return output.ToString();
             if (output.Length + read > DotnetSdkHostProbe.MaximumCapturedCharacters)
             {
-                ProcessTreeStopper.TryKill(process);
+                stop();
                 throw new DotnetSdkOutputLimitException();
             }
             output.Append(buffer, 0, read);

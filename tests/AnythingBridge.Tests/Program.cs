@@ -253,6 +253,25 @@ if (args is ["--process-tree-environment-fixture", var scopedKey, var ambientKey
 if (args is ["--notification-fixture-child", var notificationFixtureRoot])
     return await AnythingBridge.Tests.NotificationAdapterTests.RunLiveFixtureChildAsync(notificationFixtureRoot);
 
+if (args.Length >= 1 && args[0] == "--process-tree-argv-fixture")
+{
+    Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(args.Skip(1).ToArray()));
+    return 0;
+}
+
+if (args is ["--dotnet-process-tree-tests-only"])
+{
+    var count = 0;
+    await AnythingBridge.Tests.ProcessWaitBoundedTests.RunAsync((condition, description) =>
+    {
+        count++;
+        if (!condition) throw new InvalidOperationException("Failed: " + description);
+        Console.WriteLine("PASS: " + description);
+    });
+    Console.WriteLine($"All {count} dotnet process-tree checks passed.");
+    return 0;
+}
+
 if (args is ["--process-tree-tests-only"])
 {
     var processTreeChecks = 0;
