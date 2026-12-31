@@ -139,8 +139,13 @@ dispatch. Grants are in-memory only and are lost on process restart, which
 returns access to deny-by-default. The local `repo-view` action is a one-shot
 operator workflow that requires `--confirm`, the registered executable hash,
 the expected active GitHub.com account, and the exact validated owner and
-repository. It reads the standard local `gh` profile, verifies its active
-account, then sets `GH_CONFIG_DIR` to that profile after clearing inherited
+repository. It selects the operator-controlled platform profile: on Unix,
+absolute `XDG_CONFIG_HOME/gh` when set or `HOME/.config/gh`; on Windows,
+`ApplicationData/GitHub CLI` (the existing Windows policy, even if XDG is set).
+Relative or missing roots are rejected. This is a deliberate trusted-profile
+policy, not full emulation of [gh environment precedence](https://cli.github.com/manual/gh_help_environment):
+inherited `GH_CONFIG_DIR` is ignored. The active account is verified, then
+`GH_CONFIG_DIR` is pinned to that profile after clearing inherited
 environment variables. The request pins `github.com`, and returned URLs must
 be HTTPS GitHub.com URLs for the exact requested repository. Stdout contains
 only structured results; child stderr and process details are discarded, and
