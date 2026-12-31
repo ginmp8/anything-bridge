@@ -1,0 +1,145 @@
+name: Native Windows job oracle
+on:
+  push:
+    branches: [knight/oracle-winjob-d73209a-20261231]
+
+permissions:
+  contents: read
+
+jobs:
+  oracle:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Record runner and check branch
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $logs = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/oracle-logs"
+          @(
+            "Commit=$env:GITHUB_SHA Ref=$env:GITHUB_REF"
+            "Runner=$env:RUNNER_NAME OS=$env:RUNNER_OS Arch=$env:RUNNER_ARCH"
+            "ImageOS=$env:ImageOS ImageVersion=$env:ImageVersion"
+            "Run=$env:GITHUB_RUN_ID Attempt=$env:GITHUB_RUN_ATTEMPT"
+          ) | Set-Content "$logs/identity.log"
+          if ($env:GITHUB_REF -cne 'refs/heads/knight/oracle-winjob-d73209a-20261231' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
+              !$env:ImageOS -or !$env:ImageVersion) { throw 'Unexpected branch or runner' }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify single parent, changed paths and frozen fixture
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = "$env:RUNNER_TEMP/oracle-logs/identity.log"
+          $parent = 'd73209a45391ddbf062ab541bbcd1bb324a2bcd6'
+          $line = git rev-list --parents -1 HEAD
+          if ($LASTEXITCODE -ne 0 -or $line -cne "$env:GITHUB_SHA $parent") { throw 'Unexpected HEAD or parent' }
+          $branch = git symbolic-ref HEAD
+          if ($LASTEXITCODE -ne 0 -or $branch -cne $env:GITHUB_REF) { throw 'Unexpected checkout branch' }
+          Add-Content $log "HEAD and parent=$line"
+
+          $dir = 'tests/fixtures/windows-job-native'
+          $files = @('NativeWindowsJobProof.cs', 'README.md', 'LayoutOracle.cs',
+                     'NativeWindowsJobProof.runtimeconfig.json', 'VERIFICATION.txt')
+          $expected = @('.github/workflows/build.yml', '.github/workflows/native-windows-job-oracle.yml',
+                        "$dir/SHA256SUMS") + @($files | ForEach-Object { "$dir/$_" })
+          $paths = @(git diff --name-only --no-renames $parent HEAD --)
+          if ($LASTEXITCODE -ne 0 -or $paths.Count -ne $expected.Count -or
+              (Compare-Object $expected $paths -CaseSensitive)) { throw 'Unexpected changes' }
+          Add-Content $log $paths
+
+          Set-Location $dir
+          $hash = (Get-FileHash SHA256SUMS -Algorithm SHA256).Hash
+          Add-Content $log "SHA256SUMS=$hash"
+          if ($hash -ne '2758ffd06ed5cba648583da12e617310d88720109a697dc7a5d167abd40fab46') {
+            throw 'Manifest hash mismatch'
+          }
+          $manifest = @(Get-Content SHA256SUMS)
+          if ($manifest.Count -ne $files.Count) { throw 'Unexpected manifest length' }
+          foreach ($file in $files) {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            Add-Content $log "$hash  $file"
+            if ($manifest -cnotcontains "$hash  $file") { throw "Hash mismatch for $file" }
+          }
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.405'
+
+      - name: Compile with Roslyn and require all layout and native results
+        env:
+          DOTNET_ROLL_FORWARD: Disable
+          DOTNET_NOLOGO: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $logs = "$env:RUNNER_TEMP/oracle-logs"
+          $fixture = "$env:GITHUB_WORKSPACE/tests/fixtures/windows-job-native"
+          $work = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/oracle-bin"
+          Set-Location $work
+          $dotnet = (Get-Command dotnet.exe).Source
+          $root = Split-Path $dotnet
+          $sdk = '10.0.405'
+          $runtime = '10.0.16'
+          '{"sdk":{"version":"10.0.405","rollForward":"disable"}}' | Set-Content global.json
+          $version = & $dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $version -cne $sdk) { throw 'Wrong SDK' }
+          $csc = (Get-Item "$root/sdk/$sdk/Roslyn/bincore/csc.dll").FullName
+          $core = Get-Item "$root/shared/Microsoft.NETCore.App/$runtime/coreclr.dll"
+          $refs = Get-ChildItem "$root/packs/Microsoft.NETCore.App.Ref/$runtime/ref/net10.0" -Filter *.dll
+          if (!$refs) { throw 'Missing reference assemblies' }
+          Add-Content "$logs/identity.log" "SDK=$version Runtime=Microsoft.NETCore.App $runtime Ref=$runtime RollForward=Disable"
+          $refs | ForEach-Object { '-reference:"' + $_.FullName + '"' } | Set-Content refs.rsp
+
+          function Invoke-Checked([string]$name, [string[]]$arguments, [string[]]$expected) {
+            $prefix = "$logs/$name"
+            & $dotnet @arguments 1> "$prefix.stdout.log" 2> "$prefix.stderr.log"
+            $code = $LASTEXITCODE
+            Set-Content "$prefix.exit.log" $code
+            if ($code -ne 0) { throw "$name exited $code" }
+            if ((Get-Item "$prefix.stderr.log").Length) { throw "$name wrote to stderr" }
+            $actual = [IO.File]::ReadAllText("$prefix.stdout.log")
+            $wanted = if ($expected.Count) { ($expected -join "`r`n") + "`r`n" } else { '' }
+            if (![string]::Equals($actual, $wanted, [StringComparison]::Ordinal)) {
+              throw "Unexpected $name stdout"
+            }
+          }
+
+          foreach ($test in 'NativeWindowsJobProof', 'LayoutOracle') {
+            Invoke-Checked "compile-$test" @('exec', '--fx-version', $runtime, $csc,
+              '-noconfig', '-nostdlib+', '-nologo', '-warnaserror+', '-langversion:latest', '-nullable:enable',
+              '-target:exe', '-platform:x64', "-out:$test.dll", '@refs.rsp', "$fixture/$test.cs") @()
+            $hash = (Get-FileHash "$test.dll" -Algorithm SHA256).Hash
+            Add-Content "$logs/dll-sha256.log" "$hash  $test.dll"
+            Copy-Item "$fixture/NativeWindowsJobProof.runtimeconfig.json" "$test.runtimeconfig.json"
+          }
+          Invoke-Checked layout @('LayoutOracle.dll') @(
+            'PASS Startup: 104 offset ReservedData=72'
+            'PASS ProcessInfo: 24 offset ProcessId=16'
+            'PASS Basic: 64 offset Flags=16'
+            'PASS Extended: 144 offset ProcessMemory=112'
+            'PASS Accounting: 48 offset ActiveProcesses=40'
+          )
+          Invoke-Checked native @('NativeWindowsJobProof.dll') @(
+            'ok Win32: kill on last job close'
+            'ok Win32: leaf survived leader, job drained to zero'
+            'PASS: 2/2 native Windows job cases and sentinel'
+          )
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: native-windows-job-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oracle-logs/*.log
+          if-no-files-found: error
+          retention-days: 3

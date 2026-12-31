@@ -1,6 +1,8 @@
 name: Build
 on:
   push:
+    branches-ignore: [knight/oracle-winjob-d73209a-20261231]
+    tags: ["**"]
   pull_request:
 
 permissions:
