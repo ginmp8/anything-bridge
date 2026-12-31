@@ -1,6 +1,18 @@
-Anything Bridge #29 / #8 / #27 frozen source d73209a45391ddbf062ab541bbcd1bb324a2bcd6; fixture only, not production change.
-Fixture authored using Codex CLI 0.180.0; independent local validation follows. Private execution traces excluded.
-Independent Roslyn csc .NET SDK 10.0.405 + Microsoft.NETCore.App.Ref 10.0.16, csc -nologo -warnaserror+ -langversion:latest -target:exe -out:NativeWindowsJobProof.dll @refs.rsp NativeWindowsJobProof.cs. compile exit 0, log empty. Linux .NET 10.0.16 skip exit 77, no Windows call, compiled DLL SHA256 0ffb2bcc7b0d1ec2de857309b4e1db44e060f8cf4268b5b2d0c269ccfdc441d8.
-Independent x64 managed marshal layout probe 5/5, wrong Startup size mutation expected rejected exit 134 (no core dump), confirmed 5/5 rerun exact log. This is not Windows kernel execution or complete ABI validation.
-Actual Windows 2/2 native cases NOT RUN. Use disposable Windows lane (existing hosted Windows runner), build standalone fixture with .NET10 SDK, run without arguments and require exit0 plus two native case lines. Treat nested job admission failure as failure/unsupported environment, not a pass. Do not enable post-exit descendant regressions on unchanged production head: ABRIDGE_RUN_POST_EXIT_DESCENDANT_REGRESSION is opt-in in ProcessWaitBoundedTests.cs and ProcessTreeCancellationTests.cs; documented workflow does not set it. Green 7/7 CI is not proof of containment. Native guardian crash, breakaway policy, both inherited pipes EOF, retained descendant handles and six production runner integration remain unverified.
-No guardian/Job state modified on host; no other process terminated or credentials accessed. All paths outside own fixture read only.
+Anything Bridge #29 standalone test fixture
+Frozen base d73209a45391ddbf062ab541bbcd1bb324a2bcd6
+
+Prior Windows receipt
+Run 52972729799 passed 2/2 native cases and the sentinel at
+87d3d9ff191b56f12ec26ddc44314c1e5f0e801d. That run covered last job
+handle closure and termination of a surviving leaf after leader exit.
+
+Pending verification
+The revised fixture adds guardian loss and inherited stdout and stderr EOF.
+Independent Roslyn .NET 10.0.405 / runtime 10.0.16 compilation passed
+with warnings-as-errors. Six x64 managed layout checks passed. Linux returned
+the expected SKIP 77; Windows 3/3 verification is pending. Require exact workflow output, empty stderr and
+exit 0. Nested job admission failure is a failure. Linux SKIP 77 provides
+no evidence of Windows behavior.
+
+Production integration, leaf-held pipes and breakaway policy remain separate
+verification gates. No production code changes or breakaway attempts.

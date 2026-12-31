@@ -35,15 +35,19 @@ jobs:
           GIT_CONFIG_VALUE_0: 'false'
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
 
       - name: Verify single parent, changed paths and frozen fixture
         run: |
           $ErrorActionPreference = 'Stop'
           $log = "$env:RUNNER_TEMP/oracle-logs/identity.log"
-          $parent = 'd73209a45391ddbf062ab541bbcd1bb324a2bcd6'
+          $parent = '87d3d9ff191b56f12ec26ddc44314c1e5f0e801d'
+          $base = 'd73209a45391ddbf062ab541bbcd1bb324a2bcd6'
           $line = git rev-list --parents -1 HEAD
           if ($LASTEXITCODE -ne 0 -or $line -cne "$env:GITHUB_SHA $parent") { throw 'Unexpected HEAD or parent' }
+          $prior = git rev-list --parents -1 $parent
+          if ($LASTEXITCODE -ne 0 -or $prior -cne "$parent $base") { throw 'Unexpected grandparent' }
+          Add-Content $log "Parent and grandparent=$prior"
           $branch = git symbolic-ref HEAD
           if ($LASTEXITCODE -ne 0 -or $branch -cne $env:GITHUB_REF) { throw 'Unexpected checkout branch' }
           Add-Content $log "HEAD and parent=$line"
@@ -53,7 +57,7 @@ jobs:
                      'NativeWindowsJobProof.runtimeconfig.json', 'VERIFICATION.txt')
           $expected = @('.github/workflows/build.yml', '.github/workflows/native-windows-job-oracle.yml',
                         "$dir/SHA256SUMS") + @($files | ForEach-Object { "$dir/$_" })
-          $paths = @(git diff --name-only --no-renames $parent HEAD --)
+          $paths = @(git diff --name-only --no-renames $base HEAD --)
           if ($LASTEXITCODE -ne 0 -or $paths.Count -ne $expected.Count -or
               (Compare-Object $expected $paths -CaseSensitive)) { throw 'Unexpected changes' }
           Add-Content $log $paths
@@ -61,7 +65,7 @@ jobs:
           Set-Location $dir
           $hash = (Get-FileHash SHA256SUMS -Algorithm SHA256).Hash
           Add-Content $log "SHA256SUMS=$hash"
-          if ($hash -ne '2758ffd06ed5cba648583da12e617310d88720109a697dc7a5d167abd40fab46') {
+          if ($hash -ne 'cc2b5546e9c5d3f9c611464c12e6623a8bcc495f89fb39fc37aba82cbb337e8f') {
             throw 'Manifest hash mismatch'
           }
           $manifest = @(Get-Content SHA256SUMS)
@@ -129,11 +133,13 @@ jobs:
             'PASS Basic: 64 offset Flags=16'
             'PASS Extended: 144 offset ProcessMemory=112'
             'PASS Accounting: 48 offset ActiveProcesses=40'
+            'PASS StartupEx: 112 offset Attributes=104'
           )
           Invoke-Checked native @('NativeWindowsJobProof.dll') @(
             'ok Win32: kill on last job close'
             'ok Win32: leaf survived leader, job drained to zero'
-            'PASS: 2/2 native Windows job cases and sentinel'
+            'ok Win32: guardian loss killed owned worker; stdout and stderr EOF'
+            'PASS: 3/3 native Windows job cases and sentinel'
           )
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
