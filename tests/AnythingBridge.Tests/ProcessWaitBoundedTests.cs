@@ -403,11 +403,20 @@ internal static class ProcessWaitBoundedTests
             await SignalReleaseAsync(directory);
             await child.WaitForExitAsync(deadline.Token);
             var capture = await run.WaitAsync(deadline.Token);
+            var expectedStdoutLines = new[] { "tree-leaf-held-output", $"tree-detached-parent:{nonce}" };
             var lines = capture.StandardOutput.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-            check(child.HasExited && child.ExitCode == 0 && capture is { FailureCode: null, ExitCode: 0 } &&
-                  lines.Order().SequenceEqual(new[] { "tree-leaf-held-output", $"tree-detached-parent:{nonce}" }.Order()) &&
-                  capture.StandardError == $"tree-leaf-held-error{Environment.NewLine}",
-                "Windows runner waits for both inherited pipe EOFs after leader exit and preserves exact output");
+            var expectedStderr = $"tree-leaf-held-error{Environment.NewLine}";
+            var childExited = child.HasExited;
+            var childExitCode = childExited ? child.ExitCode : (int?)null;
+            var stdoutMatches = lines.Order().SequenceEqual(expectedStdoutLines.Order());
+            var stderrMatches = capture.StandardError == expectedStderr;
+            check(childExited && childExitCode == 0 && capture is { FailureCode: null, ExitCode: 0 } &&
+                  stdoutMatches && stderrMatches,
+                "Windows runner waits for both inherited pipe EOFs after leader exit and preserves exact output " +
+                $"(childExited={childExited}, childExitCode={childExitCode?.ToString(CultureInfo.InvariantCulture) ?? "<not-exited>"}, " +
+                $"captureFailureCode={System.Text.Json.JsonSerializer.Serialize(capture.FailureCode)}, captureExitCode={capture.ExitCode.ToString(CultureInfo.InvariantCulture)}, " +
+                $"stdoutMatch={stdoutMatches}, expectedStdoutLines={System.Text.Json.JsonSerializer.Serialize(expectedStdoutLines.Order())}, actualStdout={System.Text.Json.JsonSerializer.Serialize(capture.StandardOutput)}, " +
+                $"stderrMatch={stderrMatches}, expectedStderr={System.Text.Json.JsonSerializer.Serialize(expectedStderr)}, actualStderr={System.Text.Json.JsonSerializer.Serialize(capture.StandardError)})");
         }
         finally
         {
