@@ -126,52 +126,66 @@ public static class PortableInventoryManifest
     private static async Task<(List<PortableInventoryEntry> Entries, string Source)> ReadImportAsync(string path)
     {
         var bytes = await ReadBoundedAsync(path);
-        using var json = JsonDocument.Parse(bytes, DocumentOptions);
-        var root = json.RootElement;
-        if (root.ValueKind != JsonValueKind.Object) throw new JsonException("Manifest root must be an object.");
-        var version = root.TryGetProperty("version", out var value) && value.ValueKind == JsonValueKind.Number &&
-            value.TryGetInt32(out var number)
-            ? number : throw new JsonException("Manifest version is invalid.");
-        if (version == Version) return (ParseV3(bytes).Integrations, "import");
-        if (version is not (1 or 2)) throw new JsonException("Manifest version is unsupported.");
+        try
+        {
+            using var json = JsonDocument.Parse(bytes, DocumentOptions);
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new JsonException("Manifest root must be an object.");
+            var version = root.TryGetProperty("version", out var value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetInt32(out var number)
+                ? number : throw new JsonException("Manifest version is invalid.");
+            if (version == Version) return (ParseV3(bytes).Integrations, "import");
+            if (version is not (1 or 2)) throw new JsonException("Manifest version is unsupported.");
 
-        // Existing v1/v2 contracts stay strict. Migration retains identity only and never infers capabilities.
-        RegistryManifestValidator.Validate(bytes);
-        var legacy = JsonSerializer.Deserialize<LegacyDocument>(bytes, Options)
-            ?? throw new JsonException("Manifest is empty.");
-        if (legacy.Integrations is null || legacy.Integrations.Any(item => item is null ||
-                !GhExecutableIdentity.TryCreate(item).IsValid))
-            throw new JsonException("Legacy executable identity is invalid.");
-        return (legacy.Integrations.Select(item => new PortableInventoryEntry(
-            item.Name, item.ExecutablePath, item.Sha256, [], [], "migration")).ToList(), "migration");
+            // Existing v1/v2 contracts stay strict. Migration retains identity only and never infers capabilities.
+            RegistryManifestValidator.Validate(bytes);
+            var legacy = JsonSerializer.Deserialize<LegacyDocument>(bytes, Options)
+                ?? throw new JsonException("Manifest is empty.");
+            if (legacy.Integrations is null || legacy.Integrations.Any(item => item is null ||
+                    !GhExecutableIdentity.TryCreate(item).IsValid))
+                throw new JsonException("Legacy executable identity is invalid.");
+            return (legacy.Integrations.Select(item => new PortableInventoryEntry(
+                item.Name, item.ExecutablePath, item.Sha256, [], [], "migration")).ToList(), "migration");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or FormatException)
+        {
+            throw new JsonException("Manifest contains invalid JSON text or values.", exception);
+        }
     }
 
     private sealed record LegacyDocument(int Version, List<Integration>? Integrations);
 
     private static Document ParseV3(byte[] bytes)
     {
-        using var json = JsonDocument.Parse(bytes, DocumentOptions);
-        var root = json.RootElement;
-        CheckProperties(root, ["version", "trust", "integrations"]);
-        if (root.GetProperty("version").ValueKind != JsonValueKind.Number ||
-            !root.GetProperty("version").TryGetInt32(out var version) || version != Version || ReadString(root.GetProperty("trust")) != Trust)
-            throw new JsonException("Manifest version or trust is invalid.");
-        var rows = root.GetProperty("integrations");
-        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaximumEntries)
-            throw new JsonException("Manifest entries are invalid.");
-        var entries = new List<PortableInventoryEntry>();
-        foreach (var row in rows.EnumerateArray())
+        try
         {
-            CheckProperties(row, ["id", "executablePath", "sha256", "capabilities", "policyReferences", "source"]);
-            var entry = new PortableInventoryEntry(ReadString(row.GetProperty("id")),
-                ReadString(row.GetProperty("executablePath")), ReadString(row.GetProperty("sha256")),
-                ReadCapabilities(row.GetProperty("capabilities")), ReadStrings(row.GetProperty("policyReferences")),
-                ReadString(row.GetProperty("source")));
-            ValidateEntry(entry);
-            if (entries.Any(item => item.Id == entry.Id)) throw new JsonException("Manifest IDs are duplicated.");
-            entries.Add(entry);
+            using var json = JsonDocument.Parse(bytes, DocumentOptions);
+            var root = json.RootElement;
+            CheckProperties(root, ["version", "trust", "integrations"]);
+            if (root.GetProperty("version").ValueKind != JsonValueKind.Number ||
+                !root.GetProperty("version").TryGetInt32(out var version) || version != Version || ReadString(root.GetProperty("trust")) != Trust)
+                throw new JsonException("Manifest version or trust is invalid.");
+            var rows = root.GetProperty("integrations");
+            if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaximumEntries)
+                throw new JsonException("Manifest entries are invalid.");
+            var entries = new List<PortableInventoryEntry>();
+            foreach (var row in rows.EnumerateArray())
+            {
+                CheckProperties(row, ["id", "executablePath", "sha256", "capabilities", "policyReferences", "source"]);
+                var entry = new PortableInventoryEntry(ReadString(row.GetProperty("id")),
+                    ReadString(row.GetProperty("executablePath")), ReadString(row.GetProperty("sha256")),
+                    ReadCapabilities(row.GetProperty("capabilities")), ReadStrings(row.GetProperty("policyReferences")),
+                    ReadString(row.GetProperty("source")));
+                ValidateEntry(entry);
+                if (entries.Any(item => item.Id == entry.Id)) throw new JsonException("Manifest IDs are duplicated.");
+                entries.Add(entry);
+            }
+            return new Document(Version, Trust, entries);
         }
-        return new Document(Version, Trust, entries);
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or FormatException)
+        {
+            throw new JsonException("Manifest contains invalid JSON text or values.", exception);
+        }
     }
 
     private static List<string> ReadStrings(JsonElement value)
@@ -272,13 +286,27 @@ public static class PortableInventoryManifest
 
     private static async Task<byte[]> ReadBoundedAsync(string path)
     {
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read | FileShare.Delete, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var stream = OpenSnapshot(path);
         if (stream.Length > MaximumBytes) throw new JsonException("Manifest exceeds size limit.");
         var bytes = new byte[MaximumBytes + 1];
         var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false);
         if (count is 0 or > MaximumBytes) throw new JsonException("Manifest is empty or exceeds size limit.");
         return bytes.AsSpan(0, count).ToArray();
+    }
+
+    private static FileStream OpenSnapshot(string path)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            // Preserve genuine missing-file semantics before an identity-checked
+            // regular-file open. The nonblocking no-follow open rejects FIFOs and
+            // links (including dangling links) without waiting or treating them as missing.
+            _ = File.GetAttributes(path);
+            return LinuxRegularFile.OpenRead(path);
+        }
+
+        return new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.Read | FileShare.Delete, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
     }
 
     private static async Task<FileStream> AcquireLockAsync(string path)

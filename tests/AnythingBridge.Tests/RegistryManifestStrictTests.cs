@@ -157,12 +157,19 @@ internal static class RegistryManifestStrictTests
         var malformedEscapedText = "{\"version\":1,\"source\":\"\\uD800\",\"integrations\":[]}";
         var duplicateEscapedName = "{\"version\":1,\"ver\\u0073ion\":1,\"integrations\":[]}";
         var oversizedEntries = "{\"version\":1,\"integrations\":[" + JsonSerializer.Serialize(original, JsonOptions) + "," + JsonSerializer.Serialize(replacement, JsonOptions) + "]}";
+        var utf16Manifest = "{\"version\":1,\"integrations\":[]}";
         var invalidImports = new[]
         {
             unknownField, caseSpoofed, duplicateVersion, duplicateEntryPath, duplicateV2Trust,
             invalidV2Source, invalidV2Trust, unknownEntry, malformed, unsupported, oversize,
             wrongV1OptionalType, malformedEscapedText, duplicateEscapedName, oversizedEntries
-        }.Select(Encoding.UTF8.GetBytes).Append(new byte[]
+        }.Select(Encoding.UTF8.GetBytes).Concat(new[]
+        {
+            EncodeUtf16(utf16Manifest, bigEndian: false, withBom: false),
+            EncodeUtf16(utf16Manifest, bigEndian: false, withBom: true),
+            EncodeUtf16(utf16Manifest, bigEndian: true, withBom: false),
+            EncodeUtf16(utf16Manifest, bigEndian: true, withBom: true)
+        }).Append(new byte[]
         {
             0x7b, 0x22, 0x76, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e, 0x22, 0x3a, 0x31, 0xff, 0x7d
         }).ToArray();
@@ -581,6 +588,15 @@ internal static class RegistryManifestStrictTests
         }
 
         return false;
+    }
+
+    private static byte[] EncodeUtf16(string text, bool bigEndian, bool withBom)
+    {
+        var body = new UnicodeEncoding(bigEndian, byteOrderMark: false, throwOnInvalidBytes: true).GetBytes(text);
+        if (!withBom)
+            return body;
+        byte[] bom = bigEndian ? [0xFE, 0xFF] : [0xFF, 0xFE];
+        return [.. bom, .. body];
     }
 
     private static string EscapeJson(string value) =>

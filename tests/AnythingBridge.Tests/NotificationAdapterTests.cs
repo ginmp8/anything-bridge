@@ -22,10 +22,21 @@ internal static class NotificationAdapterTests
         check(!NotificationAdapterManifestStore.TryParse(
                 Encoding.UTF8.GetBytes(NotificationAdapterManifestStore.Serialize(sample with { Methods = ["Notify"] })), out _),
             "notification manifest rejects unreviewed methods");
-        var duplicateProperty = Encoding.UTF8.GetString(manifestBytes).Replace(
+        var manifestText = Encoding.UTF8.GetString(manifestBytes);
+        var duplicateProperty = manifestText.Replace(
             "\"version\": 1,", "\"version\": 1,\n  \"version\": 1,", StringComparison.Ordinal);
         check(!NotificationAdapterManifestStore.TryParse(Encoding.UTF8.GetBytes(duplicateProperty), out _),
             "notification manifest rejects duplicate JSON properties");
+        var surrogateValue = manifestText.Replace(
+            "\"status\": \"active\"", "\"status\": \"\\uD800\"", StringComparison.Ordinal);
+        check(surrogateValue != manifestText && !NotificationAdapterManifestStore.TryParse(
+                Encoding.UTF8.GetBytes(surrogateValue), out _),
+            "notification manifest rejects escaped lone surrogate in a string value without throwing");
+        var surrogateName = manifestText.Replace(
+            "\"version\": 1,", "\"version\": 1,\n  \"\\uD800\": true,", StringComparison.Ordinal);
+        check(surrogateName != manifestText && !NotificationAdapterManifestStore.TryParse(
+                Encoding.UTF8.GetBytes(surrogateName), out _),
+            "notification manifest rejects escaped lone surrogate in a property name without throwing");
         check(NotificationAdapterManifestStore.TryParse(
                 Encoding.UTF8.GetBytes(NotificationAdapterManifestStore.Serialize(sample with { Status = "revoked" })), out var revoked) &&
               revoked?.Status == "revoked", "notification manifest revocation is represented explicitly");
@@ -55,6 +66,20 @@ internal static class NotificationAdapterTests
 
         if (OperatingSystem.IsLinux())
         {
+            var surrogateRoot = Path.Combine(root, "notification-surrogate");
+            Directory.CreateDirectory(surrogateRoot);
+            foreach (var (name, contents) in new[] { ("value", surrogateValue), ("property", surrogateName) })
+            {
+                var invalidManifestPath = Path.Combine(surrogateRoot, name + ".json");
+                await File.WriteAllTextAsync(invalidManifestPath, contents, new UTF8Encoding(false));
+                var invalidCode = false;
+                try { _ = await NotificationAdapterManifestStore.ReadAsync(invalidManifestPath); }
+                catch (NotificationAdapterException exception)
+                {
+                    invalidCode = exception.Code == "manifest_invalid";
+                }
+                check(invalidCode, "notification manifest read reports manifest_invalid for escaped lone surrogate " + name);
+            }
             check(NotificationAdapter.TryParseLocalSessionAddress(
                     "unix:path=/tmp/dbus-test42,guid=0123456789abcdef0123456789abcdef", out var bus) &&
                   bus == "unix:path=/tmp/dbus-test42", "notification adapter accepts a local path session bus");

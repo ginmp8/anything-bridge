@@ -101,7 +101,8 @@ def run_dependency_provenance_fixtures():
         deep = "<x>" * (_PROV.MAX_XML_DEPTH + 2) + "</x>" * (_PROV.MAX_XML_DEPTH + 2)
         _fails(lambda: _PROV._xml(deep.encode()), "nesting exceeds")
         _fails(lambda: _PROV._xml(b"<!DOCTYPE x [<!ENTITY y 'z'>]><x>&y;</x>"), "DTD/entity")
-        _fails(lambda: _PROV._xml("<!DOCTYPE x><x/>".encode("utf-16le")), "DTD/entity")
+        # UTF-16 without a DTD isolates NUL/encoding rejection from the DTD branch.
+        _fails(lambda: _PROV._xml("<x/>".encode("utf-16le")), "DTD/entity")
         if hasattr(os, "mkfifo"):
             fifo = base / "fifo"
             os.mkfifo(fifo)

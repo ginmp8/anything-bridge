@@ -84,7 +84,7 @@ within the traversal budget. It skips aliases, extensions, plugins,
 and children under unknown syntax. Each process gets a cleared credential
 environment and a fresh executable fingerprint check. Inspection stops after
 60 seconds, 128 inventory entries, or command depth 8; each process has a
-10-second timeout and 64 KiB cap per output stream. Drift or cancellation discards partial
+10-second timeout and 64 Ki-character cap per output stream. Drift or cancellation discards partial
 inventory. Schema version 3 records executable path, SHA-256, capture time, gh
 version output, typed command/argument/flag metadata, and review diagnostics.
 Unrecognized or unstructured syntax stays marked for review. `grantsExecution`

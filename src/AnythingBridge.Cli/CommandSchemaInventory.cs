@@ -123,11 +123,10 @@ internal static class CommandSchemaInventory
     {
         capture = null;
         error = CommandSchemaInventoryError.MalformedCapture;
-        if (string.IsNullOrEmpty(json) || Encoding.UTF8.GetByteCount(json) > MaximumSchemaBytes)
-            return false;
-
         try
         {
+            if (string.IsNullOrEmpty(json) || Encoding.UTF8.GetByteCount(json) > MaximumSchemaBytes)
+                return false;
             using var document = JsonDocument.Parse(json, DocumentOptions);
             if (!HasUniqueProperties(document.RootElement))
                 return false;
@@ -140,7 +139,8 @@ internal static class CommandSchemaInventory
             error = CommandSchemaInventoryError.None;
             return true;
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or
+                                          ArgumentException or FormatException)
         {
             return false;
         }
@@ -151,10 +151,10 @@ internal static class CommandSchemaInventory
         out IReadOnlyList<CommandSchemaCorrection> corrections)
     {
         corrections = Array.Empty<CommandSchemaCorrection>();
-        if (string.IsNullOrEmpty(json) || Encoding.UTF8.GetByteCount(json) > MaximumSchemaBytes)
-            return false;
         try
         {
+            if (string.IsNullOrEmpty(json) || Encoding.UTF8.GetByteCount(json) > MaximumSchemaBytes)
+                return false;
             using var document = JsonDocument.Parse(json, DocumentOptions);
             if (document.RootElement.ValueKind != JsonValueKind.Array ||
                 document.RootElement.GetArrayLength() > MaximumCaptures * 2 ||
@@ -170,7 +170,8 @@ internal static class CommandSchemaInventory
             corrections = parsed;
             return true;
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or
+                                          ArgumentException or FormatException)
         {
             return false;
         }
@@ -286,10 +287,10 @@ internal static class CommandSchemaInventory
     {
         inventory = null;
         error = CommandSchemaInventoryError.InvalidSchema;
-        if (string.IsNullOrEmpty(json) || Encoding.UTF8.GetByteCount(json) > MaximumSchemaBytes)
-            return false;
         try
         {
+            if (string.IsNullOrEmpty(json) || Encoding.UTF8.GetByteCount(json) > MaximumSchemaBytes)
+                return false;
             using var document = JsonDocument.Parse(json, DocumentOptions);
             if (!HasUniqueProperties(document.RootElement))
                 return false;
@@ -302,7 +303,8 @@ internal static class CommandSchemaInventory
             error = CommandSchemaInventoryError.None;
             return true;
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or
+                                          ArgumentException or FormatException)
         {
             return false;
         }

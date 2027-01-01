@@ -99,7 +99,8 @@ internal static class PortableInventoryManifestTests
             "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[\"shell\"],\"policyReferences\":[],\"source\":\"import\"}]}",
             "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[\"github_cli_help_inventory\"],\"policyReferences\":[\"../../grant\"],\"source\":\"import\"}]}",
             "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[{\"kind\":\"github_cli_help_inventory\",\"command\":\"sh\"}],\"policyReferences\":[],\"source\":\"import\"}]}",
-            "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[\"github_cli_help_inventory\"],\"policyReferences\":[\"policy;grant-all\"],\"source\":\"remote\"}]}",
+            "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[\"github_cli_help_inventory\"],\"policyReferences\":[],\"source\":\"remote\"}]}",
+            "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[\"github_cli_help_inventory\"],\"policyReferences\":[\"policy;grant-all\"],\"source\":\"import\"}]}",
             "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":\"/bin/gh\",\"sha256\":\"" + new string('d', 64) + "\",\"capabilities\":[\"github_cli_help_inventory\"],\"policyReferences\":[],\"source\":\"import\",\"enabled\":true}]}"
         };
         var invalidDirectory = Path.Combine(root, "invalid");
@@ -115,6 +116,206 @@ internal static class PortableInventoryManifestTests
             check(rejected && (await File.ReadAllBytesAsync(importedPath)).SequenceEqual(baseline),
                 $"invalid capability or policy metadata {index} rejects without mutation");
         }
+
+        var executableJson = JsonSerializer.Serialize(executable);
+        var escapedLoneSurrogatePathJson = executableJson[..^1] + "\\uD800\"";
+        var surrogateCases = new (string Description, string Json)[]
+        {
+            ("v3 lone-surrogate value in executable path",
+                "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[{\"id\":\"x\",\"executablePath\":" +
+                escapedLoneSurrogatePathJson + ",\"sha256\":\"" + new string('d', 64) +
+                "\",\"capabilities\":[],\"policyReferences\":[],\"source\":\"import\"}]}"),
+            ("v3 lone-surrogate property name",
+                "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[],\"\\uD800\":true}")
+        };
+        for (var index = 0; index < surrogateCases.Length; index++)
+        {
+            var input = Path.Combine(invalidDirectory, "surrogate-" + index + ".json");
+            await File.WriteAllTextAsync(input, surrogateCases[index].Json, new UTF8Encoding(false));
+            var rejected = false;
+            try { await PortableInventoryManifest.ImportAsync(importedPath, input); }
+            catch (JsonException) { rejected = true; }
+            check(rejected && (await File.ReadAllBytesAsync(importedPath)).SequenceEqual(baseline),
+                surrogateCases[index].Description + " is rejected as JsonException without mutating the target");
+        }
+
+        async Task<bool> ThrowsJsonAsync(Func<Task> operation)
+        {
+            try { await operation(); return false; }
+            catch (JsonException) { return true; }
+        }
+
+        var surrogateLivePath = Path.Combine(root, "surrogate-live.json");
+        var surrogateLiveBytes = Encoding.UTF8.GetBytes(
+            "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[],\"\\uD800\":true}");
+        await File.WriteAllBytesAsync(surrogateLivePath, surrogateLiveBytes);
+        check(await ThrowsJsonAsync(() => PortableInventoryManifest.ListAsync(surrogateLivePath)) &&
+              await ThrowsJsonAsync(() => PortableInventoryManifest.ExportAsync(surrogateLivePath)) &&
+              await ThrowsJsonAsync(() => PortableInventoryManifest.UnregisterAsync(surrogateLivePath, "gh-inventory")) &&
+              (await File.ReadAllBytesAsync(surrogateLivePath)).SequenceEqual(surrogateLiveBytes),
+            "lone-surrogate live manifest fails closed as JsonException without mutation");
+        var surrogateBackupPath = surrogateLivePath + ".previous.json";
+        await File.WriteAllBytesAsync(surrogateBackupPath, surrogateLiveBytes);
+        check(await ThrowsJsonAsync(() => PortableInventoryManifest.RestoreAsync(surrogateLivePath, exact: true)) &&
+              (await File.ReadAllBytesAsync(surrogateLivePath)).SequenceEqual(surrogateLiveBytes) &&
+              (await File.ReadAllBytesAsync(surrogateBackupPath)).SequenceEqual(surrogateLiveBytes),
+            "lone-surrogate backup fails both restore validation and mutation contracts");
+
+        string V3Entry(string idJson, string pathJson) =>
+            "{\"id\":" + idJson + ",\"executablePath\":" + pathJson +
+            ",\"sha256\":\"" + new string('d', 64) +
+            "\",\"capabilities\":[\"github_cli_help_inventory\"],\"policyReferences\":[\"policy:read-only\"],\"source\":\"import\"}";
+        string V3Manifest(string entryJson) =>
+            "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[" + entryJson + "]}";
+        var validV3Json = V3Manifest(V3Entry("\"valid-id\"", executableJson));
+        var validV3Bytes = Encoding.UTF8.GetBytes(validV3Json);
+        var utf8ControlSource = Path.Combine(invalidDirectory, "valid-v3-utf8.json");
+        var utf8ControlTarget = Path.Combine(root, "valid-v3-utf8-target.json");
+        await File.WriteAllBytesAsync(utf8ControlSource, validV3Bytes);
+        await PortableInventoryManifest.ImportAsync(utf8ControlTarget, utf8ControlSource);
+        var utf8Control = (await PortableInventoryManifest.ListAsync(utf8ControlTarget)).Single();
+        check(utf8Control.Id == "valid-id" && utf8Control.ExecutablePath == executable,
+            "valid UTF-8 v3 manifest without BOM is accepted as the positive encoding control");
+
+        var malformedUtf8Bytes = Encoding.UTF8.GetBytes(V3Manifest(V3Entry(
+            "\"malformed-utf8\"", JsonSerializer.Serialize(executable + "utf8probe"))));
+        var utf8Marker = Encoding.UTF8.GetBytes("utf8probe");
+        var utf8MarkerIndex = malformedUtf8Bytes.AsSpan().IndexOf(utf8Marker);
+        check(utf8MarkerIndex >= 0, "malformed raw UTF-8 fixture locates its path marker");
+        malformedUtf8Bytes[utf8MarkerIndex + utf8Marker.Length - 1] = 0xFF;
+        var rawSurrogateBytes = Encoding.UTF8.GetBytes(V3Manifest(V3Entry(
+            "\"raw-surrogate\"", JsonSerializer.Serialize(executable + "PLACEHOLDER"))));
+        var placeholder = Encoding.UTF8.GetBytes("PLACEHOLDER");
+        var placeholderIndex = rawSurrogateBytes.AsSpan().IndexOf(placeholder);
+        check(placeholderIndex >= 0, "raw surrogate UTF-8 fixture locates its path marker");
+        rawSurrogateBytes = [.. rawSurrogateBytes[..placeholderIndex], 0xED, 0xA0, 0x80,
+            .. rawSurrogateBytes[(placeholderIndex + placeholder.Length)..]];
+        var invalidEncodingCases = new (string Description, byte[] Bytes)[]
+        {
+            ("malformed raw UTF-8 string", malformedUtf8Bytes),
+            ("raw CESU-8 surrogate bytes", rawSurrogateBytes),
+            ("UTF-8 BOM", [0xEF, 0xBB, 0xBF, .. validV3Bytes])
+        };
+        for (var index = 0; index < invalidEncodingCases.Length; index++)
+        {
+            var source = Path.Combine(invalidDirectory, "encoding-" + index + ".json");
+            await File.WriteAllBytesAsync(source, invalidEncodingCases[index].Bytes);
+            var liveInput = Path.Combine(invalidDirectory, "encoding-live-" + index + ".json");
+            await File.WriteAllBytesAsync(liveInput, invalidEncodingCases[index].Bytes);
+            check(await ThrowsJsonAsync(() => PortableInventoryManifest.ImportAsync(importedPath, source)) &&
+                  await ThrowsJsonAsync(() => PortableInventoryManifest.ListAsync(liveInput)) &&
+                  await ThrowsJsonAsync(() => PortableInventoryManifest.ExportAsync(liveInput)) &&
+                  (await File.ReadAllBytesAsync(importedPath)).SequenceEqual(baseline) &&
+                  (await File.ReadAllBytesAsync(source)).SequenceEqual(invalidEncodingCases[index].Bytes) &&
+                  (await File.ReadAllBytesAsync(liveInput)).SequenceEqual(invalidEncodingCases[index].Bytes),
+                invalidEncodingCases[index].Description +
+                " is rejected as JsonException on import and live paths without mutation");
+        }
+
+        var supplementaryCharacter = char.ConvertFromUtf32(0x1F600);
+        var supplementaryPath = executable + supplementaryCharacter;
+        var escapedExecutableJson = executableJson[..^1];
+        var rawSupplementaryPathJson = escapedExecutableJson + supplementaryCharacter + "\"";
+        var escapedSupplementaryPathJson = escapedExecutableJson + "\\uD83D\\uDE00\"";
+        var escapedSupplementarySource = Path.Combine(invalidDirectory, "supplementary-escaped.json");
+        await File.WriteAllTextAsync(escapedSupplementarySource,
+            V3Manifest(V3Entry("\"supplementary-escaped\"", escapedSupplementaryPathJson)), new UTF8Encoding(false));
+        var escapedSupplementaryTarget = Path.Combine(root, "supplementary-escaped-target.json");
+        await PortableInventoryManifest.ImportAsync(escapedSupplementaryTarget, escapedSupplementarySource);
+        var escapedSupplementary = (await PortableInventoryManifest.ListAsync(escapedSupplementaryTarget)).Single();
+        var rawSupplementarySource = Path.Combine(invalidDirectory, "supplementary-raw.json");
+        await File.WriteAllTextAsync(rawSupplementarySource,
+            V3Manifest(V3Entry("\"supplementary-raw\"", rawSupplementaryPathJson)), new UTF8Encoding(false));
+        var rawSupplementaryTarget = Path.Combine(root, "supplementary-raw-target.json");
+        await PortableInventoryManifest.ImportAsync(rawSupplementaryTarget, rawSupplementarySource);
+        var rawSupplementary = (await PortableInventoryManifest.ListAsync(rawSupplementaryTarget)).Single();
+        check(escapedSupplementaryPathJson != rawSupplementaryPathJson &&
+              escapedSupplementaryPathJson.Contains("\\uD83D\\uDE00", StringComparison.Ordinal) &&
+              escapedSupplementary.Id == "supplementary-escaped" &&
+              escapedSupplementary.ExecutablePath == supplementaryPath &&
+              rawSupplementary.Id == "supplementary-raw" &&
+              rawSupplementary.ExecutablePath == supplementaryPath,
+            "valid supplementary surrogate pairs round-trip in escaped and raw UTF-8 v3 manifests");
+
+        var invalidIdJson = V3Manifest(V3Entry("\"../bad\"", executableJson));
+        var validIdJson = V3Manifest(V3Entry("\"valid-id\"", executableJson));
+        var validIdImportSource = Path.Combine(invalidDirectory, "valid-id-import.json");
+        await File.WriteAllTextAsync(validIdImportSource, validIdJson, new UTF8Encoding(false));
+        var validIdImportTarget = Path.Combine(root, "valid-id-import-target.json");
+        await PortableInventoryManifest.ImportAsync(validIdImportTarget, validIdImportSource);
+        check((await PortableInventoryManifest.ListAsync(validIdImportTarget)).Single().Id == "valid-id",
+            "valid-ID v3 import fixture is accepted as the positive control");
+        var invalidIdImportSource = Path.Combine(invalidDirectory, "invalid-id-import.json");
+        await File.WriteAllTextAsync(invalidIdImportSource, invalidIdJson, new UTF8Encoding(false));
+        var invalidIdImportBytes = await File.ReadAllBytesAsync(invalidIdImportSource);
+        check(await ThrowsJsonAsync(() => PortableInventoryManifest.ImportAsync(importedPath, invalidIdImportSource)) &&
+              (await File.ReadAllBytesAsync(importedPath)).SequenceEqual(baseline) &&
+              (await File.ReadAllBytesAsync(invalidIdImportSource)).SequenceEqual(invalidIdImportBytes),
+            "v3 import rejects otherwise-valid stored record with invalid ID as JsonException without mutation");
+
+        var validIdLivePath = Path.Combine(root, "valid-id-live.json");
+        await File.WriteAllTextAsync(validIdLivePath, validIdJson, new UTF8Encoding(false));
+        check((await PortableInventoryManifest.ListAsync(validIdLivePath)).Single().Id == "valid-id",
+            "valid-ID live v3 manifest fixture is accepted as the positive control");
+        var invalidIdLivePath = Path.Combine(root, "invalid-id-live.json");
+        await File.WriteAllTextAsync(invalidIdLivePath, invalidIdJson, new UTF8Encoding(false));
+        var invalidIdLiveBytes = await File.ReadAllBytesAsync(invalidIdLivePath);
+        check(await ThrowsJsonAsync(() => PortableInventoryManifest.ListAsync(invalidIdLivePath)) &&
+              await ThrowsJsonAsync(() => PortableInventoryManifest.ExportAsync(invalidIdLivePath)) &&
+              await ThrowsJsonAsync(() => PortableInventoryManifest.UnregisterAsync(invalidIdLivePath, "valid-id")) &&
+              (await File.ReadAllBytesAsync(invalidIdLivePath)).SequenceEqual(invalidIdLiveBytes),
+            "v3 live manifest rejects otherwise-valid stored record with invalid ID as JsonException without mutation");
+
+        var validIdRestorePath = Path.Combine(root, "valid-id-restore.json");
+        var validIdRestoreBackupPath = validIdRestorePath + ".previous.json";
+        await File.WriteAllTextAsync(validIdRestorePath,
+            V3Manifest(V3Entry("\"live-id\"", executableJson)), new UTF8Encoding(false));
+        var validIdBackupBytes = Encoding.UTF8.GetBytes(validIdJson);
+        await File.WriteAllBytesAsync(validIdRestoreBackupPath, validIdBackupBytes);
+        await PortableInventoryManifest.RestoreAsync(validIdRestorePath, exact: true);
+        check((await PortableInventoryManifest.ListAsync(validIdRestorePath)).Single().Id == "valid-id" &&
+              (await File.ReadAllBytesAsync(validIdRestoreBackupPath)).SequenceEqual(validIdBackupBytes),
+            "valid-ID v3 backup fixture is accepted as the positive control for restore");
+        var invalidIdRestorePath = Path.Combine(root, "invalid-id-restore.json");
+        var invalidIdRestoreBackupPath = invalidIdRestorePath + ".previous.json";
+        var restoreLiveBytes = Encoding.UTF8.GetBytes(V3Manifest(V3Entry("\"live-id\"", executableJson)));
+        var invalidIdBackupBytes = Encoding.UTF8.GetBytes(invalidIdJson);
+        await File.WriteAllBytesAsync(invalidIdRestorePath, restoreLiveBytes);
+        await File.WriteAllBytesAsync(invalidIdRestoreBackupPath, invalidIdBackupBytes);
+        check(await ThrowsJsonAsync(() => PortableInventoryManifest.RestoreAsync(invalidIdRestorePath, exact: true)) &&
+              await ThrowsJsonAsync(() => PortableInventoryManifest.RestoreAsync(invalidIdRestorePath)) &&
+              (await File.ReadAllBytesAsync(invalidIdRestorePath)).SequenceEqual(restoreLiveBytes) &&
+              (await File.ReadAllBytesAsync(invalidIdRestoreBackupPath)).SequenceEqual(invalidIdBackupBytes),
+            "v3 backup restore rejects otherwise-valid stored record with invalid ID as JsonException without mutation");
+
+        var utf16Base = "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[]}";
+        var utf16Cases = new (string Description, byte[] Bytes)[]
+        {
+            ("UTF-16LE without BOM", EncodeUtf16(utf16Base, bigEndian: false, withBom: false)),
+            ("UTF-16LE with BOM", EncodeUtf16(utf16Base, bigEndian: false, withBom: true)),
+            ("UTF-16BE without BOM", EncodeUtf16(utf16Base, bigEndian: true, withBom: false)),
+            ("UTF-16BE with BOM", EncodeUtf16(utf16Base, bigEndian: true, withBom: true))
+        };
+        for (var index = 0; index < utf16Cases.Length; index++)
+        {
+            var input = Path.Combine(invalidDirectory, "utf16-" + index + ".json");
+            await File.WriteAllBytesAsync(input, utf16Cases[index].Bytes);
+            var rejected = false;
+            try { await PortableInventoryManifest.ImportAsync(importedPath, input); }
+            catch (JsonException) { rejected = true; }
+            check(rejected && (await File.ReadAllBytesAsync(importedPath)).SequenceEqual(baseline) &&
+                  (await File.ReadAllBytesAsync(input)).SequenceEqual(utf16Cases[index].Bytes),
+                utf16Cases[index].Description + " portable manifest is rejected as JsonException without mutation");
+        }
+
+        var oversizeV3Path = Path.Combine(invalidDirectory, "oversize-v3.json");
+        var oversizeV3 = "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[]}" + new string(' ', 33 * 1024);
+        await File.WriteAllTextAsync(oversizeV3Path, oversizeV3, new UTF8Encoding(false));
+        var oversizeV3Rejected = false;
+        try { await PortableInventoryManifest.ImportAsync(importedPath, oversizeV3Path); }
+        catch (JsonException) { oversizeV3Rejected = true; }
+        check(oversizeV3Rejected && (await File.ReadAllBytesAsync(importedPath)).SequenceEqual(baseline),
+            "portable manifest above the 32 KiB byte cap is rejected without mutation");
 
         var badV1 = Path.Combine(invalidDirectory, "bad-v1.json");
         await File.WriteAllTextAsync(badV1, "{\"version\":1,\"integrations\":[],\"capabilities\":[\"shell\"]}");
@@ -234,6 +435,181 @@ internal static class PortableInventoryManifestTests
         await PortableInventoryManifest.UnregisterAsync(path, "gh-inventory");
         check((await PortableInventoryManifest.ListAsync(path)).Count == 0,
             "unregister removes an inventory definition without touching authority state");
+
+        if (OperatingSystem.IsLinux())
+        {
+            var linuxRoot = Path.Combine(root, "linux-regular-read");
+            Directory.CreateDirectory(linuxRoot);
+            var validPath = Path.Combine(linuxRoot, "valid.json");
+            await PortableInventoryManifest.RegisterAsync(validPath, entry);
+            var validBytes = await File.ReadAllBytesAsync(validPath);
+            var validList = await PortableInventoryManifest.ListAsync(validPath);
+            check(validList.Count == 1 && validList[0].Id == entry.Id &&
+                  (await PortableInventoryManifest.ExportAsync(validPath)).Contains(entry.Id, StringComparison.Ordinal),
+                "Linux portable manifest regular-file control reads and exports");
+            var absentPath = Path.Combine(linuxRoot, "absent.json");
+            check((await PortableInventoryManifest.ListAsync(absentPath)).Count == 0 &&
+                  !(await PortableInventoryManifest.ExportAsync(absentPath)).Contains(entry.Id, StringComparison.Ordinal),
+                "Linux portable manifest preserves genuine missing-file behavior for list and export");
+            var missingWritePath = Path.Combine(linuxRoot, "created.json");
+            await PortableInventoryManifest.RegisterAsync(missingWritePath, entry);
+            check((await PortableInventoryManifest.ListAsync(missingWritePath)).Count == 1,
+                "Linux portable manifest preserves genuine missing-file mutation behavior");
+
+            var importTarget = Path.Combine(linuxRoot, "import-target.json");
+            await PortableInventoryManifest.RegisterAsync(importTarget, entry);
+            var importedBaseline = await File.ReadAllBytesAsync(importTarget);
+
+            var fifoPath = Path.Combine(linuxRoot, "manifest.fifo");
+            var create = new ProcessStartInfo("/usr/bin/mkfifo") { UseShellExecute = false };
+            create.ArgumentList.Add(fifoPath);
+            using (var process = Process.Start(create) ?? throw new InvalidOperationException("Cannot create inert FIFO."))
+            {
+                await process.WaitForExitAsync();
+                check(process.ExitCode == 0, "Linux portable manifest FIFO fixture is created");
+            }
+            var fifoProbe = Task.Run(async () =>
+            {
+                try
+                {
+                    _ = await PortableInventoryManifest.ListAsync(fifoPath);
+                    return false;
+                }
+                catch (IOException)
+                {
+                    return true;
+                }
+            });
+            var fifoRejected = await fifoProbe.WaitAsync(TimeSpan.FromSeconds(3));
+            var fifoImportRejected = false;
+            try { await PortableInventoryManifest.ImportAsync(importTarget, fifoPath); }
+            catch (IOException) { fifoImportRejected = true; }
+            check(fifoRejected && fifoImportRejected &&
+                  (await File.ReadAllBytesAsync(importTarget)).SequenceEqual(importedBaseline),
+                "Linux portable manifest rejects FIFO promptly for reads and import without mutating target");
+
+            var linkPath = Path.Combine(linuxRoot, "linked.json");
+            File.CreateSymbolicLink(linkPath, validPath);
+            var linkRejected = false;
+            try { _ = await PortableInventoryManifest.ListAsync(linkPath); }
+            catch (IOException) { linkRejected = true; }
+            var linkImportRejected = false;
+            try { await PortableInventoryManifest.ImportAsync(importTarget, linkPath); }
+            catch (IOException) { linkImportRejected = true; }
+            check(linkRejected && linkImportRejected &&
+                  (await File.ReadAllBytesAsync(importTarget)).SequenceEqual(importedBaseline) &&
+                  (await File.ReadAllBytesAsync(validPath)).SequenceEqual(validBytes) &&
+                  new FileInfo(linkPath).LinkTarget is not null,
+                "Linux portable manifest rejects symlink reads and import while preserving target bytes and link");
+
+            var danglingPath = Path.Combine(linuxRoot, "dangling.json");
+            File.CreateSymbolicLink(danglingPath, Path.Combine(linuxRoot, "nonexistent.json"));
+            var danglingListRejected = false;
+            try { _ = await PortableInventoryManifest.ListAsync(danglingPath); }
+            catch (IOException) { danglingListRejected = true; }
+            var danglingExportRejected = false;
+            try { _ = await PortableInventoryManifest.ExportAsync(danglingPath); }
+            catch (IOException) { danglingExportRejected = true; }
+            var danglingImportRejected = false;
+            try { await PortableInventoryManifest.ImportAsync(importTarget, danglingPath); }
+            catch (IOException) { danglingImportRejected = true; }
+            check(danglingListRejected && danglingExportRejected && danglingImportRejected &&
+                  (await File.ReadAllBytesAsync(importTarget)).SequenceEqual(importedBaseline) &&
+                  new FileInfo(danglingPath).LinkTarget is not null,
+                "Linux portable manifest rejects dangling symlink rather than treating it as missing");
+
+            var mutationLinkPath = Path.Combine(linuxRoot, "mutation-link.json");
+            File.CreateSymbolicLink(mutationLinkPath, validPath);
+            var mutationLinkRejected = false;
+            try { await PortableInventoryManifest.RegisterAsync(mutationLinkPath, entry with { Id = "link-mutation" }); }
+            catch (IOException) { mutationLinkRejected = true; }
+            check(mutationLinkRejected &&
+                  (await File.ReadAllBytesAsync(validPath)).SequenceEqual(validBytes) &&
+                  new FileInfo(mutationLinkPath).LinkTarget is not null,
+                "Linux portable manifest mutation rejects symlink target without following or replacing the link");
+
+            var mutationFifoPath = Path.Combine(linuxRoot, "mutation.fifo");
+            var createMutationFifo = new ProcessStartInfo("/usr/bin/mkfifo") { UseShellExecute = false };
+            createMutationFifo.ArgumentList.Add(mutationFifoPath);
+            using (var process = Process.Start(createMutationFifo) ?? throw new InvalidOperationException("Cannot create inert FIFO."))
+            {
+                await process.WaitForExitAsync();
+                check(process.ExitCode == 0, "Linux portable manifest mutation FIFO fixture is created");
+            }
+            var mutationFifoProbe = Task.Run(async () =>
+            {
+                try
+                {
+                    await PortableInventoryManifest.RegisterAsync(mutationFifoPath, entry with { Id = "fifo-mutation" });
+                    return false;
+                }
+                catch (IOException)
+                {
+                    return true;
+                }
+            });
+            var mutationFifoRejected = await mutationFifoProbe.WaitAsync(TimeSpan.FromSeconds(3));
+            check(mutationFifoRejected &&
+                  !LinuxRegularFile.IsRegularPath(mutationFifoPath) &&
+                  File.Exists(mutationFifoPath),
+                "Linux portable manifest mutation rejects FIFO target promptly without replacing it");
+
+            var restorePath = Path.Combine(linuxRoot, "restore-live.json");
+            var restoreBytes = Encoding.UTF8.GetBytes("{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[]}");
+            await File.WriteAllBytesAsync(restorePath, restoreBytes);
+            var linuxBackupPath = restorePath + ".previous.json";
+            File.CreateSymbolicLink(linuxBackupPath, validPath);
+            var backupLinkRejected = false;
+            try { await PortableInventoryManifest.RestoreAsync(restorePath, exact: true); }
+            catch (IOException) { backupLinkRejected = true; }
+            check(backupLinkRejected && (await File.ReadAllBytesAsync(restorePath)).SequenceEqual(restoreBytes) &&
+                  (await File.ReadAllBytesAsync(validPath)).SequenceEqual(validBytes) &&
+                  new FileInfo(linuxBackupPath).LinkTarget is not null,
+                "Linux portable manifest restore rejects a symlinked backup without mutation");
+            File.Delete(linuxBackupPath);
+            File.CreateSymbolicLink(linuxBackupPath, Path.Combine(linuxRoot, "missing-backup.json"));
+            var backupDanglingRejected = false;
+            try { await PortableInventoryManifest.RestoreAsync(restorePath, exact: true); }
+            catch (IOException) { backupDanglingRejected = true; }
+            check(backupDanglingRejected && (await File.ReadAllBytesAsync(restorePath)).SequenceEqual(restoreBytes) &&
+                  new FileInfo(linuxBackupPath).LinkTarget is not null,
+                "Linux portable manifest restore rejects a dangling backup link without mutation");
+
+            var backupFifoRestorePath = Path.Combine(linuxRoot, "restore-fifo-backup.json");
+            var backupFifoRestoreBytes = Encoding.UTF8.GetBytes(
+                "{\"version\":3,\"trust\":\"inventory-only\",\"integrations\":[]}");
+            await File.WriteAllBytesAsync(backupFifoRestorePath, backupFifoRestoreBytes);
+            var backupFifoPath = backupFifoRestorePath + ".previous.json";
+            var createBackupFifo = new ProcessStartInfo("/usr/bin/mkfifo") { UseShellExecute = false };
+            createBackupFifo.ArgumentList.Add(backupFifoPath);
+            using (var process = Process.Start(createBackupFifo) ?? throw new InvalidOperationException("Cannot create inert FIFO."))
+            {
+                await process.WaitForExitAsync();
+                check(process.ExitCode == 0, "Linux portable manifest backup FIFO fixture is created");
+            }
+            var backupFifoProbe = Task.Run(async () =>
+            {
+                try { await PortableInventoryManifest.RestoreAsync(backupFifoRestorePath, exact: true); return false; }
+                catch (IOException) { }
+                try { await PortableInventoryManifest.RestoreAsync(backupFifoRestorePath); return false; }
+                catch (IOException) { return true; }
+            });
+            var backupFifoRejected = await backupFifoProbe.WaitAsync(TimeSpan.FromSeconds(3));
+            check(backupFifoRejected &&
+                  (await File.ReadAllBytesAsync(backupFifoRestorePath)).SequenceEqual(backupFifoRestoreBytes) &&
+                  !LinuxRegularFile.IsRegularPath(backupFifoPath) &&
+                  File.Exists(backupFifoPath),
+                "Linux portable manifest restore rejects FIFO backup promptly in both modes without mutation");
+        }
+    }
+
+    private static byte[] EncodeUtf16(string text, bool bigEndian, bool withBom)
+    {
+        var body = new UnicodeEncoding(bigEndian, byteOrderMark: false, throwOnInvalidBytes: true).GetBytes(text);
+        if (!withBom)
+            return body;
+        byte[] bom = bigEndian ? [0xFE, 0xFF] : [0xFF, 0xFE];
+        return [.. bom, .. body];
     }
 
     private static Process StartWriter(string path, string id, string executable, string sha256)

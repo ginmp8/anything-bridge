@@ -140,10 +140,18 @@ internal static class CommandSchemaRegistry
 
     private static CommandSchemaRegistryDocument Parse(byte[] bytes)
     {
-        using var json = JsonDocument.Parse(bytes, DocumentOptions);
-        RejectDuplicateProperties(json.RootElement);
-        var document = JsonSerializer.Deserialize<CommandSchemaRegistryDocument>(bytes, Options)
-            ?? throw new JsonException("Schema registry is empty.");
+        CommandSchemaRegistryDocument document;
+        try
+        {
+            using var json = JsonDocument.Parse(bytes, DocumentOptions);
+            RejectDuplicateProperties(json.RootElement);
+            document = JsonSerializer.Deserialize<CommandSchemaRegistryDocument>(bytes, Options)
+                ?? throw new JsonException("Schema registry is empty.");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentException or FormatException)
+        {
+            throw new JsonException("Schema registry contains invalid JSON text or values.", exception);
+        }
         ValidateDocument(document);
         return document;
     }
@@ -171,7 +179,8 @@ internal static class CommandSchemaRegistry
             throw new JsonException("Schema registry is invalid.");
         foreach (var record in document.Schemas)
         {
-            ValidateId(record.Id);
+            if (record.Id is null || !IsValidId(record.Id))
+                throw new JsonException("Schema registry record is invalid.");
             if (record.RegisteredAtUtc == default || record.UpdatedAtUtc == default || record.ReviewedAtUtc == default ||
                 record.RegisteredAtUtc.Offset != TimeSpan.Zero || record.UpdatedAtUtc.Offset != TimeSpan.Zero ||
                 record.ReviewedAtUtc.Offset != TimeSpan.Zero || record.RegisteredAtUtc > record.ReviewedAtUtc ||

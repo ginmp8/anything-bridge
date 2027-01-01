@@ -445,6 +445,42 @@ internal static class CommandSchemaInventoryTests
                   ["command-schema", "registry", "register", registryPath, "bad-schema", malformedRegistryPath, "--reviewed"],
                   TextWriter.Null, TextWriter.Null) != 0,
             "registry rejects malformed or unauthorized schema documents");
+        var surrogateRegistryPath = Path.Combine(root, "surrogate-property-schemas.json");
+        await File.WriteAllTextAsync(surrogateRegistryPath,
+            "{\"\\uD800\":true,\"registryVersion\":1,\"trust\":\"inventory-only\",\"schemas\":[]}",
+            new UTF8Encoding(false));
+        var surrogateRegistryRejected = false;
+        try { _ = await CommandSchemaRegistry.ListAsync(surrogateRegistryPath); }
+        catch (JsonException) { surrogateRegistryRejected = true; }
+        check(surrogateRegistryRejected,
+            "command schema registry rejects lone-surrogate property name as JsonException");
+        var validIdRegistryPath = Path.Combine(root, "valid-id-schemas.json");
+        await CommandSchemaRegistry.RegisterAsync(validIdRegistryPath, "valid-record", schema);
+        var validRegistryRecord = (await CommandSchemaRegistry.ListAsync(validIdRegistryPath)).Single();
+        check(validRegistryRecord.Id == "valid-record" &&
+              validRegistryRecord.RegisteredAtUtc != default &&
+              validRegistryRecord.RegisteredAtUtc.Offset == TimeSpan.Zero &&
+              validRegistryRecord.UpdatedAtUtc.Offset == TimeSpan.Zero &&
+              validRegistryRecord.ReviewedAtUtc.Offset == TimeSpan.Zero &&
+              validRegistryRecord.Schema is not null,
+            "command schema registry positive-control fixture has valid ID, UTC timestamps, and non-null schema");
+        var validRegistryText = await File.ReadAllTextAsync(validIdRegistryPath);
+        var invalidIdRegistryText = validRegistryText.Replace(
+            "\"id\": \"valid-record\"", "\"id\": \"../bad\"", StringComparison.Ordinal);
+        check(invalidIdRegistryText != validRegistryText,
+            "invalid-ID registry fixture changes only the record ID from the valid positive control");
+        var invalidIdRegistryPath = Path.Combine(root, "invalid-id-schemas.json");
+        await File.WriteAllTextAsync(invalidIdRegistryPath, invalidIdRegistryText, new UTF8Encoding(false));
+        var invalidIdRegistryBytes = await File.ReadAllBytesAsync(invalidIdRegistryPath);
+        var invalidIdRegistryRejected = false;
+        try { _ = await CommandSchemaRegistry.ListAsync(invalidIdRegistryPath); }
+        catch (JsonException) { invalidIdRegistryRejected = true; }
+        var invalidIdRegistryMutationRejected = false;
+        try { await CommandSchemaRegistry.RegisterAsync(invalidIdRegistryPath, "another-record", schema); }
+        catch (JsonException) { invalidIdRegistryMutationRejected = true; }
+        check(invalidIdRegistryRejected && invalidIdRegistryMutationRejected &&
+              (await File.ReadAllBytesAsync(invalidIdRegistryPath)).SequenceEqual(invalidIdRegistryBytes),
+            "command schema registry rejects otherwise-valid persisted record with invalid ID as JsonException without mutation");
 
         var rootCapturePath = Path.Combine(root, "root-help-capture.json");
         var versionCapturePath = Path.Combine(root, "version-capture.json");
@@ -533,15 +569,63 @@ internal static class CommandSchemaInventoryTests
         check(!CommandSchemaInventory.TryCreate([malformedHelp], [], out _, out var malformedError) &&
               malformedError == CommandSchemaInventoryError.MalformedHelp,
             "malformed help without usage is rejected");
-        check(!CommandSchemaInventory.TryParseCapture(
-                "{\"captureVersion\":1,\"captureVersion\":1}", out _, out _) &&
-              !CommandSchemaInventory.TryParseCapture(JsonSerializer.Serialize(rootHelp, JsonOptions)
+        var serializedCapture = JsonSerializer.Serialize(rootHelp, JsonOptions);
+        var duplicateCapture = serializedCapture.Insert(serializedCapture.IndexOf('{') + 1, "\"captureVersion\":1,");
+        check(duplicateCapture != serializedCapture &&
+              !CommandSchemaInventory.TryParseCapture(duplicateCapture, out _, out _) &&
+              !CommandSchemaInventory.TryParseCapture(serializedCapture
                   .Replace("\"--help\"", "\"--help;touch marker\"", StringComparison.Ordinal), out _, out _),
-            "malformed or unsafe capture JSON is rejected");
+            "duplicate-property or unsafe capture JSON is rejected");
         var nullFieldSchema = CommandSchemaInventory.ToJson(schema).Replace(
             "\"flags\": [", "\"flags\": [null,", StringComparison.Ordinal);
         check(!CommandSchemaInventory.TryParseDocument(nullFieldSchema, out _, out _),
             "schema import rejects null fields without throwing");
+
+        static string InsertFirstObjectProperty(string json, string propertyJson) =>
+            json.Insert(json.IndexOf('{') + 1, propertyJson);
+        static bool RejectsWithoutThrowing(Func<string, bool> parse, string json)
+        {
+            try { return !parse(json); }
+            catch (Exception) { return false; }
+        }
+
+        const string escapedSurrogateProperty = "\"\\uD800\":true,";
+        const string literalSurrogateProperty = "\"\uD800\":true,";
+        var literalSurrogateValue = "\uD800";
+        var captureSourceJson = JsonSerializer.Serialize(rootHelp.Source, JsonOptions);
+        var captureSurrogateEscapedValue = serializedCapture.Replace(captureSourceJson, "\"\\uD800\"", StringComparison.Ordinal);
+        var captureSurrogateLiteralValue = serializedCapture.Replace(captureSourceJson, "\"" + literalSurrogateValue + "\"", StringComparison.Ordinal);
+        var captureSurrogateEscapedName = InsertFirstObjectProperty(serializedCapture, escapedSurrogateProperty);
+        var captureSurrogateLiteralName = InsertFirstObjectProperty(serializedCapture, literalSurrogateProperty);
+        check(RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCapture(c, out _, out _), captureSurrogateEscapedValue) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCapture(c, out _, out _), captureSurrogateLiteralValue) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCapture(c, out _, out _), captureSurrogateEscapedName) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCapture(c, out _, out _), captureSurrogateLiteralName),
+            "capture parser rejects escaped or literal lone-surrogate values and property names without throwing");
+
+        var correctionsJson = JsonSerializer.Serialize(new[] { correction }, JsonOptions);
+        var rationaleJson = JsonSerializer.Serialize(correction.Rationale, JsonOptions);
+        var correctionsSurrogateEscapedValue = correctionsJson.Replace(rationaleJson, "\"\\uD800\"", StringComparison.Ordinal);
+        var correctionsSurrogateLiteralValue = correctionsJson.Replace(rationaleJson, "\"" + literalSurrogateValue + "\"", StringComparison.Ordinal);
+        var correctionsSurrogateEscapedName = InsertFirstObjectProperty(correctionsJson, escapedSurrogateProperty);
+        var correctionsSurrogateLiteralName = InsertFirstObjectProperty(correctionsJson, literalSurrogateProperty);
+        check(RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCorrections(c, out _), correctionsSurrogateEscapedValue) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCorrections(c, out _), correctionsSurrogateLiteralValue) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCorrections(c, out _), correctionsSurrogateEscapedName) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseCorrections(c, out _), correctionsSurrogateLiteralName),
+            "corrections parser rejects escaped or literal lone-surrogate values and property names without throwing");
+
+        var schemaJson = CommandSchemaInventory.ToJson(schema);
+        var trustJson = JsonSerializer.Serialize(schema.Trust, JsonOptions);
+        var documentSurrogateEscapedValue = schemaJson.Replace(trustJson, "\"\\uD800\"", StringComparison.Ordinal);
+        var documentSurrogateLiteralValue = schemaJson.Replace(trustJson, "\"" + literalSurrogateValue + "\"", StringComparison.Ordinal);
+        var documentSurrogateEscapedName = InsertFirstObjectProperty(schemaJson, escapedSurrogateProperty);
+        var documentSurrogateLiteralName = InsertFirstObjectProperty(schemaJson, literalSurrogateProperty);
+        check(RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseDocument(c, out _, out _), documentSurrogateEscapedValue) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseDocument(c, out _, out _), documentSurrogateLiteralValue) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseDocument(c, out _, out _), documentSurrogateEscapedName) &&
+              RejectsWithoutThrowing(c => CommandSchemaInventory.TryParseDocument(c, out _, out _), documentSurrogateLiteralName),
+            "document parser rejects escaped or literal lone-surrogate values and property names without throwing");
         var offlineIdentity = new CommandExecutableIdentity(
             Path.Combine(root, OperatingSystem.IsWindows() ? "offline-sample.exe" : "offline-sample"),
             new string('a', 64));

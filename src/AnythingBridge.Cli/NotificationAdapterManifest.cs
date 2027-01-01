@@ -133,7 +133,8 @@ internal static class NotificationAdapterManifestStore
                 methods, specSource, evidence);
             return true;
         }
-        catch (JsonException)
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or
+                                          ArgumentException or FormatException)
         {
             return false;
         }

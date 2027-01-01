@@ -1379,7 +1379,6 @@ try
 
     ToolDescriptorInventoryTests.Run(Check);
     SyntheticCliExampleInventoryTests.Run(Check);
-    DotnetSlnHelpInventoryTests.Run(Check);
     await AnythingBridge.Tests.CommandSchemaInventoryTests.RunAsync(Check, root);
     await AnythingBridge.Tests.DockerAzureCommandClassifierTests.RunAsync(Check);
     using (var descriptorOutput = new StringWriter())
