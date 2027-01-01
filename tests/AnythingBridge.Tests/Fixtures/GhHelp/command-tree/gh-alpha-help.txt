@@ -1,0 +1,7 @@
+Alpha command.
+
+USAGE
+  gh alpha [flags]
+
+FLAGS
+  --limit int  Maximum entries

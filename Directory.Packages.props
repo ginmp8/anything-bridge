@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include='ModelContextProtocol.Core' Version='2.4.1' />
+    <PackageVersion Include='ModelContextProtocol.AspNetCore' Version='2.4.1' />
+  </ItemGroup>
+</Project>

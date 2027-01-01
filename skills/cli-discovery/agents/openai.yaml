@@ -1,0 +1,4 @@
+interface:
+  display_name: "CLI Discovery"
+  short_description: "Inventory supported local CLI surfaces"
+  default_prompt: "Inspect current Anything Bridge help and follow its passive discovery workflow."

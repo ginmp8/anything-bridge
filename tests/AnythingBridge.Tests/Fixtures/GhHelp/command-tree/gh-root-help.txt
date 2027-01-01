@@ -1,0 +1,14 @@
+Synthetic GitHub CLI help fixture.
+
+USAGE
+  gh <command> [flags]
+
+CORE COMMANDS
+  alpha: Alpha command
+  repo: Work with repositories
+
+ALIAS COMMANDS
+  x: Alias that must not be inspected
+
+AVAILABLE EXTENSIONS
+  outside: Extension that must not be inspected

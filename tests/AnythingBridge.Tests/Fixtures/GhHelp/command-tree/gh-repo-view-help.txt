@@ -1,0 +1,8 @@
+View a repository.
+
+USAGE
+  gh repo view <repository> [flags]
+
+FLAGS
+  -b, --branch string  Branch name
+      --web             Open in a browser

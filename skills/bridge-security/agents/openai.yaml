@@ -1,0 +1,4 @@
+interface:
+  display_name: "Bridge Security"
+  short_description: "Check scope and grant boundaries"
+  default_prompt: "Check the exact authorization and denial contract for this bridge operation."
